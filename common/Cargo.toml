@@ -1,0 +1,9 @@
+[package]
+name = "koeyo-common"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rcgen = "0.14.12"
+rustls = "0.23.49"
+quinn = { workspace = true }

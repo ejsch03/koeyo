@@ -1,0 +1,8 @@
+[package]
+name = "koeyo-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+koeyo-common = { path = "../common" }
+tokio = { workspace = true}
