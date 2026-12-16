@@ -7,7 +7,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
 };
-use tracing::info;
+use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -22,6 +22,11 @@ struct Args {
     /// given in the environment, which other users can't see
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     database: String,
+
+    /// What people have to enter to make an account. Without it, nobody can make one. Better
+    /// given in the environment, like the database
+    #[arg(long, env = "KOEYO_SIGN_UP_PASSWORD", hide_env_values = true)]
+    sign_up_password: Option<String>,
 
     /// Folder for what isn't in the database: the server's identity, which clients know it
     /// by. Whoever has that can pass for the server
@@ -47,7 +52,11 @@ async fn main() -> Result<()> {
     info!("listening at {}", endpoint.local_addr()?);
     info!("fingerprint, for users to compare: {fingerprint}");
 
-    let server = Server::new(endpoint, db);
+    let server = Server::new(endpoint, db, args.sign_up_password);
+    match server.takes_sign_ups() {
+        true => info!("new accounts need the sign-up password"),
+        false => warn!("nobody can make an account: there's no sign-up password"),
+    }
     tokio::select! {
         () = server.run() => {}
         quit = tokio::signal::ctrl_c() => quit?,

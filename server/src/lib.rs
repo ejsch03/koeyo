@@ -42,13 +42,19 @@ impl Shared {
 }
 
 impl Server {
-    pub fn new(endpoint: Endpoint, db: Db) -> Self {
+    /// Accounts can only be made with `sign_up_password`, and not at all if there's none.
+    pub fn new(endpoint: Endpoint, db: Db, sign_up_password: Option<String>) -> Self {
         let shared = Arc::new(Shared {
             db,
-            auth: Auth::new(),
+            auth: Auth::new(sign_up_password),
             live: broadcast::Sender::new(BACKLOG),
         });
         Self { endpoint, shared }
+    }
+
+    /// Whether accounts can be made.
+    pub fn takes_sign_ups(&self) -> bool {
+        self.shared.auth.takes_sign_ups()
     }
 
     /// Serves clients until the endpoint closes.

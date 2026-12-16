@@ -13,12 +13,13 @@ use std::{
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
 use tokio::{sync::Semaphore, task::spawn_blocking};
 
 /// Passwords hashed at once, at most: each takes a CPU core and 19 MiB for a moment.
 const MOST_HASHING: usize = 4;
 
-/// Wrong logins and new accounts that an address gets...
+/// Wrong logins, and tries to make an account, that an address gets...
 const ATTEMPTS: u32 = 10;
 
 /// ...in this long.
@@ -28,16 +29,26 @@ const ATTEMPTS_WINDOW: Duration = Duration::from_secs(10 * 60);
 const MANY_ADDRESSES: usize = 10_000;
 
 pub struct Auth {
+    /// What it takes to make an account. Nobody can if it's `None`.
+    sign_up_password: Option<String>,
     hashing: Semaphore,
     attempts: Mutex<Attempts>,
 }
 
 impl Auth {
-    pub fn new() -> Self {
+    /// A blank password is like none: it would let anyone in.
+    pub fn new(sign_up_password: Option<String>) -> Self {
+        let sign_up_password = sign_up_password.map(|p| p.trim().to_owned());
         Self {
+            sign_up_password: sign_up_password.filter(|p| !p.is_empty()),
             hashing: Semaphore::new(MOST_HASHING),
             attempts: Mutex::default(),
         }
+    }
+
+    /// Whether accounts can be made.
+    pub fn takes_sign_ups(&self) -> bool {
+        self.sign_up_password.is_some()
     }
 
     /// Makes an account.
@@ -45,13 +56,22 @@ impl Auth {
         &self,
         db: &Db,
         from: IpAddr,
-        Credentials { name, password }: Credentials,
+        new: NewAccount,
     ) -> Result<Result<User, Refusal>> {
+        let Some(expected) = &self.sign_up_password else {
+            return Ok(Err(Refusal::NoSignUps));
+        };
+        let Credentials { name, password } = new.credentials;
         if let Err(why) = check_name(&name).and(check_password(&password)) {
             return Ok(Err(why));
         }
         if !self.attempt(from) {
             return Ok(Err(Refusal::TooManyAttempts));
+        }
+        // Before anything that tells who has an account.
+        let given = new.sign_up_password.as_bytes();
+        if !bool::from(given.ct_eq(expected.as_bytes())) {
+            return Ok(Err(Refusal::WrongSignUpPassword));
         }
         let hashed = self.hash(move || hash(&password)).await??;
         Ok(db.add_user(&name, &hashed).await?.ok_or(Refusal::NameTaken))

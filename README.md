@@ -22,15 +22,16 @@ CREATE DATABASE koeyo OWNER koeyo;
 
 ```powershell
 $env:DATABASE_URL = "postgres://koeyo:choose-one@localhost/koeyo"
+$env:KOEYO_SIGN_UP_PASSWORD = "choose-another"
 cargo run --release -p koeyo-server
 cargo run --release -p koeyo-client   # in another terminal
 ```
 
 In the client, enter `localhost` as the server, and choose "I'm new here" to make an account.
+That takes the sign-up password; without one, the server takes no new accounts.
 
 The server only takes clients from the same computer unless it's started with
 `--listen [::]:54288` (after `--`, with `cargo run`); others reach it by UDP on that port.
-**Anyone who can reach it can make an account.**
 
 It makes its identity when it first starts, in `koeyo-data`. Clients know it by that identity's
 fingerprint, which the server shows when it starts, so keep the folder, and keep it secret.
@@ -45,10 +46,15 @@ sudo install -m 755 target/release/koeyo-server /usr/local/bin/
 sudo useradd --system --home-dir /var/lib/koeyo --shell /usr/sbin/nologin koeyo
 sudo -u postgres psql -c 'CREATE ROLE koeyo LOGIN' -c 'CREATE DATABASE koeyo OWNER koeyo'
 sudo install -m 644 server/koeyo-server.service /etc/systemd/system/   # has the address to listen at
+sudo install -d -m 755 /etc/koeyo
+echo "KOEYO_SIGN_UP_PASSWORD=$(openssl rand -hex 12)" | sudo install -m 600 /dev/stdin /etc/koeyo/server.env
 sudo systemctl daemon-reload
 sudo systemctl enable --now koeyo-server
 journalctl -u koeyo-server   # shows the fingerprint
 ```
+
+`sudo cat /etc/koeyo/server.env` shows the sign-up password, for those who may have an account.
+To change it, edit that file and restart the server. Accounts that exist aren't affected.
 
 To update it, build and install it again, then `sudo systemctl restart koeyo-server`.
 

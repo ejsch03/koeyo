@@ -153,6 +153,7 @@ component Form inherits Rectangle {
     in-out property <string> address;
     in-out property <string> name;
     in-out property <string> password;
+    in-out property <string> sign-up-password;
     in property <string> error;
     in property <bool> busy;
     in property <string> fingerprint;
@@ -236,6 +237,14 @@ component Form inherits Rectangle {
                 password-field := Field {
                     label: "Password";
                     text <=> root.password;
+                    secret: true;
+                    enabled: !root.busy;
+                    accepted => { root.log-in(root.register); }
+                }
+                if root.register: Field {
+                    label: "Sign-up password";
+                    placeholder: "From whoever runs the server";
+                    text <=> root.sign-up-password;
                     secret: true;
                     enabled: !root.busy;
                     accepted => { root.log-in(root.register); }
@@ -523,7 +532,7 @@ export component AppWindow inherits Window {
     preferred-width: 1180px;
     preferred-height: 760px;
     min-width: 640px;
-    min-height: 420px;
+    min-height: 620px;
     background: Theme.base;
     default-font-size: 14px;
 
@@ -533,6 +542,8 @@ export component AppWindow inherits Window {
     in-out property <string> address;
     in-out property <string> name;
     in-out property <string> password;
+    // The server's, to make an account.
+    in-out property <string> sign-up-password;
     in property <string> error;
     in property <bool> busy;
     // Not empty while the user is asked whether it's the right server.
@@ -586,6 +597,7 @@ export component AppWindow inherits Window {
         address <=> root.address;
         name <=> root.name;
         password <=> root.password;
+        sign-up-password <=> root.sign-up-password;
         error: root.error;
         busy: root.busy;
         fingerprint: root.fingerprint;

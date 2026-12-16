@@ -133,13 +133,21 @@ impl App {
             name: window.get_name().trim().to_owned(),
             password: window.get_password().into(),
         };
-        let known = match self.check(&address, &credentials, register) {
+        let name = credentials.name.clone();
+        let hello = match register {
+            true => ToServer::Register(NewAccount {
+                credentials,
+                sign_up_password: window.get_sign_up_password().trim().to_owned(),
+            }),
+            false => ToServer::LogIn(credentials),
+        };
+        let known = match self.check(&address, &hello) {
             Ok(known) => known,
             Err(why) => return self.back(&why),
         };
         self.entry = Some(Entry {
             address: address.clone(),
-            name: credentials.name.clone(),
+            name,
             fingerprint: None,
         });
         window.set_error("".into());
@@ -147,27 +155,26 @@ impl App {
         self.command(Command::Connect(Login {
             address,
             known,
-            register,
-            credentials,
+            hello,
         }));
     }
 
     /// Whether what was entered may work: the fingerprint that the server has to have, if
     /// it's known, or else what's wrong.
-    fn check(
-        &self,
-        address: &str,
-        Credentials { name, password }: &Credentials,
-        register: bool,
-    ) -> Result<Option<Fingerprint>, String> {
+    fn check(&self, address: &str, hello: &ToServer) -> Result<Option<Fingerprint>, String> {
         if address.is_empty() {
             return Err("Which server? Its address is missing.".into());
         }
         // (Whether these are right for an account, the server knows best.)
-        if register {
-            check_name(name)
-                .and(check_password(password))
+        if let ToServer::Register(new) = hello {
+            check_name(&new.credentials.name)
+                .and(check_password(&new.credentials.password))
                 .map_err(|why| why.to_string())?;
+            if new.sign_up_password.is_empty() {
+                return Err(
+                    "The sign-up password is missing. Ask whoever runs the server for it.".into(),
+                );
+            }
         }
         self.settings.server(address).map_err(|e| format!("{e:#}."))
     }
@@ -214,6 +221,7 @@ impl App {
         window.set_server(entry.address.as_str().into());
         window.set_me(you.name.as_str().into());
         window.set_password("".into());
+        window.set_sign_up_password("".into());
         window.set_busy(false);
         (self.settings.address, self.settings.name) = (entry.address, entry.name);
         self.save();

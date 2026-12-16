@@ -12,7 +12,7 @@ use std::fmt;
 
 /// The version of the protocol, which client and server must have in common: TLS agrees on
 /// it (ALPN) before anything else is said.
-pub const VERSION: &[u8] = b"koeyo/0";
+pub const VERSION: &[u8] = b"koeyo/1";
 
 /// The server's UDP port, unless told otherwise.
 pub const DEFAULT_PORT: u16 = 54288;
@@ -78,10 +78,26 @@ impl fmt::Debug for Credentials {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewAccount {
+    pub credentials: Credentials,
+    /// The server's: whoever runs it gives it to those who may have an account.
+    pub sign_up_password: String,
+}
+
+/// Without either password.
+impl fmt::Debug for NewAccount {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("NewAccount")
+            .field("credentials", &self.credentials)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToServer {
     /// Makes an account, and logs in to it.
-    Register(Credentials),
+    Register(NewAccount),
     LogIn(Credentials),
     Post {
         channel: ChannelId,
@@ -124,6 +140,10 @@ pub enum Refusal {
     BadName,
     #[error("Passwords have at least {MIN_PASSWORD} characters (and at most {MAX_PASSWORD}).")]
     BadPassword,
+    #[error("The sign-up password is wrong. Ask whoever runs the server for it.")]
+    WrongSignUpPassword,
+    #[error("This server doesn't take new accounts.")]
+    NoSignUps,
     #[error("That name is taken.")]
     NameTaken,
     #[error("The name or the password is wrong.")]
@@ -202,10 +222,14 @@ mod tests {
             name: "zoe".into(),
             password: "hunter22".into(),
         };
-        let shown = format!("{:?}", ToServer::LogIn(credentials));
-        assert!(
-            shown.contains("zoe") && !shown.contains("hunter22"),
-            "{shown}"
-        );
+        let new = NewAccount {
+            credentials: credentials.clone(),
+            sign_up_password: "sesame".into(),
+        };
+        for message in [ToServer::LogIn(credentials), ToServer::Register(new)] {
+            let shown = format!("{message:?}");
+            let secret = ["hunter22", "sesame"].iter().any(|s| shown.contains(s));
+            assert!(shown.contains("zoe") && !secret, "{shown}");
+        }
     }
 }

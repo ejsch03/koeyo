@@ -11,6 +11,7 @@ clap = { workspace = true }
 koeyo-common = { workspace = true }
 quinn = { workspace = true }
 sqlx = { version = "0.9.1", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
+subtle = "2.6.1"
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }

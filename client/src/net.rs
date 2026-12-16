@@ -52,9 +52,8 @@ pub struct Login {
     pub address: String,
     /// The fingerprint that the server has to have, if it's known.
     pub known: Option<Fingerprint>,
-    /// Make an account first.
-    pub register: bool,
-    pub credentials: Credentials,
+    /// [`ToServer::LogIn`] or [`ToServer::Register`].
+    pub hello: ToServer,
 }
 
 #[derive(Debug)]
@@ -232,11 +231,7 @@ async fn stay(
     let streams = connection.open_bi().await;
     let (mut outbox, inbox) = streams.map_err(|_| why_gone(connection))?;
     let mut inbox = Reader::new(inbox, MAX_TO_CLIENT);
-    let hello = match login.register {
-        true => ToServer::Register(login.credentials),
-        false => ToServer::LogIn(login.credentials),
-    };
-    let written = outbox.write_chunk(wire::encode(&hello)).await;
+    let written = outbox.write_chunk(wire::encode(&login.hello)).await;
     written.map_err(|_| why_gone(connection))?;
     loop {
         tokio::select! {

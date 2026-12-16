@@ -17,12 +17,17 @@ use std::{
 use tokio::time::timeout;
 
 const PASSWORD: &str = "correct horse";
+const SIGN_UP_PASSWORD: &str = "open sesame";
 
 async fn start(pool: PgPool) -> SocketAddr {
+    start_with(pool, Some(SIGN_UP_PASSWORD)).await
+}
+
+async fn start_with(pool: PgPool, sign_up_password: Option<&str>) -> SocketAddr {
     let identity = Identity::generate().unwrap();
     let endpoint = net::listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
     let addr = endpoint.local_addr().unwrap();
-    let server = Server::new(endpoint, Db::from(pool));
+    let server = Server::new(endpoint, Db::from(pool), sign_up_password.map(Into::into));
     tokio::spawn(async move { server.run().await });
     addr
 }
@@ -50,7 +55,7 @@ impl Client {
     /// With a new account.
     async fn join(addr: SocketAddr, name: &str) -> (Self, User, Vec<Channel>) {
         let mut client = Self::connect(addr).await;
-        match client.ask(ToServer::Register(login(name, PASSWORD))).await {
+        match client.ask(register(name, PASSWORD)).await {
             ToClient::Welcome { you, channels } => (client, you, channels),
             other => panic!("{other:?}"),
         }
@@ -103,6 +108,17 @@ fn login(name: &str, password: &str) -> Credentials {
     }
 }
 
+fn register(name: &str, password: &str) -> ToServer {
+    register_with(name, password, SIGN_UP_PASSWORD)
+}
+
+fn register_with(name: &str, password: &str, sign_up_password: &str) -> ToServer {
+    ToServer::Register(NewAccount {
+        credentials: login(name, password),
+        sign_up_password: sign_up_password.into(),
+    })
+}
+
 fn post(channel: ChannelId, body: &str) -> ToServer {
     let body = body.to_owned();
     ToServer::Post { channel, body }
@@ -147,15 +163,9 @@ async fn logging_in_takes_the_right_password(pool: PgPool) {
             Refusal::WrongLogin,
         ),
         (ToServer::LogIn(login("", "")), Refusal::WrongLogin),
-        (
-            ToServer::Register(login("zOE", PASSWORD)),
-            Refusal::NameTaken,
-        ),
-        (
-            ToServer::Register(login("max", "short")),
-            Refusal::BadPassword,
-        ),
-        (ToServer::Register(login("m x", PASSWORD)), Refusal::BadName),
+        (register("zOE", PASSWORD), Refusal::NameTaken),
+        (register("max", "short"), Refusal::BadPassword),
+        (register("m x", PASSWORD), Refusal::BadName),
     ] {
         assert_eq!(
             client.ask(message.clone()).await,
@@ -166,6 +176,42 @@ async fn logging_in_takes_the_right_password(pool: PgPool) {
     match client.ask(ToServer::LogIn(login("zoe", PASSWORD))).await {
         ToClient::Welcome { you, .. } => assert_eq!(you, zoe),
         other => panic!("{other:?}"),
+    }
+}
+
+#[sqlx::test]
+async fn accounts_take_the_sign_up_password(pool: PgPool) {
+    let addr = start(pool).await;
+    Client::join(addr, "zoe").await;
+    let mut client = Client::connect(addr).await;
+    let wrong = ToClient::Refused(Refusal::WrongSignUpPassword);
+    for guess in ["", "open", "Open Sesame", "open sesame!"] {
+        let message = register_with("max", PASSWORD, guess);
+        assert_eq!(client.ask(message).await, wrong, "{guess:?}");
+    }
+    // It doesn't tell who has an account, and guessing runs out.
+    let message = register_with("zoe", PASSWORD, "sesame");
+    assert_eq!(client.ask(message.clone()).await, wrong);
+    for _ in 0..4 {
+        client.ask(message.clone()).await;
+    }
+    let refused = ToClient::Refused(Refusal::TooManyAttempts);
+    assert_eq!(client.ask(register("max", PASSWORD)).await, refused);
+}
+
+#[sqlx::test]
+async fn without_a_sign_up_password_nobody_signs_up(pool: PgPool) {
+    Client::join(start(pool.clone()).await, "zoe").await;
+    for none in [None, Some(""), Some("  ")] {
+        let mut client = Client::connect(start_with(pool.clone(), none).await).await;
+        let refused = ToClient::Refused(Refusal::NoSignUps);
+        for guess in ["", "  ", SIGN_UP_PASSWORD] {
+            let message = register_with("max", PASSWORD, guess);
+            assert_eq!(client.ask(message).await, refused, "{none:?}, {guess:?}");
+        }
+        // Those who have an account still get in.
+        let welcome = client.ask(ToServer::LogIn(login("zoe", PASSWORD))).await;
+        assert!(matches!(welcome, ToClient::Welcome { .. }), "{welcome:?}");
     }
 }
 
