@@ -1,0 +1,611 @@
+//! What the user shares, and what they watch, as it shows in the window. (What goes over the
+//! network for it is up to [`crate::screens`].)
+
+use crate::{
+    AppWindow, SourceRow, net::Command, rooms::Rooms, screens::Wanted, settings::ScreenSettings,
+};
+use anyhow::{Context, Result, bail};
+use koeyo_common::proto::*;
+use koeyo_screen::{
+    capture::Target,
+    share,
+    sources::{self, Source, Thumbnail},
+    surface::{Area, Surface},
+    watch,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak,
+};
+use std::{
+    rc::Rc,
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use windows::Win32::Foundation::HWND;
+
+/// What there is to choose from, as the window shows it.
+const SHARED_FPS: [u32; 3] = [30, 60, 120];
+const SHARED_MBPS: [u32; 4] = [5, 10, 20, 40];
+const WATCHED_LINES: [u16; 4] = [0, 1080, 720, 480];
+const WATCHED_FPS: [u16; 3] = [0, 30, 15];
+
+/// The size of the small pictures of what there is to share: enough for sharp screens.
+const THUMBNAIL: (u32, u32) = (480, 270);
+
+/// Joining the channel of someone whom the user wants to watch doesn't take longer than this.
+const JOINED: Duration = Duration::from_secs(5);
+
+/// The user is told when they're told this often in a row that no pictures come: after a second
+/// and a half.
+const SILENT: u32 = 3;
+
+pub struct Stage {
+    window: Weak<AppWindow>,
+    commands: UnboundedSender<Command>,
+    pub settings: ScreenSettings,
+    /// Whom the user wants to watch, once they're in the same channel.
+    wanted: Option<(SessionId, Instant)>,
+    watched: Option<Watched>,
+    /// What pictures show in, once there was one.
+    surface: Option<Surface>,
+    shared: Option<Shared>,
+    /// What there is to share, as the window shows it.
+    sources: Vec<Source>,
+    source_rows: Rc<VecModel<SourceRow>>,
+    /// How many times that was looked for.
+    looks: u32,
+}
+
+/// What the user watches.
+struct Watched {
+    sharer: SessionId,
+    wishes: Wishes,
+    /// Once there's a picture.
+    size: Option<(u32, u32)>,
+    /// How many times in a row there were none.
+    silent: u32,
+}
+
+/// What the user shares.
+struct Shared {
+    what: Wanted,
+    /// The server knows of it.
+    is_known: bool,
+    viewers: usize,
+    stats: share::Stats,
+}
+
+/// What's found when looking for what there is to share.
+pub enum Found {
+    Sources(Vec<Source>),
+    Thumbnail(Target, Thumbnail),
+}
+
+impl Stage {
+    pub fn new(
+        window: Weak<AppWindow>,
+        commands: UnboundedSender<Command>,
+        settings: ScreenSettings,
+    ) -> Self {
+        let source_rows = Rc::new(VecModel::default());
+        let stage = Self {
+            window,
+            commands,
+            settings,
+            wanted: None,
+            watched: None,
+            surface: None,
+            shared: None,
+            sources: Vec::new(),
+            source_rows: source_rows.clone(),
+            looks: 0,
+        };
+        stage.window().set_sources(ModelRc::from(source_rows));
+        stage.show_settings();
+        stage
+    }
+
+    fn window(&self) -> AppWindow {
+        self.window
+            .upgrade()
+            .expect("the window lasts as long as its thread")
+    }
+
+    fn command(&self, command: Command) {
+        // The thread only ends when the app does.
+        let _ = self.commands.send(command);
+    }
+
+    /// Shows how the user wants to share and to hear.
+    fn show_settings(&self) {
+        let (window, settings) = (self.window(), &self.settings);
+        window.set_share_fps(nearest(&SHARED_FPS, settings.fps));
+        window.set_share_bitrate(nearest(&SHARED_MBPS, settings.mbps));
+        window.set_share_sound(settings.sound);
+        window.set_volume(settings.volume);
+    }
+
+    /// The user wants to watch what someone shares. Returns the channel to join for that, if
+    /// they aren't there.
+    pub fn watch(
+        &mut self,
+        sharer: SessionId,
+        rooms: &mut Rooms,
+        deafened: bool,
+    ) -> Option<ChannelId> {
+        let member = rooms.member(sharer)?;
+        if member.sharing.is_none() || sharer == rooms.me() {
+            return None;
+        }
+        let there = member.channel;
+        self.wanted = Some((sharer, Instant::now()));
+        if rooms.here().is_none_or(|here| here.id != there) {
+            return Some(there);
+        }
+        self.update(rooms, deafened);
+        None
+    }
+
+    /// Goes by who's where, and who shares something, as it is now.
+    pub fn update(&mut self, rooms: &mut Rooms, deafened: bool) {
+        let here = rooms.here().map(|channel| channel.id);
+        // What someone shares where the user is.
+        let shown = |who| {
+            let member = rooms.member(who).filter(|m| Some(m.channel) == here)?;
+            Some((member.user.name.clone(), member.sharing.clone()?))
+        };
+        if let Some(shared) = &mut self.shared {
+            let is_known = shown(rooms.me()).is_some();
+            if here.is_none() || shared.is_known && !is_known {
+                self.stop_sharing(); // the server ended it: the user went elsewhere
+            } else {
+                shared.is_known |= is_known;
+            }
+        }
+        // (If that takes longer, something else happened meanwhile.)
+        self.wanted = self.wanted.filter(|wanted| wanted.1.elapsed() < JOINED);
+        let wanted = self.wanted.and_then(|(who, _)| Some((who, shown(who)?)));
+        if let Some((who, (name, sharing))) = wanted {
+            self.wanted = None;
+            self.start(who, &name, &sharing, deafened);
+        }
+        if let Some(watched) = &self.watched {
+            match shown(watched.sharer) {
+                Some((_, sharing)) => self.wish(&sharing, deafened),
+                None => self.stop_watching(),
+            }
+        }
+        rooms.watches(self.watched.as_ref().map(|watched| watched.sharer));
+    }
+
+    /// Starts to watch someone.
+    fn start(&mut self, sharer: SessionId, name: &str, sharing: &Sharing, deafened: bool) {
+        if (self.watched.as_ref()).is_some_and(|w| w.sharer == sharer) {
+            return;
+        }
+        let window = self.window();
+        window.set_stream_quality(0);
+        window.set_stream_fps(0);
+        window.set_stream_stats("".into());
+        window.set_stream_trouble(false);
+        window.set_sharer(name.into());
+        window.set_stream_title(sharing.title.as_str().into());
+        window.set_stream_has_sound(sharing.sound);
+        window.set_stream_note(format!("Waiting for {name}'s screen…").into());
+        window.set_watching(true);
+        let wishes = Wishes {
+            quality: Quality::default(),
+            sound: self.hears(sharing, deafened),
+        };
+        self.watched = Some(Watched {
+            sharer,
+            wishes,
+            size: None,
+            silent: 0,
+        });
+        if let Some(surface) = &self.surface {
+            surface.hide(); // what was shown before
+        }
+        self.tell_wishes();
+        self.command(Command::Volume(self.settings.volume));
+    }
+
+    /// Whether the user wants to hear what's shared.
+    fn hears(&self, sharing: &Sharing, deafened: bool) -> bool {
+        sharing.sound && !deafened && self.settings.volume > 0.0
+    }
+
+    /// Goes on with what someone shares now.
+    fn wish(&mut self, sharing: &Sharing, deafened: bool) {
+        let sound = self.hears(sharing, deafened);
+        let window = self.window();
+        window.set_stream_title(sharing.title.as_str().into());
+        window.set_stream_has_sound(sharing.sound);
+        if let Some(watched) = &mut self.watched
+            && watched.wishes.sound != sound
+        {
+            watched.wishes.sound = sound;
+            self.tell_wishes();
+        }
+    }
+
+    /// Asks for what the user watches, the way they want it.
+    fn tell_wishes(&mut self) {
+        let Some(watched) = &self.watched else { return };
+        let (sharer, wishes) = (watched.sharer, watched.wishes);
+        match self.surface() {
+            Ok(surface) => {
+                let canvas = surface.canvas();
+                self.command(Command::Watch(sharer, wishes, canvas));
+            }
+            Err(e) => self.cannot_show(&format!("{e:#}")),
+        }
+    }
+
+    /// Where pictures show.
+    fn surface(&mut self) -> Result<&Surface> {
+        if self.surface.is_none() {
+            let handle = self.window().window().window_handle();
+            let handle = handle.window_handle().context("there's no window")?;
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                bail!("this isn't one of Windows' windows");
+            };
+            self.surface = Some(Surface::new(HWND(handle.hwnd.get() as _))?);
+        }
+        Ok(self.surface.as_ref().expect("it was just made"))
+    }
+
+    fn cannot_show(&self, why: &str) {
+        if let Some(surface) = &self.surface {
+            surface.hide();
+        }
+        let note = format!("This can't be shown: {why}.");
+        self.window().set_stream_note(note.into());
+        self.command(Command::StopWatching);
+    }
+
+    pub fn stop_watching(&mut self) {
+        self.wanted = None;
+        if self.watched.take().is_none() {
+            return;
+        }
+        if let Some(surface) = &self.surface {
+            surface.hide();
+        }
+        let window = self.window();
+        if window.get_full() {
+            self.toggle_full();
+        }
+        window.set_watching(false);
+        self.command(Command::StopWatching);
+    }
+
+    /// Puts the picture where there's room for it.
+    pub fn place(&self) {
+        let size = self.watched.as_ref().and_then(|watched| watched.size);
+        let (Some(surface), Some(size)) = (&self.surface, size) else {
+            return;
+        };
+        let window = self.window();
+        if window.get_picker_shown() {
+            return surface.hide(); // it would cover that
+        }
+        let scale = window.window().scale_factor();
+        let pixels = |length: f32| (length * scale).round() as i32;
+        let (left, top) = (window.get_stream_x(), window.get_stream_y());
+        let area = Area {
+            x: pixels(left),
+            y: pixels(top),
+            width: pixels(left + window.get_stream_width()) - pixels(left),
+            height: pixels(top + window.get_stream_height()) - pixels(top),
+        };
+        let picture = area.fit(size);
+        let covered = pixels(top + window.get_stream_covered());
+        let hidden = (covered - picture.y).clamp(0, picture.height);
+        let seen = Area {
+            y: picture.y + hidden,
+            height: picture.height - hidden,
+            ..picture
+        };
+        if surface.place(seen, picture) {
+            self.command(Command::Repaint);
+        }
+    }
+
+    pub fn toggle_full(&self) {
+        let window = self.window();
+        let full = !window.get_full();
+        window.set_full(full);
+        window.window().set_fullscreen(full);
+    }
+
+    pub fn set_volume(&mut self, volume: f32) {
+        let was_silent = self.settings.volume == 0.0;
+        self.settings.volume = volume;
+        self.window().set_volume(volume);
+        self.command(Command::Volume(volume));
+        if was_silent != (volume == 0.0) && self.watched.is_some() {
+            // It's not sent if nobody wants to hear it.
+            if let Some(watched) = &mut self.watched {
+                watched.wishes.sound = volume > 0.0 && self.window.unwrap().get_stream_has_sound();
+            }
+            self.tell_wishes();
+        }
+    }
+
+    /// The user wants it with other choices of those the window shows.
+    pub fn set_quality(&mut self, lines: i32, fps: i32) {
+        let window = self.window();
+        window.set_stream_quality(lines);
+        window.set_stream_fps(fps);
+        let Some(watched) = &mut self.watched else {
+            return;
+        };
+        watched.wishes.quality = Quality {
+            lines: WATCHED_LINES.get(lines as usize).copied().unwrap_or(0),
+            fps: WATCHED_FPS.get(fps as usize).copied().unwrap_or(0),
+            kbps: 0,
+        };
+        self.tell_wishes();
+    }
+
+    /// How it goes with what someone shares.
+    pub fn see(&mut self, sharer: SessionId, event: watch::Event) {
+        let window = self.window();
+        let Some(watched) = self.watched.as_mut().filter(|w| w.sharer == sharer) else {
+            return; // from before
+        };
+        match event {
+            watch::Event::Size(size) => {
+                watched.size = Some(size);
+                window.set_stream_note("".into());
+                self.place();
+            }
+            watch::Event::Goes(stats) => {
+                // (There are some even if nothing moves.)
+                watched.silent = if stats.fps > 0.0 {
+                    0
+                } else {
+                    watched.silent + 1
+                };
+                let is_silent = watched.size.is_some() && watched.silent >= SILENT;
+                window.set_stream_trouble(is_silent);
+                window.set_stream_stats(match is_silent {
+                    true => "No signal".into(),
+                    false => describe(watched.size, &stats).into(),
+                });
+                // Should it have moved without a word.
+                self.place();
+            }
+            watch::Event::Failed(why) => {
+                watched.size = None;
+                self.cannot_show(&why);
+            }
+        }
+    }
+
+    /// Shows what there is to share, as it's found.
+    pub fn look(&mut self) -> (u32, UnboundedReceiver<Found>) {
+        self.looks += 1;
+        let (found, finds) = mpsc::unbounded_channel();
+        thread::spawn(move || {
+            let sources = sources::list();
+            let targets: Vec<_> = sources.iter().map(|source| source.target).collect();
+            let _ = found.send(Found::Sources(sources));
+            // For as long as someone wants to know.
+            sources::thumbnails(&targets, THUMBNAIL, |target, thumbnail| match thumbnail {
+                Some(thumbnail) => found.send(Found::Thumbnail(target, thumbnail)).is_ok(),
+                None => !found.is_closed(),
+            });
+        });
+        self.sources.clear();
+        self.source_rows.set_vec(Vec::new());
+        let window = self.window();
+        window.set_looking(true);
+        window.set_picker_shown(true);
+        self.place();
+        (self.looks, finds)
+    }
+
+    /// Returns whether more is wanted.
+    pub fn found(&mut self, look: u32, found: Found) -> bool {
+        let window = self.window();
+        if look != self.looks || !window.get_picker_shown() {
+            return false;
+        }
+        match found {
+            Found::Sources(sources) => {
+                let row = |source: &Source| SourceRow {
+                    name: source.name.as_str().into(),
+                    detail: source.detail.as_str().into(),
+                    picture: Image::default(),
+                };
+                self.source_rows
+                    .set_vec(sources.iter().map(row).collect::<Vec<_>>());
+                let shared = self.shared.as_ref().map(|shared| shared.what.target);
+                let at = sources.iter().position(|s| Some(s.target) == shared);
+                window.set_source(at.unwrap_or(0) as i32);
+                window.set_looking(false);
+                self.sources = sources;
+            }
+            Found::Thumbnail(target, Thumbnail { pixels, size }) => {
+                let at = self.sources.iter().position(|s| s.target == target);
+                let Some((i, row)) = at.and_then(|i| Some((i, self.source_rows.row_data(i)?)))
+                else {
+                    return true;
+                };
+                let (width, height) = size;
+                let pixels =
+                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&pixels, width, height);
+                let picture = Image::from_rgba8(pixels);
+                self.source_rows
+                    .set_row_data(i, SourceRow { picture, ..row });
+            }
+        }
+        true
+    }
+
+    pub fn close_picker(&self) {
+        self.window().set_picker_shown(false);
+        self.source_rows.set_vec(Vec::new());
+        self.place();
+    }
+
+    /// Shares what's chosen.
+    pub fn share(&mut self) {
+        let window = self.window();
+        let chosen = usize::try_from(window.get_source()).ok();
+        let Some(source) = chosen.and_then(|i| self.sources.get(i)) else {
+            return;
+        };
+        // A window's title may say more than others are to know, such as whom a message is to.
+        let title = match source.target {
+            Target::Window(_) => &source.detail,
+            Target::Screen(_) => &source.name,
+        };
+        let what = Wanted {
+            target: source.target,
+            title: title.clone(),
+            sound: self.settings.sound,
+            fps: self.settings.fps,
+            bitrate: self.settings.mbps * 1_000_000,
+        };
+        self.command(Command::Share(what.clone()));
+        match &mut self.shared {
+            Some(shared) => shared.what = what,
+            none => {
+                *none = Some(Shared {
+                    what,
+                    is_known: false,
+                    viewers: 0,
+                    stats: share::Stats::default(),
+                });
+            }
+        }
+        self.close_picker();
+        self.show_shared();
+    }
+
+    pub fn set_share_fps(&mut self, index: i32) {
+        self.settings.fps = SHARED_FPS[index as usize % SHARED_FPS.len()];
+        self.show_settings();
+    }
+
+    pub fn set_share_bitrate(&mut self, index: i32) {
+        self.settings.mbps = SHARED_MBPS[index as usize % SHARED_MBPS.len()];
+        self.show_settings();
+    }
+
+    pub fn set_share_sound(&mut self, with: bool) {
+        self.settings.sound = with;
+        self.show_settings();
+    }
+
+    /// How it goes with what the user shares. Returns what to tell them, if it ended.
+    pub fn hear(&mut self, event: share::Event) -> Option<String> {
+        let shared = self.shared.as_mut()?;
+        match event {
+            share::Event::Goes(stats) => {
+                shared.stats = stats;
+                self.show_shared();
+                None
+            }
+            share::Event::Ended(why) => {
+                self.stop_sharing();
+                why.map(|why| format!("Your screen can't be shared: {why}."))
+            }
+            share::Event::Give(..) => None,
+        }
+    }
+
+    pub fn set_viewers(&mut self, viewers: usize) {
+        if let Some(shared) = &mut self.shared {
+            shared.viewers = viewers;
+            self.show_shared();
+        }
+    }
+
+    pub fn stop_sharing(&mut self) {
+        if self.shared.take().is_some() {
+            self.command(Command::StopSharing);
+            self.show_shared();
+        }
+    }
+
+    fn show_shared(&self) {
+        let window = self.window();
+        let (title, stats) = match &self.shared {
+            Some(shared) => (shared.what.title.as_str(), shared.describe()),
+            None => ("", String::new()),
+        };
+        window.set_shared(title.into());
+        window.set_shared_stats(stats.into());
+    }
+
+    /// There's no connection anymore, which ends all of it.
+    pub fn end(&mut self) {
+        self.stop_watching();
+        self.stop_sharing();
+        self.close_picker();
+    }
+}
+
+impl Shared {
+    fn describe(&self) -> String {
+        let Self { viewers, stats, .. } = self;
+        match viewers {
+            0 => "No viewers yet".into(),
+            1 => format!("1 viewer · {}", rates(stats.fps, stats.bitrate)),
+            n => format!("{n} viewers · {}", rates(stats.fps, stats.bitrate)),
+        }
+    }
+}
+
+fn rates(fps: f32, bitrate: u32) -> String {
+    format!("{fps:.0} fps · {:.1} Mbps", f64::from(bitrate) / 1e6)
+}
+
+fn describe(size: Option<(u32, u32)>, stats: &watch::Stats) -> String {
+    let mut words = Vec::new();
+    if let Some((width, height)) = size {
+        words.push(format!("{width}×{height}"));
+    }
+    words.push(rates(stats.fps, stats.bitrate));
+    if let Some(latency) = stats.latency {
+        words.push(format!("{} ms", latency.as_millis()));
+    }
+    if stats.loss >= 0.005 {
+        words.push(format!("{:.0} % lost", stats.loss * 100.0));
+    }
+    words.join(" · ")
+}
+
+/// Which of the choices is closest to this.
+fn nearest(choices: &[u32], to: u32) -> i32 {
+    let closest = (0..choices.len()).min_by_key(|&i| choices[i].abs_diff(to));
+    closest.unwrap_or(0) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn it_tells_how_it_goes() {
+        let mut stats = watch::Stats {
+            fps: 59.7,
+            bitrate: 12_340_000,
+            latency: Some(Duration::from_micros(23_900)),
+            loss: 0.001,
+        };
+        assert_eq!(
+            describe(Some((1920, 1080)), &stats),
+            "1920×1080 · 60 fps · 12.3 Mbps · 23 ms"
+        );
+        (stats.latency, stats.loss) = (None, 0.031);
+        assert_eq!(describe(None, &stats), "60 fps · 12.3 Mbps · 3 % lost");
+        assert_eq!(nearest(&SHARED_FPS, 60), 1);
+        assert_eq!(nearest(&SHARED_MBPS, 1000), 3);
+    }
+}

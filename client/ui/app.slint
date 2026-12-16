@@ -1,4 +1,5 @@
 import { CheckBox, ComboBox, ListView } from "std-widgets.slint";
+import { LiveBadge, Picker, SharingNote, SourceRow, StreamView } from "screens.slint";
 import { Theme, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton } from "parts.slint";
 
 export enum Page { form, chat }
@@ -10,12 +11,16 @@ export struct ChannelRow {
 
 // Someone in a voice channel.
 export struct MemberRow {
+    session: int,
     name: string,
     initial: string,
     color: color,
     talks: bool,
     muted: bool,
     deafened: bool,
+    // Whether they share something, and whether the user watches that.
+    live: bool,
+    watched: bool,
 }
 
 // A voice channel.
@@ -83,15 +88,26 @@ component ChannelItem inherits Rectangle {
     }
 }
 
-component MemberItem inherits HorizontalLayout {
+component MemberItem inherits Rectangle {
     in property <MemberRow> member;
+    callback watch;
 
     height: 30px;
+    border-radius: 7px;
+    background: member.watched ? Theme.raised : member.live && touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
+    accessible-role: list-item;
+    accessible-label: member.name + (member.deafened ? ", can't hear" : member.muted ? ", muted" : member.talks ? ", talking" : "") + (member.live ? ", shares their screen" : "");
+    accessible-action-default => { if (root.member.live) { root.watch(); } }
+
+    touch := TouchArea {
+        enabled: root.member.live;
+        mouse-cursor: pointer;
+        clicked => { root.watch(); }
+    }
+    HorizontalLayout {
     padding-left: 26px;
     padding-right: 10px;
     spacing: 8px;
-    accessible-role: list-item;
-    accessible-label: member.name + (member.deafened ? ", can't hear" : member.muted ? ", muted" : member.talks ? ", talking" : "");
     VerticalLayout {
         alignment: center;
         Rectangle {
@@ -128,11 +144,17 @@ component MemberItem inherits HorizontalLayout {
             tint: Theme.faint;
         }
     }
+    if root.member.live: VerticalLayout {
+        alignment: center;
+        LiveBadge { }
+    }
+    }
 }
 
 component RoomItem inherits VerticalLayout {
     in property <RoomRow> room;
     callback picked;
+    callback watch(int);
 
     Rectangle {
         height: 34px;
@@ -169,7 +191,10 @@ component RoomItem inherits VerticalLayout {
             }
         }
     }
-    for member in root.room.members: MemberItem { member: member; }
+    for member in root.room.members: MemberItem {
+        member: member;
+        watch => { root.watch(member.session); }
+    }
 }
 
 component SectionTitle inherits HorizontalLayout {
@@ -195,7 +220,6 @@ component AudioPanel inherits Rectangle {
     callback set-keep-noise(bool);
     callback close;
 
-    width: 320px;
     height: content.preferred-height;
     border-radius: 12px;
     border-width: 1px;
@@ -552,6 +576,40 @@ component Chat inherits Rectangle {
     callback choose-microphone(int);
     callback choose-speakers(int);
     callback set-keep-noise(bool);
+    // What someone shares.
+    in property <bool> watching;
+    in property <string> sharer;
+    in property <string> stream-title;
+    in property <string> stream-stats;
+    in property <bool> stream-trouble;
+    in property <string> stream-note;
+    in property <bool> stream-has-sound;
+    in property <float> volume;
+    in property <int> stream-quality;
+    in property <int> stream-fps;
+    in property <bool> full;
+    in-out property <bool> beside: true;
+    callback watch(int);
+    callback stop-watching;
+    callback set-volume(float);
+    callback set-stream-quality(int);
+    callback set-stream-fps(int);
+    callback toggle-full;
+    out property <length> stream-x: stream.x;
+    out property <length> stream-y: stream.y + stream.top;
+    out property <length> stream-width: stream.width;
+    out property <length> stream-height: stream.height - stream.top;
+    out property <length> stream-covered: stream.covered;
+    // What the user shares.
+    in property <string> shared;
+    in property <string> shared-stats;
+    callback show-picker;
+    callback stop-sharing;
+
+    // With enough room, the chat is beside the picture, or else below it.
+    private property <bool> wide: main.width >= 800px;
+    private property <length> chat-width: !watching || !wide ? main.width : beside ? 340px : 0px;
+    private property <length> chat-height: !watching || wide ? main.height : beside ? main.height * 45% : 0px;
 
     // Whether the newest message shows, so the next one is to show as well.
     private property <bool> following: true;
@@ -627,6 +685,7 @@ component Chat inherits Rectangle {
                                 current: i == root.current;
                                 picked => {
                                     root.pick(i);
+                                    root.beside = true;
                                     root.focus-text();
                                 }
                             }
@@ -635,6 +694,7 @@ component Chat inherits Rectangle {
                         for room[i] in root.rooms: RoomItem {
                             room: room;
                             picked => { root.join(i); }
+                            watch(session) => { root.watch(session); }
                         }
                     }
                 }
@@ -660,11 +720,22 @@ component Chat inherits Rectangle {
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
+                            if root.shared == "": IconToggle {
+                                icon: Icons.screen;
+                                label: "Share your screen";
+                                clicked => { root.show-picker(); }
+                            }
                             IconToggle {
                                 icon: Icons.leave;
                                 label: "Leave the voice channel";
                                 clicked => { root.leave-room(); }
                             }
+                        }
+                        if root.shared != "": SharingNote {
+                            title: root.shared;
+                            stats: root.shared-stats;
+                            change => { root.show-picker(); }
+                            stop => { root.stop-sharing(); }
                         }
                         if root.trouble != "": Text {
                             text: root.trouble;
@@ -722,8 +793,15 @@ component Chat inherits Rectangle {
                 }
             }
         }
+        main := Rectangle {
+        horizontal-stretch: 1;
+        clip: true;
         VerticalLayout {
-            horizontal-stretch: 1;
+            x: parent.width - self.width;
+            y: parent.height - self.height;
+            width: root.chat-width;
+            height: root.chat-height;
+            visible: !root.watching || root.beside;
             Rectangle {
                 height: 56px;
                 HorizontalLayout {
@@ -802,13 +880,45 @@ component Chat inherits Rectangle {
                 }
             }
         }
+        }
+    }
+
+    stream := StreamView {
+        visible: root.watching;
+        x: root.full ? 0px : main.x;
+        y: 0px;
+        width: root.full ? root.width : root.wide ? main.width - root.chat-width : main.width;
+        height: root.full ? root.height : root.wide ? main.height : main.height - root.chat-height;
+        who: root.sharer;
+        title: root.stream-title;
+        stats: root.stream-stats;
+        trouble: root.stream-trouble;
+        note: root.stream-note;
+        has-sound: root.stream-has-sound;
+        volume: root.volume;
+        quality: root.stream-quality;
+        fps: root.stream-fps;
+        full: root.full;
+        beside <=> root.beside;
+        stop => { root.stop-watching(); }
+        set-volume(volume) => { root.set-volume(volume); }
+        set-quality(i) => { root.set-stream-quality(i); }
+        set-fps(i) => { root.set-stream-fps(i); }
+        toggle-full => { root.toggle-full(); }
+    }
+    if root.watching && root.wide && root.beside && !root.full: Rectangle {
+        x: root.width - root.chat-width;
+        width: 1px;
+        background: Theme.line;
     }
 
     if root.audio-shown: TouchArea {
         clicked => { root.audio-shown = false; }
     }
     if root.audio-shown: AudioPanel {
-        x: 10px;
+        // Beside the picture, not below it.
+        width: root.watching ? 236px : 320px;
+        x: root.watching ? 6px : 10px;
         y: root.height - self.height - 60px;
         microphones: root.microphones;
         speakers: root.speakers;
@@ -882,6 +992,54 @@ export component AppWindow inherits Window {
     callback choose-speakers(index: int);
     callback set-keep-noise(keep: bool);
 
+    // What someone shares, if the user watches it.
+    in property <bool> watching;
+    in property <string> sharer;
+    in property <string> stream-title;
+    in property <string> stream-stats;
+    // Whether those are about something being wrong.
+    in property <bool> stream-trouble;
+    // What there is to say until there's a picture.
+    in property <string> stream-note;
+    in property <bool> stream-has-sound;
+    in property <float> volume;
+    in property <int> stream-quality;
+    in property <int> stream-fps;
+    in property <bool> full;
+    callback watch(session: int);
+    callback stop-watching;
+    callback set-volume(volume: float);
+    callback set-stream-quality(index: int);
+    callback set-stream-fps(index: int);
+    callback toggle-full;
+    // Where the picture has room in the window, and how much is covered at the top of that.
+    out property <length> stream-x: chat.stream-x;
+    out property <length> stream-y: chat.stream-y;
+    out property <length> stream-width: chat.stream-width;
+    out property <length> stream-height: chat.stream-height;
+    out property <length> stream-covered: chat.stream-covered;
+    callback stream-moved;
+    property <length> place: stream-x + stream-y * 3 + stream-width * 7 + stream-height * 11 + stream-covered * 13;
+    changed place => { stream-moved(); }
+
+    // What the user shares, if anything.
+    in property <string> shared;
+    in property <string> shared-stats;
+    in property <bool> picker-shown;
+    in property <[SourceRow]> sources;
+    in property <bool> looking;
+    in-out property <int> source;
+    in property <int> share-fps;
+    in property <int> share-bitrate;
+    in property <bool> share-sound;
+    callback show-picker;
+    callback close-picker;
+    callback share;
+    callback stop-sharing;
+    callback set-share-fps(index: int);
+    callback set-share-bitrate(index: int);
+    callback set-share-sound(with: bool);
+
     public function show-newest() { chat.show-newest(); }
     public function follow() { chat.follow(); }
     public function keep-place(added: int) { chat.keep-place(added); }
@@ -921,9 +1079,45 @@ export component AppWindow inherits Window {
         choose-microphone(i) => { root.choose-microphone(i); }
         choose-speakers(i) => { root.choose-speakers(i); }
         set-keep-noise(keep) => { root.set-keep-noise(keep); }
+        watching: root.watching;
+        sharer: root.sharer;
+        stream-title: root.stream-title;
+        stream-stats: root.stream-stats;
+        stream-trouble: root.stream-trouble;
+        stream-note: root.stream-note;
+        stream-has-sound: root.stream-has-sound;
+        volume: root.volume;
+        stream-quality: root.stream-quality;
+        stream-fps: root.stream-fps;
+        full: root.full;
+        watch(session) => { root.watch(session); }
+        stop-watching => { root.stop-watching(); }
+        set-volume(volume) => { root.set-volume(volume); }
+        set-stream-quality(i) => { root.set-stream-quality(i); }
+        set-stream-fps(i) => { root.set-stream-fps(i); }
+        toggle-full => { root.toggle-full(); }
+        shared: root.shared;
+        shared-stats: root.shared-stats;
+        show-picker => { root.show-picker(); }
+        stop-sharing => { root.stop-sharing(); }
         link-clicked(link) => {
             if (root.is-web-link(link)) { Platform.open-url(link); }
         }
+    }
+    if root.picker-shown: Picker {
+        init => { self.take-focus(); }
+        sources: root.sources;
+        looking: root.looking;
+        again: root.shared != "";
+        chosen <=> root.source;
+        fps: root.share-fps;
+        bitrate: root.share-bitrate;
+        with-sound: root.share-sound;
+        set-fps(i) => { root.set-share-fps(i); }
+        set-bitrate(i) => { root.set-share-bitrate(i); }
+        set-sound(with) => { root.set-share-sound(with); }
+        share => { root.share(); }
+        close => { root.close-picker(); }
     }
     if root.page == Page.form: Form {
         address <=> root.address;

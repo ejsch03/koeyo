@@ -1,0 +1,300 @@
+//! Captures a window or a whole screen, with what Windows offers for that (Windows Graphics
+//! Capture): each picture is a texture on the GPU, and comes when something changed.
+
+use crate::{gpu::Gpu, start_com};
+use anyhow::{Context as _, Result, bail};
+use std::{
+    mem::size_of,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use windows::{
+    Foundation::{Metadata::ApiInformation, TimeSpan, TypedEventHandler},
+    Graphics::{
+        Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession},
+        DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+        SizeInt32,
+    },
+    Win32::{
+        Foundation::{HANDLE, HWND},
+        Graphics::{
+            Direct3D11::ID3D11Texture2D,
+            Dxgi::IDXGIDevice,
+            Gdi::{
+                DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, HMONITOR,
+                MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+            },
+        },
+        System::{
+            Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+            Threading::{CreateEventW, SetEvent, WaitForSingleObject},
+            WinRT::{
+                Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
+                Graphics::Capture::IGraphicsCaptureItemInterop,
+            },
+        },
+        UI::WindowsAndMessaging::IsWindow,
+    },
+    core::{HSTRING, Interface, Owned, PCWSTR, factory, h},
+};
+
+/// What to capture. (Windows' numbers for them.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Window(isize),
+    Screen(isize),
+}
+
+impl Target {
+    /// The screen it's on.
+    fn monitor(self) -> HMONITOR {
+        match self {
+            Self::Window(window) => unsafe {
+                MonitorFromWindow(HWND(window as _), MONITOR_DEFAULTTONEAREST)
+            },
+            Self::Screen(screen) => HMONITOR(screen as _),
+        }
+    }
+
+    /// Whether it's still there.
+    pub fn exists(self) -> bool {
+        match self {
+            Self::Window(window) => unsafe { IsWindow(Some(HWND(window as _))) }.as_bool(),
+            Self::Screen(_) => self.device().is_some(),
+        }
+    }
+
+    /// What Windows calls the screen it's on.
+    fn device(self) -> Option<[u16; 32]> {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        let to = (&raw mut info).cast::<MONITORINFO>();
+        let found = unsafe { GetMonitorInfoW(self.monitor(), to) };
+        found.as_bool().then_some(info.szDevice)
+    }
+
+    /// How many pictures per second that shows, if it's known.
+    pub fn refresh_rate(self) -> Option<u32> {
+        let device = self.device()?;
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        let name = PCWSTR(device.as_ptr());
+        let found = unsafe { EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut mode) };
+        // (0 and 1 stand for whatever the screen does.)
+        (found.as_bool() && mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency)
+    }
+
+    /// The GPU that draws it.
+    pub fn gpu(self) -> Result<Gpu> {
+        Gpu::of_monitor(self.monitor())
+    }
+
+    fn item(self) -> Result<GraphicsCaptureItem> {
+        let items = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        let item = match self {
+            Self::Window(window) => {
+                let window = HWND(window as _);
+                if !unsafe { IsWindow(Some(window)) }.as_bool() {
+                    bail!("the window is gone");
+                }
+                unsafe { items.CreateForWindow(window) }
+            }
+            Self::Screen(_) => unsafe { items.CreateForMonitor(self.monitor()) },
+        };
+        item.context("it can't be captured")
+    }
+}
+
+/// Wakes the thread that waits for pictures.
+#[derive(Clone)]
+pub struct Waker(Arc<Event>);
+
+struct Event(Owned<HANDLE>);
+
+// SAFETY: events may be used from any thread.
+unsafe impl Send for Event {}
+unsafe impl Sync for Event {}
+
+impl Waker {
+    pub fn new() -> Result<Self> {
+        let event = unsafe { Owned::new(CreateEventW(None, false, false, None)?) };
+        Ok(Self(Arc::new(Event(event))))
+    }
+
+    pub fn wake(&self) {
+        let _ = unsafe { SetEvent(*self.0.0) };
+    }
+
+    /// Waits until it's woken, or has been since the last time.
+    pub fn wait(&self, at_most: Duration) {
+        // (Rounded up, or it would be woken just too early.)
+        let millis = at_most.as_micros().div_ceil(1000);
+        let millis = u32::try_from(millis).unwrap_or(u32::MAX - 1);
+        unsafe { WaitForSingleObject(*self.0.0, millis) };
+    }
+}
+
+/// A captured picture.
+pub struct Frame {
+    /// `B8G8R8A8`, at least as large as the picture. It's there for as long as this is.
+    pub texture: ID3D11Texture2D,
+    pub size: (u32, u32),
+    /// How long ago it was on the screen.
+    pub age: Duration,
+    frame: windows::Graphics::Capture::Direct3D11CaptureFrame,
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        let _ = self.frame.Close();
+    }
+}
+
+/// A capture that's going on.
+pub struct Capture {
+    target: Target,
+    /// Tells when it closes, while it's there.
+    _item: GraphicsCaptureItem,
+    device: IDirect3DDevice,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    size: SizeInt32,
+    ended: Arc<AtomicBool>,
+}
+
+// SAFETY: these may be used from any thread.
+unsafe impl Send for Capture {}
+
+const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
+
+/// One that's drawn to, and one that's read.
+const BUFFERS: i32 = 2;
+
+impl Capture {
+    /// Pictures come once in `interval` at most. `waker` is woken for each, and when there will
+    /// be no more.
+    pub fn new(target: Target, gpu: &Gpu, interval: Duration, waker: &Waker) -> Result<Self> {
+        start_com()?;
+        let item = target.item()?;
+        let device: IDirect3DDevice = unsafe {
+            let device: IDXGIDevice = gpu.device.cast()?;
+            CreateDirect3D11DeviceFromDXGIDevice(&device)?.cast()?
+        };
+        let size = at_least_one(item.Size()?);
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, FORMAT, BUFFERS, size)?;
+        let wakes = waker.clone();
+        pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            wakes.wake();
+            Ok(())
+        }))?;
+        let ended = Arc::<AtomicBool>::default();
+        let (wakes, over) = (waker.clone(), ended.clone());
+        item.Closed(&TypedEventHandler::new(move |_, _| {
+            over.store(true, Ordering::Relaxed);
+            wakes.wake();
+            Ok(())
+        }))?;
+
+        let session = pool.CreateCaptureSession(&item)?;
+        // Without a yellow border around it, and no more often than needed, where Windows
+        // offers that.
+        if has(h!("IsBorderRequired")) {
+            let _ = session.SetIsBorderRequired(false);
+        }
+        if has(h!("MinUpdateInterval")) {
+            let _ = session.SetMinUpdateInterval(TimeSpan {
+                Duration: (interval.as_nanos() / 100) as i64,
+            });
+        }
+        session.StartCapture()?;
+        Ok(Self {
+            target,
+            _item: item,
+            device,
+            pool,
+            session,
+            size,
+            ended,
+        })
+    }
+
+    /// Whether there will be no more pictures: the window closed. (Windows doesn't always tell.)
+    pub fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed) || !self.target.exists()
+    }
+
+    /// The newest picture, if there's one that wasn't taken yet.
+    pub fn take(&mut self) -> Result<Option<Frame>> {
+        let mut newest = None;
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            if let Some(older) = newest.replace(frame) {
+                let _ = older.Close();
+            }
+        }
+        let Some(frame) = newest else {
+            return Ok(None);
+        };
+        let size = at_least_one(frame.ContentSize()?);
+        // What's captured with the old size has what fits.
+        let seen = (
+            size.Width.min(self.size.Width) as u32,
+            size.Height.min(self.size.Height) as u32,
+        );
+        let surface: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        let texture = unsafe { surface.GetInterface()? };
+        let age = since(frame.SystemRelativeTime()?.Duration);
+        let resized = size != self.size;
+        let frame = Frame {
+            texture,
+            size: seen,
+            age,
+            frame,
+        };
+        if resized {
+            self.size = size;
+            let old = frame;
+            (self.pool).Recreate(&self.device, FORMAT, BUFFERS, size)?;
+            // Another one comes at once, in the new size.
+            drop(old);
+            return Ok(None);
+        }
+        Ok(Some(frame))
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
+fn at_least_one(size: SizeInt32) -> SizeInt32 {
+    SizeInt32 {
+        Width: size.Width.max(1),
+        Height: size.Height.max(1),
+    }
+}
+
+/// Whether this Windows' capture sessions have such a property.
+fn has(property: &HSTRING) -> bool {
+    let session = h!("Windows.Graphics.Capture.GraphicsCaptureSession");
+    ApiInformation::IsPropertyPresent(session, property).unwrap_or(false)
+}
+
+/// How long ago it was `at`, in 100 ns units of Windows' clock.
+fn since(at: i64) -> Duration {
+    let (mut now, mut per_second) = (0, 1);
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut now);
+        let _ = QueryPerformanceFrequency(&mut per_second);
+    }
+    let now = i128::from(now) * 10_000_000 / i128::from(per_second.max(1));
+    let units = (now - i128::from(at)).clamp(0, 10_000_000);
+    Duration::from_nanos(units as u64 * 100)
+}

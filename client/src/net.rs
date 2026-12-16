@@ -1,14 +1,19 @@
 //! The connection to the server, on a thread of its own: the window tells it what to do with
 //! [`Command`]s, and hears of it in [`Event`]s.
 
-use crate::voice::{Audio, Voice};
+use crate::{
+    screens::{Screens, Wanted},
+    voice::{Audio, Voice},
+};
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
 use koeyo_common::{
+    datagram::{self, Kind},
     net::{self, Fingerprint},
     proto::*,
     wire::{self, MAX_TO_CLIENT, Reader},
 };
+use koeyo_screen::{share, surface::Canvas, watch};
 use quinn::{Connection, ConnectionError, Endpoint, VarInt};
 use std::{
     future::pending,
@@ -36,7 +41,6 @@ const LEAVE_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long that may keep the app from quitting.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(1);
 
-#[derive(Debug)]
 pub enum Command {
     /// Connects and logs in. One [`Event::Ended`] follows sooner or later, unless
     /// [`Command::Leave`] does.
@@ -46,6 +50,16 @@ pub enum Command {
     Tell(ToServer),
     /// Uses other devices.
     Audio(Audio),
+    /// Shares something, or another thing than before, or in another way.
+    Share(Wanted),
+    StopSharing,
+    /// Watches what someone shares, or goes on with that and other wishes.
+    Watch(SessionId, Wishes, Canvas),
+    StopWatching,
+    /// How loud that is.
+    Volume(f32),
+    /// The size or the place of what shows it changed.
+    Repaint,
     /// Ends the connection, or stops connecting.
     Leave,
     /// Ends the thread. [`Command::Leave`] has to come before it.
@@ -73,6 +87,12 @@ pub enum Event {
     Talks(SessionId, bool),
     /// What's wrong with the microphone or the speakers. Empty once nothing is.
     Trouble(String),
+    /// How it goes with what's shared.
+    Shares(share::Event),
+    /// So many watch that.
+    Viewers(usize),
+    /// How it goes with what's watched, and whose that is.
+    Watches(SessionId, watch::Event),
     /// There's no connection (anymore), for this reason.
     Ended(String),
 }
@@ -131,7 +151,7 @@ async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSender<E
             }
             Command::Quit => return,
             // What was meant for a connection that has ended.
-            Command::Trust | Command::Tell(_) | Command::Audio(_) | Command::Leave => {}
+            _ => {}
         }
     }
 }
@@ -243,6 +263,8 @@ async fn stay(
     let (mut outbox, inbox) = streams.map_err(|_| why_gone(connection))?;
     let mut inbox = Reader::new(inbox, MAX_TO_CLIENT);
     let mut voice = Voice::new(connection.clone(), login.audio, events.clone());
+    let (messages, mut to_tell) = mpsc::unbounded_channel();
+    let mut screens = Screens::new(connection.clone(), events.clone(), messages.clone());
     let written = outbox.write_chunk(wire::encode(&login.hello)).await;
     written.map_err(|_| why_gone(connection))?;
     loop {
@@ -251,6 +273,7 @@ async fn stay(
                 Ok(Some(ToClient::Refused(why))) => bail!("{why}"),
                 Ok(Some(message)) => {
                     voice.heard(&message);
+                    screens.heard(&message);
                     events.send(Event::Heard(message))?;
                 }
                 Ok(None) => bail!("The server ended the connection."),
@@ -260,20 +283,60 @@ async fn stay(
             command = commands.recv() => match command {
                 Some(Command::Tell(message)) => {
                     voice.told(&message);
-                    let written = outbox.write_chunk(wire::encode(&message)).await;
-                    written.map_err(|_| why_gone(connection))?;
+                    messages.send(message)?;
                 }
+                Some(Command::Share(wanted)) => match screens.share(wanted) {
+                    Ok(message) => messages.send(message)?,
+                    Err(e) => {
+                        let ended = share::Event::Ended(Some(format!("{e:#}")));
+                        events.send(Event::Shares(ended))?;
+                    }
+                },
+                Some(Command::StopSharing) => {
+                    screens.stop_sharing();
+                    messages.send(ToServer::StopSharing)?;
+                }
+                Some(Command::Watch(sharer, wishes, canvas)) => {
+                    if !screens.is_watching(sharer) {
+                        match screens.watch(sharer, canvas) {
+                            Ok(player) => voice.set_stream(Some(player)),
+                            Err(e) => {
+                                let failed = watch::Event::Failed(format!("{e:#}"));
+                                events.send(Event::Watches(sharer, failed))?;
+                                continue;
+                            }
+                        }
+                    }
+                    messages.send(ToServer::Watch { sharer, wishes })?;
+                }
+                Some(Command::StopWatching) => {
+                    voice.set_stream(None);
+                    screens.stop_watching();
+                    messages.send(ToServer::Unwatch)?;
+                }
+                Some(Command::Volume(volume)) => screens.set_volume(volume),
+                Some(Command::Repaint) => screens.repaint(),
                 Some(Command::Audio(audio)) => voice.set_audio(audio),
                 Some(Command::Leave) | None => return Ok(()),
                 Some(_) => {}
             },
-            datagram = read_datagram(connection) => voice.say(datagram),
+            // (There's always one who may send more: this function.)
+            Some(message) = to_tell.recv() => {
+                let written = outbox.write_chunk(wire::encode(&message)).await;
+                written.map_err(|_| why_gone(connection))?;
+            }
+            datagram = read_datagram(connection) => match datagram::open(&datagram) {
+                Some((Kind::Voice, from, content)) => voice.say(from, &content),
+                Some((kind, from, content)) => screens.take(kind, from, content),
+                None => {}
+            },
             () = voice.wait() => voice.look(),
         }
     }
 }
 
-/// What's said next, if there's anything. When the connection ends, it's the stream that tells.
+/// What's said or shown next, if there's anything. When the connection ends, it's the stream
+/// that tells.
 async fn read_datagram(connection: &Connection) -> Bytes {
     match connection.read_datagram().await {
         Ok(datagram) => datagram,

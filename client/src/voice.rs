@@ -1,6 +1,7 @@
 //! The user's side of voice channels: who else is there, and the microphone and speakers.
 
 mod listen;
+pub mod stream;
 mod talk;
 
 use crate::net::Event;
@@ -11,10 +12,12 @@ use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use koeyo_common::{
+    net::send_soon,
     proto::*,
-    voice::{self, RATE},
+    sound::CHANNELS,
+    voice::{Packet, RATE},
 };
-use listen::Listener;
+use listen::{Listener, limit};
 use quinn::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,6 +31,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use stream::Player;
 use talk::{BLOCK, Talker};
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
@@ -171,9 +175,9 @@ impl Voice {
         self.audio = audio;
     }
 
-    /// Takes what someone says.
-    pub fn say(&mut self, datagram: Bytes) {
-        let Some((from, packet)) = voice::passed_on(datagram) else {
+    /// Takes what someone says, as it came in a datagram.
+    pub fn say(&mut self, from: SessionId, content: &Bytes) {
+        let Some(packet) = Packet::decode(content) else {
             return;
         };
         // It may be from just before someone moved.
@@ -188,6 +192,13 @@ impl Voice {
             self.fell_silent(from);
         } else if self.talking.insert(from, Instant::now()).is_none() {
             let _ = self.events.send(Event::Talks(from, true));
+        }
+    }
+
+    /// Plays the sound of what's watched as well.
+    pub fn set_stream(&self, player: Option<Arc<Mutex<Player>>>) {
+        if let Some(devices) = &self.devices {
+            *devices.shared.stream.lock().unwrap() = player;
         }
     }
 
@@ -219,6 +230,8 @@ struct Shared {
     me: SessionId,
     events: UnboundedSender<Event>,
     listener: Mutex<Listener>,
+    /// Who plays the sound of what's watched, if anything is.
+    stream: Mutex<Option<Arc<Mutex<Player>>>>,
     /// Whether anyone else hears the user. If not, nothing is sent.
     audience: AtomicBool,
     /// What was played, for the echo canceller.
@@ -260,6 +273,7 @@ impl Devices {
             me,
             events,
             listener: Mutex::default(),
+            stream: Mutex::default(),
             audience: AtomicBool::default(),
             played: Mutex::default(),
             talker: Mutex::default(),
@@ -378,7 +392,7 @@ impl Keeper {
         self.off_since = Some(Instant::now());
         if let Some(talker) = &mut *self.shared.talker.lock().unwrap() {
             talker.stop(|last| {
-                let _ = self.shared.connection.send_datagram(last.encode());
+                send_soon(&self.shared.connection, last.encode(self.shared.me));
             });
         }
         let _ = self.shared.events.send(Event::Talks(self.shared.me, false));
@@ -414,15 +428,27 @@ impl Keeper {
             buffer_size: BufferSize::Default,
         };
         let shared = self.shared.clone();
-        let mut mono = Vec::new();
+        let (mut mono, mut stereo) = (Vec::new(), Vec::new());
         let play = move |out: &mut [f32], _: &_| {
             mono.resize(out.len() / usize::from(channels), 0.0);
             shared.listener.lock().unwrap().play(&mut mono);
+            stereo.clear();
+            stereo.extend(mono.iter().map(|sample| [*sample; CHANNELS]));
+            if let Some(stream) = &*shared.stream.lock().unwrap() {
+                let mut stream = stream.lock().unwrap();
+                stream.play(&mut stereo);
+                stream.played(stereo.len());
+            }
             let frames = out.chunks_exact_mut(channels.into());
-            for (frame, sample) in frames.zip(&mono) {
-                // The others, if there are any, aren't in front.
-                for out in frame.iter_mut().take(2) {
-                    *out = *sample;
+            for ((frame, mono), stereo) in frames.zip(&mut mono).zip(&stereo) {
+                let [left, right] = stereo.map(limit);
+                // What both play is what the microphone hears.
+                *mono = f32::midpoint(left, right);
+                match frame {
+                    [only] => *only = *mono,
+                    // The others, if there are any, aren't in front.
+                    [l, r, ..] => (*l, *r) = (left, right),
+                    [] => {}
                 }
             }
             let mut played = shared.played.lock().unwrap();
@@ -480,8 +506,7 @@ impl Keeper {
             let mono = frames.map(|frame| frame.iter().sum::<f32>() / f32::from(channels));
             talker.hear(mono, |packet| {
                 if shared.audience.load(Relaxed) {
-                    // If it doesn't work, the connection is about to end.
-                    let _ = shared.connection.send_datagram(packet.encode());
+                    send_soon(&shared.connection, packet.encode(shared.me));
                 }
             });
             if talker.is_talking() != talked {

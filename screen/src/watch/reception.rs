@@ -1,0 +1,297 @@
+//! Putting pictures together from what comes, and telling the server what's missing, and the
+//! sharer how it goes.
+
+use bytes::Bytes;
+use koeyo_common::{
+    datagram::{self, Kind},
+    proto::SessionId,
+    rate::{INTERVAL, Meter},
+    video::{Assembler, Frame, Header, Lost, Missing, Report, is_newer},
+};
+use std::{collections::HashMap, mem, time::Duration};
+
+/// How often the sharer is told that nothing comes.
+const SILENT_INTERVAL: Duration = Duration::from_millis(250);
+
+/// What's news is told this soon after the last report.
+const URGENT_INTERVAL: Duration = Duration::from_millis(5);
+
+/// While pictures come, it's looked this often whether something is missing.
+const LOOK: Duration = Duration::from_millis(1);
+
+/// When nothing comes of a rendition for this long, another one that does is meant to
+/// replace it.
+const REPLACED: u64 = 100_000;
+
+const fn us(time: Duration) -> u64 {
+    time.as_micros() as u64
+}
+
+/// Times are in microseconds on the caller's clock.
+pub struct Reception {
+    me: SessionId,
+    sharer: SessionId,
+    assembler: Assembler,
+    meter: Meter,
+    /// What comes, the newest picture that anything came of, of each one that did, and when
+    /// anything came last.
+    rendition: Option<u8>,
+    newest: HashMap<u8, u32>,
+    latest: u64,
+    /// When the sharer was told last, and of what needs.
+    reported: Option<(u64, Needs)>,
+    /// Something came since.
+    active: bool,
+    /// Bytes that came since they were counted last.
+    bytes: usize,
+    /// The share of packets that got lost, as told last.
+    loss: f32,
+}
+
+/// What's asked of the sharer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Needs {
+    keyframe: bool,
+    lost: Option<Lost>,
+}
+
+impl Reception {
+    pub fn new(me: SessionId, sharer: SessionId) -> Self {
+        Self {
+            me,
+            sharer,
+            assembler: Assembler::default(),
+            meter: Meter::default(),
+            rendition: None,
+            newest: HashMap::new(),
+            latest: 0,
+            reported: None,
+            active: false,
+            bytes: 0,
+            loss: 0.0,
+        }
+    }
+
+    /// Takes what's in a datagram of [`Kind::Video`].
+    pub fn packet(&mut self, mut content: Bytes, now: u64) {
+        let len = content.len();
+        let Some(header) = Header::take(&mut content) else {
+            return;
+        };
+        self.bytes += len;
+        self.active = true;
+        if !header.resent {
+            self.meter.packet(now, header.sent_us, len);
+        }
+        if self.is_current(&header, now) {
+            self.assembler.add(&header, &content, now);
+        }
+    }
+
+    /// Whether a packet is of the rendition that comes now: it changes with a packet that's
+    /// of a new one.
+    fn is_current(&mut self, header: &Header, now: u64) -> bool {
+        let newest = self.newest.get(&header.rendition);
+        let is_new = newest.is_none_or(|newest| is_newer(header.frame, *newest));
+        if self.rendition != Some(header.rendition) {
+            // It begins with a keyframe, unless all of that got lost. What's left of the one
+            // before may still come, but that's not new.
+            let begins = is_new && (header.depth == 0 || now > self.latest + REPLACED);
+            if self.rendition.is_some() && !begins {
+                return false;
+            }
+            self.rendition = Some(header.rendition);
+            self.assembler.start_over();
+        }
+        if is_new {
+            self.newest.insert(header.rendition, header.frame);
+        }
+        self.latest = now;
+        true
+    }
+
+    /// The next picture to decode, if it's there.
+    pub fn take(&mut self) -> Option<Frame> {
+        self.assembler.take()
+    }
+
+    /// Pictures couldn't be decoded: it takes a keyframe to go on.
+    pub fn start_over(&mut self) {
+        self.assembler.start_over();
+    }
+
+    /// Passes what's to be sent to `send`. It takes `rtt` to the server and back, and takes
+    /// `clock` besides from the sharer.
+    pub fn look(&mut self, now: u64, rtt: u64, trip: u64, mut send: impl FnMut(Bytes)) {
+        let rendition = self.rendition.unwrap_or_default();
+        for (frame, gaps) in self.assembler.missing(now, rtt) {
+            tracing::trace!(frame, ?gaps, "misses");
+            let missing = Missing {
+                of: self.sharer,
+                rendition,
+                frame,
+                gaps,
+            };
+            send(datagram::encode(Kind::Missing, self.me, &missing));
+        }
+        // What isn't on the server either comes from the sharer.
+        let needs = Needs {
+            keyframe: self.assembler.needs_keyframe(now),
+            lost: self.assembler.lost(now, rtt + trip),
+        };
+        let interval = match self.reported {
+            None => Duration::ZERO,
+            Some((_, told)) if needs != told && needs != Needs::default() => URGENT_INTERVAL,
+            _ if self.active => INTERVAL,
+            _ => SILENT_INTERVAL,
+        };
+        if self.reported.is_some_and(|(at, _)| now < at + us(interval)) {
+            return;
+        }
+        self.reported = Some((now, needs));
+        self.active = false;
+        let loss = self.assembler.take_loss();
+        if let Some(loss) = loss {
+            self.loss = loss;
+        }
+        let report = Report {
+            to: self.sharer,
+            rendition,
+            keyframe: needs.keyframe,
+            lost: needs.lost,
+            newest: self.assembler.newest(),
+            loss,
+            congestion: self.meter.report(now),
+        };
+        send(datagram::encode(Kind::Report, self.me, &report));
+    }
+
+    /// How long nothing has to be looked at, if nothing comes.
+    pub fn rest(&self, now: u64) -> Duration {
+        if self.assembler.is_waiting() {
+            return LOOK;
+        }
+        let Some((at, _)) = self.reported else {
+            return Duration::ZERO;
+        };
+        let interval = if self.active {
+            INTERVAL
+        } else {
+            SILENT_INTERVAL
+        };
+        Duration::from_micros((at + us(interval)).saturating_sub(now))
+    }
+
+    /// The bytes that came since the last call.
+    pub fn take_bytes(&mut self) -> usize {
+        mem::take(&mut self.bytes)
+    }
+
+    /// The share of packets that got lost lately.
+    pub const fn loss(&self) -> f32 {
+        self.loss
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koeyo_common::video::Packetizer;
+
+    const ME: SessionId = SessionId(2);
+    const SHARER: SessionId = SessionId(1);
+    const RTT: u64 = 20_000;
+
+    /// What's in the packet of a small picture.
+    fn packet(rendition: u8, frame: u32, depth: u8) -> Bytes {
+        let mut packetizer = Packetizer::new(SHARER);
+        packetizer.start(Header {
+            rendition,
+            frame,
+            depth,
+            ..Default::default()
+        });
+        let mut packet = None;
+        let mut send = |made| packet = Some(made);
+        packetizer.finish(b"picture", |_| 0, &mut send).unwrap();
+        datagram::open(&packet.unwrap()).unwrap().2
+    }
+
+    fn taken(reception: &mut Reception) -> Vec<u32> {
+        std::iter::from_fn(|| reception.take())
+            .map(|frame| frame.id)
+            .collect()
+    }
+
+    fn reports(reception: &mut Reception, now: u64) -> Vec<Report> {
+        let mut reports = Vec::new();
+        reception.look(now, RTT, 0, |datagram| {
+            let (kind, from, content) = datagram::open(&datagram).unwrap();
+            assert_eq!(from, ME);
+            if kind == Kind::Report {
+                reports.push(datagram::decode(&content).unwrap());
+            }
+        });
+        reports
+    }
+
+    #[test]
+    fn renditions_change_with_a_keyframe() {
+        let mut reception = Reception::new(ME, SHARER);
+        for (rendition, frame, depth, shown) in [
+            (0, 5, 1, &[][..]), // it can't start with that
+            (0, 6, 0, &[6]),
+            (0, 7, 1, &[7]),
+            (3, 2, 1, &[]), // neither this
+            (3, 3, 0, &[3]),
+            (0, 8, 1, &[]), // some that's late
+            (0, 6, 0, &[]),
+            (3, 4, 1, &[4]),
+            (0, 9, 0, &[9]), // back
+            (0, 10, 1, &[10]),
+        ] {
+            reception.packet(packet(rendition, frame, depth), 1000);
+            assert_eq!(taken(&mut reception), shown, "{rendition} {frame}");
+        }
+        // The keyframe got lost, and nothing comes of the old one.
+        reception.packet(packet(3, 9, 1), 2000);
+        reports(&mut reception, 2000);
+        reception.packet(packet(3, 10, 1), 200_000);
+        let [report] = reports(&mut reception, 200_000)[..] else {
+            panic!("no report")
+        };
+        assert!(report.keyframe && report.rendition == 3 && report.newest.is_none());
+        reception.packet(packet(3, 11, 0), 210_000);
+        assert_eq!(taken(&mut reception), [11]);
+    }
+
+    #[test]
+    fn what_is_needed_is_told_at_once() {
+        let mut reception = Reception::new(ME, SHARER);
+        // Nothing came yet.
+        let [report] = reports(&mut reception, 0)[..] else {
+            panic!("no report")
+        };
+        assert!(report.keyframe && report.to == SHARER);
+        assert_eq!(reports(&mut reception, 100_000), []);
+        assert_eq!(reports(&mut reception, 250_000).len(), 1);
+        reception.packet(packet(0, 0, 0), 260_000);
+        assert_eq!(taken(&mut reception), [0]);
+        assert_eq!(reports(&mut reception, 270_000), []);
+        assert_eq!(reports(&mut reception, 300_000).len(), 1);
+        // One is missing, and doesn't come when it's asked for.
+        let mut now = 310_000;
+        reception.packet(packet(0, 2, 1), now);
+        let report = loop {
+            now += 1000;
+            if let [report] = reports(&mut reception, now)[..]
+                && report.lost.is_some()
+            {
+                break report;
+            }
+            assert!(now < 400_000);
+        };
+        assert_eq!(report.lost, Some((1, 2)));
+        assert!((350_000..375_000).contains(&now), "{now}");
+    }
+}

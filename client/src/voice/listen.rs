@@ -36,7 +36,7 @@ const MOST_CONCEALED: u32 = 5;
 const HEARD: usize = 2 * FRAME;
 
 /// What's blended when something doesn't go on seamlessly: 5 ms.
-const SEAM: usize = RATE / 200;
+pub const SEAM: usize = RATE / 200;
 
 /// What's compared to find out how a voice repeats itself: 10 ms.
 const COMPARED: usize = RATE / 100;
@@ -79,14 +79,11 @@ impl Listener {
             speaker.play(out, self.clock);
         }
         self.clock += out.len() as i64;
-        for sample in out {
-            *sample = limit(*sample);
-        }
     }
 }
 
 /// Keeps several loud voices from being cut off at ±1: what's beyond 0.8 is bent.
-fn limit(sample: f32) -> f32 {
+pub fn limit(sample: f32) -> f32 {
     const KNEE: f32 = 0.8;
     let over = sample.abs() - KNEE;
     if over <= 0.0 {
@@ -413,7 +410,7 @@ fn most_alike<'a>(
 }
 
 /// Goes on from `heard` for `count` samples, by repeating how it ended.
-fn go_on(heard: &[f32], count: usize) -> Vec<f32> {
+pub fn go_on(heard: &[f32], count: usize) -> Vec<f32> {
     let start = heard.len();
     let end = &heard[start - COMPARED..];
     let before = |lag| &heard[start - COMPARED - lag..start - lag];

@@ -10,11 +10,13 @@ cpal = "0.18.2"
 dirs = "7.0.0"
 jiff = "1.1.1"
 koeyo-common = { workspace = true }
+koeyo-screen = { workspace = true }
 quinn = { workspace = true }
+raw-window-handle = "0.6.2"
 ropus = "0.12.18"
 serde = { workspace = true }
 # Drawn with OpenGL, which video will share its textures with.
-slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit", "compat-1-2", "renderer-femtovg", "std"] }
+slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit", "compat-1-2", "raw-window-handle-06", "renderer-femtovg", "std"] }
 # WebRTC's echo canceller and noise suppression.
 sonora = "0.3.0"
 sonora-agc2 = "0.3.0"
@@ -23,6 +25,7 @@ tokio = { workspace = true }
 toml = "0.9.8"
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+windows = { version = "0.62.2", features = ["Win32_Foundation"] }
 
 [build-dependencies]
 slint-build = "1.19.1"

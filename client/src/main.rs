@@ -1,11 +1,16 @@
 // Without a terminal window beside it, unless it's being worked on.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(not(windows))]
+compile_error!("koeyo-screen only has what Windows takes so far");
+
 mod app;
 mod log;
 mod net;
 mod rooms;
+mod screens;
 mod settings;
+mod stage;
 mod voice;
 
 slint::include_modules!();

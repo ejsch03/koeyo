@@ -1,0 +1,498 @@
+// Sharing the screen, and watching what others share.
+
+import { CheckBox, Slider } from "std-widgets.slint";
+import { Theme, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton } from "parts.slint";
+
+// Something to share.
+export struct SourceRow {
+    name: string,
+    detail: string,
+    // Empty until it's there.
+    picture: image,
+}
+
+// Choices beside each other, of which one is chosen.
+component Segments inherits Rectangle {
+    in property <string> label;
+    in property <[string]> choices;
+    in property <int> current;
+    callback picked(int);
+
+    min-width: row.preferred-width;
+    height: 30px;
+    border-radius: 8px;
+    background: Theme.base;
+    accessible-role: radio-group;
+    accessible-label: label;
+    row := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for choice[i] in root.choices: Rectangle {
+            min-width: text.preferred-width + 18px;
+            border-radius: 6px;
+            background: i == root.current ? Theme.raised : touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
+            accessible-role: radio-button;
+            accessible-label: choice;
+            accessible-checked: i == root.current;
+            accessible-action-default => { root.picked(i); }
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.picked(i); }
+            }
+            text := Text {
+                text: choice;
+                color: i == root.current ? Theme.text : Theme.dim;
+                font-size: 12px;
+                font-weight: i == root.current ? 600 : 400;
+            }
+        }
+    }
+}
+
+// Someone shares something.
+export component LiveBadge inherits Rectangle {
+    width: 34px;
+    height: 16px;
+    border-radius: 4px;
+    background: Theme.danger;
+    Text { text: "LIVE"; color: #1a1013; font-size: 10px; font-weight: 700; }
+}
+
+component SourceCard inherits Rectangle {
+    in property <SourceRow> source;
+    in property <bool> chosen;
+    callback picked;
+    callback shared;
+
+    border-radius: 10px;
+    border-width: chosen ? 2px : 1px;
+    border-color: chosen ? Theme.accent : touch.has-hover ? Theme.faint : Theme.line;
+    background: chosen ? Theme.raised : Theme.base;
+    clip: true;
+    accessible-role: radio-button;
+    accessible-label: source.name + ", " + source.detail;
+    accessible-checked: chosen;
+    accessible-action-default => { root.picked(); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+        double-clicked => { root.shared(); }
+    }
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 5px;
+            background: #0c0d11;
+            clip: true;
+            if root.source.picture.width == 0: Icon {
+                width: 26px;
+                height: 26px;
+                icon: Icons.screen;
+                tint: Theme.line.brighter(40%);
+            }
+            Image {
+                width: 100%;
+                height: 100%;
+                source: root.source.picture;
+                image-fit: contain;
+            }
+        }
+        VerticalLayout {
+            Text {
+                text: root.source.name;
+                color: Theme.text;
+                font-size: 13px;
+                overflow: elide;
+            }
+            Text {
+                text: root.source.detail;
+                color: Theme.faint;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// What to share, and how.
+export component Picker inherits Rectangle {
+    in property <[SourceRow]> sources;
+    in property <bool> looking;
+    // Whether something is shared already.
+    in property <bool> again;
+    in-out property <int> chosen;
+    in property <int> fps;
+    in property <int> bitrate;
+    in property <bool> with-sound;
+    callback set-fps(int);
+    callback set-bitrate(int);
+    callback set-sound(bool);
+    callback share;
+    callback close;
+
+    private property <int> columns: max(1, floor(list.width / 210px));
+    private property <length> card-width: (list.width - 12px * (columns - 1)) / columns;
+    private property <length> card-height: card-width * 9 / 16 + 48px;
+
+    background: black.with-alpha(55%);
+    public function take-focus() { keys.focus(); }
+
+    // What's behind it isn't to be clicked.
+    TouchArea { clicked => { root.close(); } }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            if (event.text == Key.Return && root.sources.length > 0) {
+                root.share();
+                return accept;
+            }
+            reject
+        }
+        Rectangle {
+            width: min(780px, parent.width - 48px);
+            height: min(620px, parent.height - 48px);
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: Theme.panel;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: black.with-alpha(50%);
+            TouchArea { }
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                HorizontalLayout {
+                    Text {
+                        text: root.again ? "Share something else" : "Share your screen";
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    IconButton { text: "×"; label: "Close"; clicked => { root.close(); } }
+                }
+                list := Flickable {
+                    vertical-stretch: 1;
+                    content-width: self.width;
+                    content-height: max(self.height, ceil(root.sources.length / root.columns) * (root.card-height + 12px) - 12px);
+                    for source[i] in root.sources: SourceCard {
+                        x: mod(i, root.columns) * (root.card-width + 12px);
+                        y: floor(i / root.columns) * (root.card-height + 12px);
+                        width: root.card-width;
+                        height: root.card-height;
+                        source: source;
+                        chosen: i == root.chosen;
+                        picked => { root.chosen = i; }
+                        shared => {
+                            root.chosen = i;
+                            root.share();
+                        }
+                    }
+                    if root.sources.length == 0: Text {
+                        text: root.looking ? "Looking what there is…" : "There's nothing to share.";
+                        color: Theme.faint;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 18px;
+                    VerticalLayout {
+                        spacing: 5px;
+                        Text { text: "Pictures per second"; color: Theme.dim; font-size: 12px; font-weight: 600; }
+                        Segments {
+                            label: "Pictures per second";
+                            choices: ["30", "60", "120"];
+                            current: root.fps;
+                            picked(i) => { root.set-fps(i); }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 5px;
+                        Text { text: "Mbps at most"; color: Theme.dim; font-size: 12px; font-weight: 600; }
+                        Segments {
+                            label: "Mbps at most";
+                            choices: ["5", "10", "20", "40"];
+                            current: root.bitrate;
+                            picked(i) => { root.set-bitrate(i); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        horizontal-stretch: 1;
+                        CheckBox {
+                            text: "With its sound";
+                            checked: root.with-sound;
+                            toggled => { root.set-sound(self.checked); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        PrimaryButton {
+                            width: 120px;
+                            height: 38px;
+                            text: "Share";
+                            enabled: root.sources.length > 0;
+                            clicked => { root.share(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What someone shares. Where the picture goes, it's shown by another window that lies on top of
+// this one: nothing here can cover it, so what's around it makes room.
+export component StreamView inherits Rectangle {
+    in property <string> who;
+    in property <string> title;
+    in property <string> stats;
+    // Whether those are about something being wrong.
+    in property <bool> trouble;
+    // What there is to say until there's a picture.
+    in property <string> note;
+    in property <bool> has-sound;
+    in property <float> volume;
+    in property <int> quality;
+    in property <int> fps;
+    in property <bool> full;
+    in-out property <bool> beside;
+    callback stop;
+    callback set-volume(float);
+    callback set-quality(int);
+    callback set-fps(int);
+    callback toggle-full;
+
+    private property <bool> options;
+    // In full screen, the bar shows while the mouse moves.
+    private property <bool> awake: true;
+    private property <bool> bar-shown: !full || awake || options;
+    private property <float> before-mute: 1;
+
+    // Where the picture has room, from this one's top left, and how much of that the bar covers.
+    out property <length> top: full ? 0px : bar.height;
+    out property <length> covered: full && bar-shown ? bar.height : 0px;
+
+    background: #000;
+    clip: true;
+    public function take-focus() { keys.focus(); }
+    function wake() {
+        awake = true;
+        doze.restart();
+    }
+    changed full => {
+        wake();
+        take-focus();
+    }
+
+    doze := Timer {
+        interval: 2.5s;
+        running: root.full && root.awake;
+        triggered => {
+            if (!bar-touch.has-hover) { root.awake = false; }
+        }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape && root.full) {
+                root.toggle-full();
+                return accept;
+            }
+            reject
+        }
+        // The mouse over the picture comes here as well.
+        area := TouchArea {
+            property <length> last-x;
+            property <length> last-y;
+            mouse-cursor: root.full && !root.awake ? none : default;
+            double-clicked => { root.toggle-full(); }
+            pointer-event(event) => {
+                if (self.last-x != self.mouse-x || self.last-y != self.mouse-y) {
+                    self.last-x = self.mouse-x;
+                    self.last-y = self.mouse-y;
+                    root.wake();
+                }
+            }
+        }
+        if root.note != "": Text {
+            y: root.top;
+            width: parent.width - 48px;
+            height: parent.height - root.top;
+            text: root.note;
+            color: Theme.dim;
+            font-size: 15px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+
+        bar := Rectangle {
+            y: root.bar-shown ? 0px : -self.height;
+            height: root.options ? 100px : 56px;
+            background: Theme.panel;
+            bar-touch := TouchArea { }
+            VerticalLayout {
+                alignment: start;
+                HorizontalLayout {
+                    height: 56px;
+                    padding-left: 20px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    VerticalLayout { alignment: center; LiveBadge { } }
+                    Text {
+                        text: root.who;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        min-width: 0px;
+                        text: root.title;
+                        color: Theme.dim;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.trouble || root.width > 760px: Text {
+                        text: root.stats;
+                        color: root.trouble ? Theme.danger : Theme.faint;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    if root.has-sound: HorizontalLayout {
+                        spacing: 2px;
+                        VerticalLayout {
+                            alignment: center;
+                            IconToggle {
+                                icon: Icons.speaker;
+                                label: self.off ? "Hear it again" : "Don't hear it";
+                                off: root.volume == 0;
+                                clicked => {
+                                    if (root.volume == 0) {
+                                        root.set-volume(root.before-mute);
+                                    } else {
+                                        root.before-mute = root.volume;
+                                        root.set-volume(0);
+                                    }
+                                }
+                            }
+                        }
+                        if root.width > 560px: VerticalLayout {
+                            alignment: center;
+                            width: 90px;
+                            Slider {
+                                minimum: 0;
+                                maximum: 1;
+                                value: root.volume;
+                                accessible-label: "How loud it is";
+                                changed(value) => { root.set-volume(value); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 2px;
+                        VerticalLayout {
+                            alignment: center;
+                            IconToggle {
+                                icon: Icons.sliders;
+                                label: "Quality";
+                                clicked => { root.options = !root.options; }
+                            }
+                        }
+                        if !root.full: VerticalLayout {
+                            alignment: center;
+                            IconToggle {
+                                icon: Icons.chat;
+                                label: root.beside ? "Hide the chat" : "Show the chat beside it";
+                                clicked => { root.beside = !root.beside; }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconToggle {
+                                icon: root.full ? Icons.small : Icons.full;
+                                label: root.full ? "Leave full screen" : "Full screen";
+                                clicked => { root.toggle-full(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconToggle {
+                                icon: Icons.cross;
+                                label: "Stop watching";
+                                clicked => { root.stop(); }
+                            }
+                        }
+                    }
+                }
+                if root.options: HorizontalLayout {
+                    height: 44px;
+                    padding-left: 20px;
+                    padding-bottom: 12px;
+                    spacing: 12px;
+                    alignment: start;
+                    Segments {
+                        label: "Size at most";
+                        choices: ["Original", "1080p", "720p", "480p"];
+                        current: root.quality;
+                        picked(i) => { root.set-quality(i); }
+                    }
+                    Segments {
+                        label: "Pictures per second";
+                        choices: ["All fps", "30 fps", "15 fps"];
+                        current: root.fps;
+                        picked(i) => { root.set-fps(i); }
+                    }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+    }
+}
+
+// That the user shares something.
+export component SharingNote inherits VerticalLayout {
+    in property <string> title;
+    in property <string> stats;
+    callback change;
+    callback stop;
+
+    padding-bottom: 6px;
+    HorizontalLayout {
+        spacing: 2px;
+        Text {
+            min-width: 0px;
+            text: "You share " + root.title;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        IconToggle {
+            icon: Icons.sliders;
+            label: "Share something else, or in another way";
+            clicked => { root.change(); }
+        }
+        IconToggle {
+            icon: Icons.screen;
+            off: true;
+            label: "Stop sharing";
+            clicked => { root.stop(); }
+        }
+    }
+    Text {
+        min-width: 0px;
+        text: root.stats;
+        color: Theme.faint;
+        font-size: 12px;
+        overflow: elide;
+    }
+}

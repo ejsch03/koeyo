@@ -10,6 +10,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// How the user shares their screen, and watches others'.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenSettings {
+    /// The most pictures per second, and megabits.
+    pub fps: u32,
+    pub mbps: u32,
+    /// With the sound of what's shared.
+    pub sound: bool,
+    /// How loud what others share is, from 0 to 1.
+    pub volume: f32,
+}
+
+impl Default for ScreenSettings {
+    fn default() -> Self {
+        Self {
+            fps: 60,
+            mbps: 20,
+            sound: true,
+            volume: 1.0,
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -17,6 +41,7 @@ pub struct Settings {
     pub address: String,
     pub name: String,
     pub audio: Audio,
+    pub screen: ScreenSettings,
     /// The servers the user trusts: the fingerprint each had, by address.
     servers: BTreeMap<String, String>,
 }

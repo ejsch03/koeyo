@@ -1,26 +1,34 @@
-//! Who's in which voice channel, and passing on what they say.
+//! Who's in which voice channel, and passing on what they say and share.
 
-use crate::Shared;
+use crate::{
+    Shared,
+    stream::{Allowance, Stream},
+};
 use bytes::Bytes;
 use koeyo_common::{
+    datagram::{self, Kind},
+    net::{self, set_video},
     proto::*,
-    voice::{self, MAX_PACKET},
+    video::{Missing, Report},
+    voice::MAX_PACKET,
 };
 use quinn::Connection;
 use std::{
     collections::HashMap,
     convert::Infallible,
     future,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
-/// Packets a client may send per second: twice what talking takes.
-const MOST_PER_SECOND: f32 = 100.0;
-
-/// Those it may send at once, after it was held up.
-const MOST_AT_ONCE: f32 = 50.0;
+/// What a client may send per second, and at once, after it was held up:
+/// - packets of voice: twice what talking takes,
+const VOICE: (f32, f32) = (100.0, 50.0);
+/// - bytes of what it shares: more than anyone's connection takes,
+const SHARED: (f32, f32) = (50e6, 16e6);
+/// - and what it tells of what it watches, or shares.
+const REPORTS: (f32, f32) = (1000.0, 500.0);
 
 #[derive(Default)]
 pub struct Voice(Mutex<Sessions>);
@@ -28,21 +36,107 @@ pub struct Voice(Mutex<Sessions>);
 /// Every client that's logged in, and where it is if it's in a voice channel.
 #[derive(Default)]
 struct Sessions {
-    all: HashMap<SessionId, Option<(Member, Connection)>>,
+    all: HashMap<SessionId, Option<Place>>,
     latest: SessionId,
 }
+
+/// A client in a voice channel.
+struct Place {
+    /// It shares something if there's a [`Place::stream`].
+    member: Member,
+    connection: Connection,
+    mailbox: mpsc::UnboundedSender<ToClient>,
+    stream: Option<SharedStream>,
+    /// Whose stream it watches.
+    watches: Option<SessionId>,
+}
+
+type SharedStream = Arc<Mutex<Stream<Connection>>>;
 
 /// One client's place here, which it gives up when this is dropped.
 pub struct Seat<'a> {
     pub id: SessionId,
     pub user: User,
     connection: &'a Connection,
+    /// What's for this client only.
+    mailbox: mpsc::UnboundedSender<ToClient>,
     shared: &'a Shared,
+}
+
+/// What a client that takes a place gets to hear.
+pub struct Ears {
+    pub mail: mpsc::UnboundedReceiver<ToClient>,
+    pub live: broadcast::Receiver<Bytes>,
 }
 
 impl Voice {
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
         self.0.lock().unwrap()
+    }
+}
+
+impl Sessions {
+    fn place(&self, id: SessionId) -> Option<&Place> {
+        self.all.get(&id)?.as_ref()
+    }
+
+    fn place_mut(&mut self, id: SessionId) -> Option<&mut Place> {
+        self.all.get_mut(&id)?.as_mut()
+    }
+
+    /// What someone shares.
+    fn stream(&self, id: SessionId) -> Option<SharedStream> {
+        self.place(id)?.stream.clone()
+    }
+
+    /// A client shares nothing anymore. (Others hear of it some other way.)
+    fn stop_sharing(&mut self, id: SessionId) {
+        let Some(place) = self.place_mut(id) else {
+            return;
+        };
+        place.member.sharing = None;
+        let Some(stream) = place.stream.take() else {
+            return;
+        };
+        place.make_room();
+        let stream = stream.lock().unwrap();
+        for (viewer, _) in stream.viewers() {
+            if let Some(place) = self.place_mut(viewer) {
+                place.watches = None;
+                place.make_room();
+            }
+        }
+    }
+
+    /// A client watches nothing anymore.
+    fn unwatch(&mut self, id: SessionId) {
+        let place = self.place_mut(id);
+        let Some(sharer) = place.and_then(|place| place.watches.take()) else {
+            return;
+        };
+        if let Some(place) = self.place(id) {
+            place.make_room();
+        }
+        let Some(place) = self.place(sharer) else {
+            return;
+        };
+        let stream = place.stream.as_ref();
+        if stream.is_some_and(|stream| stream.lock().unwrap().unwatch(id)) {
+            place.tell(ToClient::Unwatched(id));
+        }
+    }
+}
+
+impl Place {
+    fn tell(&self, message: ToClient) {
+        // It's fine if it's just leaving.
+        let _ = self.mailbox.send(message);
+    }
+
+    /// Makes room for video, if there's any from or to this client.
+    fn make_room(&self) {
+        let video = self.stream.is_some() || self.watches.is_some();
+        set_video(&self.connection, video);
     }
 }
 
@@ -53,7 +147,7 @@ impl<'a> Seat<'a> {
         shared: &'a Shared,
         connection: &'a Connection,
         user: User,
-    ) -> Option<(Self, broadcast::Receiver<Bytes>, Vec<Member>)> {
+    ) -> Option<(Self, Ears, Vec<Member>)> {
         let mut sessions = shared.voice.sessions();
         // Not one that someone just had, who others may still hear.
         let after = |n| SessionId(sessions.latest.0.wrapping_add(n));
@@ -63,86 +157,212 @@ impl<'a> Seat<'a> {
         sessions.latest = id;
         sessions.all.insert(id, None);
         let in_voice = sessions.all.values().flatten();
-        let members = in_voice.map(|(member, _)| member.clone()).collect();
+        let members = in_voice.map(|place| place.member.clone()).collect();
+        let (mailbox, mail) = mpsc::unbounded_channel();
         let seat = Self {
             id,
             user,
             connection,
+            mailbox,
             shared,
         };
-        Some((seat, shared.live.subscribe(), members))
+        let live = shared.live.subscribe();
+        Some((seat, Ears { mail, live }, members))
     }
 
     /// Enters a voice channel, from another one maybe.
     pub fn join(&self, channel: ChannelId, state: VoiceState) {
-        let member = Member {
-            session: self.id,
-            user: self.user.clone(),
-            channel,
-            state,
-        };
-        self.put(Some(member));
-    }
-
-    pub fn set_state(&self, state: VoiceState) {
-        let sessions = self.shared.voice.sessions();
-        let Some(Some((member, _))) = sessions.all.get(&self.id) else {
-            return; // it isn't in a voice channel
-        };
-        let member = Member {
-            state,
-            ..member.clone()
-        };
-        drop(sessions);
-        self.put(Some(member));
-    }
-
-    pub fn leave(&self) {
-        self.put(None);
-    }
-
-    /// Nothing else changes where this client is, and it does one thing at a time.
-    fn put(&self, member: Option<Member>) {
-        // Others hear of it in the same order as it happens.
         let mut sessions = self.shared.voice.sessions();
-        let place = sessions
-            .all
-            .get_mut(&self.id)
-            .expect("it's there until it's dropped");
-        let now = match &member {
-            Some(member) => ToClient::InVoice(member.clone()),
-            None if place.is_some() => ToClient::OutOfVoice(self.id),
-            None => return,
+        if let Some(place) = sessions.place_mut(self.id)
+            && place.member.channel == channel
+        {
+            place.member.state = state;
+            return self.tell_everyone(place);
+        }
+        sessions.stop_sharing(self.id);
+        sessions.unwatch(self.id);
+        let place = Place {
+            member: Member {
+                session: self.id,
+                user: self.user.clone(),
+                channel,
+                state,
+                sharing: None,
+            },
+            connection: self.connection.clone(),
+            mailbox: self.mailbox.clone(),
+            stream: None,
+            watches: None,
         };
-        *place = member.map(|member| (member, self.connection.clone()));
+        self.tell_everyone(&place);
+        sessions.all.insert(self.id, Some(place));
+    }
+
+    /// Others hear of it in the same order as it happens, as long as the sessions are locked.
+    fn tell_everyone(&self, place: &Place) {
+        let now = ToClient::InVoice(place.member.clone());
         self.shared.tell_everyone(&now);
     }
 
-    /// Passes on what the client says, as long as it's connected.
+    pub fn set_state(&self, state: VoiceState) {
+        let mut sessions = self.shared.voice.sessions();
+        if let Some(place) = sessions.place_mut(self.id) {
+            place.member.state = state;
+            self.tell_everyone(place);
+        }
+    }
+
+    pub fn leave(&self) {
+        let mut sessions = self.shared.voice.sessions();
+        if sessions.place(self.id).is_none() {
+            return;
+        }
+        sessions.stop_sharing(self.id);
+        sessions.unwatch(self.id);
+        sessions.all.insert(self.id, None);
+        let now = ToClient::OutOfVoice(self.id);
+        self.shared.tell_everyone(&now);
+    }
+
+    /// Shares something. Those who watch what it shared before go on with that.
+    pub fn share(&self, sharing: &Sharing) {
+        let mut sessions = self.shared.voice.sessions();
+        let Some(place) = sessions.place_mut(self.id) else {
+            return; // it isn't in a voice channel
+        };
+        place.member.sharing = Some(Sharing {
+            title: clean_title(&sharing.title),
+            ..*sharing
+        });
+        if place.stream.is_none() {
+            let stream = Stream::new(self.id, self.connection.clone());
+            place.stream = Some(Arc::new(Mutex::new(stream)));
+            place.make_room();
+        }
+        self.tell_everyone(place);
+    }
+
+    pub fn stop_sharing(&self) {
+        let mut sessions = self.shared.voice.sessions();
+        if sessions.stream(self.id).is_none() {
+            return;
+        }
+        sessions.stop_sharing(self.id);
+        if let Some(place) = sessions.place(self.id) {
+            self.tell_everyone(place);
+        }
+    }
+
+    /// Watches what someone shares in the same channel.
+    pub fn watch(&self, sharer: SessionId, wishes: Wishes) {
+        let mut sessions = self.shared.voice.sessions();
+        let channel = |id| sessions.place(id).map(|place| place.member.channel);
+        let here = channel(self.id).is_some() && channel(self.id) == channel(sharer);
+        let stream = sessions.stream(sharer);
+        let Some(stream) = stream.filter(|_| here && sharer != self.id) else {
+            return; // it just ended, which the client hears of
+        };
+        let watches = sessions.place(self.id).and_then(|place| place.watches);
+        if watches != Some(sharer) {
+            sessions.unwatch(self.id);
+        }
+        if let Some(place) = sessions.place_mut(self.id) {
+            place.watches = Some(sharer);
+            place.make_room();
+        }
+        let line = self.connection.clone();
+        (stream.lock().unwrap()).watch(self.id, line, wishes.sound);
+        if let Some(place) = sessions.place(sharer) {
+            let viewer = self.id;
+            place.tell(ToClient::Watched { viewer, wishes });
+        }
+    }
+
+    pub fn unwatch(&self) {
+        self.shared.voice.sessions().unwatch(self.id);
+    }
+
+    /// Gives someone who watches what this client shares another rendition of it.
+    pub fn give(&self, viewer: SessionId, rendition: u8) {
+        let stream = self.shared.voice.sessions().stream(self.id);
+        if let Some(stream) = stream {
+            stream.lock().unwrap().give(viewer, rendition);
+        }
+    }
+
+    /// Passes on what the client says and shares, as long as it's connected.
     pub async fn relay(&self) -> Infallible {
-        let mut allowance = Allowance::new(Instant::now());
-        while let Ok(packet) = self.connection.read_datagram().await {
-            if packet.len() <= MAX_PACKET && allowance.take(Instant::now()) {
-                self.say(&packet);
+        let now = Instant::now();
+        let allowance = |(per_second, at_once)| Allowance::new(per_second, at_once, now);
+        let [mut voice, mut shared, mut reports] = [VOICE, SHARED, REPORTS].map(allowance);
+        while let Ok(datagram) = self.connection.read_datagram().await {
+            let Some((kind, from, content)) = datagram::open(&datagram) else {
+                continue;
+            };
+            let now = Instant::now();
+            let allowed = match kind {
+                Kind::Voice => datagram.len() <= MAX_PACKET && voice.take(1.0, now),
+                Kind::Video | Kind::Sound | Kind::Clock => shared.take(datagram.len() as f32, now),
+                Kind::Report | Kind::Missing => reports.take(1.0, now),
+            };
+            // (Others believe who it's from.)
+            if allowed && from == self.id {
+                self.pass(kind, &datagram, content, now);
             }
         }
         future::pending().await
     }
 
-    fn say(&self, packet: &[u8]) {
+    fn pass(&self, kind: Kind, datagram: &Bytes, content: Bytes, now: Instant) {
         let sessions = self.shared.voice.sessions();
-        let Some(Some((me, _))) = sessions.all.get(&self.id) else {
+        match kind {
+            Kind::Voice => self.say(&sessions, datagram),
+            Kind::Video | Kind::Sound | Kind::Clock => {
+                let Some(stream) = sessions.stream(self.id) else {
+                    return;
+                };
+                drop(sessions);
+                let mut stream = stream.lock().unwrap();
+                match kind {
+                    Kind::Video => stream.video(datagram, content, now),
+                    Kind::Sound => stream.sound(datagram),
+                    _ => stream.clock(datagram),
+                }
+            }
+            Kind::Report | Kind::Missing => {
+                let sharer = sessions.place(self.id).and_then(|place| place.watches);
+                let Some(stream) = sharer.and_then(|sharer| sessions.stream(sharer)) else {
+                    return;
+                };
+                drop(sessions);
+                let mut stream = stream.lock().unwrap();
+                if kind == Kind::Report {
+                    let report = datagram::decode::<Report>(&content);
+                    if let Some(report) = report.filter(|report| Some(report.to) == sharer) {
+                        stream.report(self.id, datagram, &report);
+                    }
+                } else {
+                    let missing = datagram::decode::<Missing>(&content);
+                    if let Some(missing) = missing.filter(|missing| Some(missing.of) == sharer) {
+                        stream.missing(self.id, &missing, now);
+                    }
+                }
+            }
+        }
+    }
+
+    fn say(&self, sessions: &Sessions, datagram: &Bytes) {
+        let Some(Place { member: me, .. }) = sessions.place(self.id) else {
             return;
         };
         if me.state.muted {
             return;
         }
-        let datagram = voice::pass_on(self.id, packet);
-        for (other, connection) in sessions.all.values().flatten() {
+        for place in sessions.all.values().flatten() {
+            let other = &place.member;
             let hears = other.channel == me.channel && !other.state.deafened;
             if hears && other.session != self.id {
-                // If it doesn't work, the connection is about to end.
-                let _ = connection.send_datagram(datagram.clone());
+                net::send_soon(&place.connection, datagram.clone());
             }
         }
     }
@@ -152,51 +372,5 @@ impl Drop for Seat<'_> {
     fn drop(&mut self) {
         self.leave();
         self.shared.voice.sessions().all.remove(&self.id);
-    }
-}
-
-/// What a client may still send.
-struct Allowance {
-    packets: f32,
-    since: Instant,
-}
-
-impl Allowance {
-    fn new(now: Instant) -> Self {
-        Self {
-            packets: MOST_AT_ONCE,
-            since: now,
-        }
-    }
-
-    fn take(&mut self, now: Instant) -> bool {
-        let gained = (now - self.since).as_secs_f32() * MOST_PER_SECOND;
-        self.packets = (self.packets + gained).min(MOST_AT_ONCE);
-        self.since = now;
-        let enough = self.packets >= 1.0;
-        if enough {
-            self.packets -= 1.0;
-        }
-        enough
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn talking_is_allowed_and_flooding_is_not() {
-        let start = Instant::now();
-        let sent = |every: Duration, count: u32| {
-            let mut allowance = Allowance::new(start);
-            let sent = (0..count).filter(|i| allowance.take(start + every * *i));
-            sent.count()
-        };
-        assert_eq!(sent(Duration::from_millis(20), 5000), 5000);
-        // Ten times as much for ten seconds.
-        let passed = sent(Duration::from_millis(1), 10_000);
-        assert!((1000..1100).contains(&passed), "{passed}");
     }
 }

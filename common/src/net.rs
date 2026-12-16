@@ -4,10 +4,13 @@
 //! certificate, once, and clients know it by that certificate's [`Fingerprint`], like SSH
 //! does. The first time, the user has to say whether it's the right one.
 
+pub use crate::congestion::set_video;
+
 use crate::{congestion::WithFloor, proto::VERSION};
+use bytes::Bytes;
 use quinn::{
-    ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig, IdleTimeout, ServerConfig,
-    TokioRuntime, TransportConfig, VarInt,
+    AckFrequencyConfig, ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig,
+    IdleTimeout, ServerConfig, TokioRuntime, TransportConfig, VarInt,
     crypto::rustls::{QuicClientConfig, QuicServerConfig},
 };
 use rustls::{
@@ -21,15 +24,27 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     error::Error,
     fmt, fs, io,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     path::Path,
     str::FromStr,
     sync::Arc,
     time::Duration,
 };
 
-/// The most bytes of voice that wait to be sent. When there are more, the oldest are dropped.
-const VOICE_WAITING: usize = 16 * 1024;
+/// The most bytes of datagrams that wait to be sent. When there are more, the oldest are
+/// dropped. That's for large pictures, which come all at once: usually, nothing waits.
+const MOST_WAITING: usize = 2 * 1024 * 1024;
+
+/// When more than this waits, voice isn't added to it: it would come too late.
+const VOICE_WAITING: usize = 64 * 1024;
+
+/// Received bytes that the system keeps until they're read, if it lets us have that much. (As
+/// large pictures come all at once, too.)
+const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
+
+/// Every so many packets are acknowledged, instead of every second one: there are thousands
+/// per second with video, and it's not QUIC that makes up for lost ones.
+const ACKNOWLEDGED: VarInt = VarInt::from_u32(10);
 
 type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -148,8 +163,33 @@ fn transport() -> TransportConfig {
     let timeout = IdleTimeout::try_from(TIMEOUT).expect("seconds fit");
     transport.max_idle_timeout(Some(timeout));
     transport.congestion_controller_factory(Arc::new(WithFloor::default()));
-    transport.datagram_send_buffer_size(VOICE_WAITING);
+    transport.datagram_send_buffer_size(MOST_WAITING);
+    let mut acks = AckFrequencyConfig::default();
+    acks.ack_eliciting_threshold(ACKNOWLEDGED);
+    transport.ack_frequency_config(Some(acks));
     transport
+}
+
+/// Sends a datagram that's only of use soon, unless too much waits already.
+pub fn send_soon(connection: &Connection, datagram: Bytes) {
+    if connection.datagram_send_buffer_space() >= MOST_WAITING - VOICE_WAITING {
+        // If it doesn't work, the connection is about to end.
+        let _ = connection.send_datagram(datagram);
+    }
+}
+
+/// A socket for QUIC at `addr`.
+fn socket(addr: SocketAddr) -> io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    if addr.is_ipv6() {
+        // For IPv4 too. Systems differ in what they do without being told.
+        socket.set_only_v6(false)?;
+    }
+    // (Systems may give less.)
+    let _ = socket.set_recv_buffer_size(SOCKET_BUFFER);
+    let _ = socket.set_send_buffer_size(SOCKET_BUFFER);
+    socket.bind(&addr.into())?;
+    Ok(socket.into())
 }
 
 /// Listens for clients at `addr`. `[::]` stands for every address, of IPv4 too.
@@ -165,19 +205,12 @@ pub fn listen(addr: SocketAddr, identity: Identity) -> Result<Endpoint> {
     transport.max_concurrent_bidi_streams(VarInt::from_u32(1));
     transport.max_concurrent_uni_streams(VarInt::from_u32(0));
     config.transport_config(Arc::new(transport));
+    endpoint(addr, Some(config))
+}
 
-    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
-    if addr.is_ipv6() {
-        // Systems differ in what they do without being told.
-        socket.set_only_v6(false)?;
-    }
-    socket.bind(&addr.into())?;
-    Ok(Endpoint::new(
-        EndpointConfig::default(),
-        Some(config),
-        socket.into(),
-        Arc::new(TokioRuntime),
-    )?)
+fn endpoint(addr: SocketAddr, server: Option<ServerConfig>) -> Result<Endpoint> {
+    let (config, runtime) = (EndpointConfig::default(), Arc::new(TokioRuntime));
+    Ok(Endpoint::new(config, server, socket(addr)?, runtime)?)
 }
 
 /// What a client connects to servers from.
@@ -197,9 +230,9 @@ fn client_speaking(version: &[u8]) -> Result<Endpoint> {
     transport.keep_alive_interval(Some(KEEP_ALIVE));
     config.transport_config(Arc::new(transport));
 
-    // For IPv4 too, unless the computer has IPv6 turned off.
-    let mut endpoint = Endpoint::client((Ipv6Addr::UNSPECIFIED, 0).into())
-        .or_else(|_| Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into()))?;
+    // The second is for computers that have IPv6 turned off.
+    let mut endpoint = endpoint((Ipv6Addr::UNSPECIFIED, 0).into(), None)
+        .or_else(|_| endpoint((Ipv4Addr::UNSPECIFIED, 0).into(), None))?;
     endpoint.set_default_client_config(config);
     Ok(endpoint)
 }
@@ -305,6 +338,21 @@ mod tests {
         tokio::spawn(async move { server.accept().await.unwrap().await });
         let (_connection, seen) = connect(&client().unwrap(), addr).await.unwrap();
         assert_eq!(seen, expected);
+    }
+
+    #[tokio::test]
+    async fn video_is_sent_at_once() {
+        let identity = Identity::generate().unwrap();
+        let server = listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(async move { server.accept().await.unwrap().await });
+        let (connection, _) = connect(&client().unwrap(), addr).await.unwrap();
+        let window = || connection.stats().path.cwnd;
+        let before = window();
+        set_video(&connection, true);
+        assert!(window() > 4_000_000 && before < 100_000, "{before}");
+        set_video(&connection, false);
+        assert!(window() < 100_000);
     }
 
     #[tokio::test]

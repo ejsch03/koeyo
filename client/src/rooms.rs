@@ -11,6 +11,8 @@ pub struct Rooms {
     /// In the order they came.
     members: Vec<Member>,
     talking: HashSet<SessionId>,
+    /// Whose screen the user watches.
+    watched: Option<SessionId>,
     rows: Rc<VecModel<RoomRow>>,
     /// What's in each of `rows`.
     member_rows: Vec<Rc<VecModel<MemberRow>>>,
@@ -30,6 +32,7 @@ impl Rooms {
             channels,
             members,
             talking: HashSet::new(),
+            watched: None,
             rows: Rc::new(rows),
             member_rows,
         };
@@ -45,9 +48,19 @@ impl Rooms {
         Some(self.channels.get(index)?.id)
     }
 
+    /// The user's own session.
+    pub fn me(&self) -> SessionId {
+        self.me
+    }
+
+    /// Someone in any of the channels.
+    pub fn member(&self, who: SessionId) -> Option<&Member> {
+        self.members.iter().find(|m| m.session == who)
+    }
+
     /// The channel that the user is in.
     pub fn here(&self) -> Option<&Channel> {
-        let me = self.members.iter().find(|m| m.session == self.me)?;
+        let me = self.member(self.me)?;
         self.channels.iter().find(|c| c.id == me.channel)
     }
 
@@ -76,6 +89,14 @@ impl Rooms {
             false => self.talking.remove(&who),
         };
         self.show();
+    }
+
+    /// The user watches this one's screen, or nobody's.
+    pub fn watches(&mut self, who: Option<SessionId>) {
+        if self.watched != who {
+            self.watched = who;
+            self.show();
+        }
     }
 
     /// Brings the rows up to date, and touches only those that change.
@@ -107,6 +128,7 @@ impl Rooms {
     fn row(&self, member: &Member) -> MemberRow {
         let (initial, color) = log::looks(&member.user);
         MemberRow {
+            session: member.session.0.into(),
             name: member.user.name.as_str().into(),
             initial,
             color,
@@ -114,6 +136,8 @@ impl Rooms {
             talks: self.talking.contains(&member.session) && !member.state.muted,
             muted: member.state.muted,
             deafened: member.state.deafened,
+            live: member.sharing.is_some(),
+            watched: self.watched == Some(member.session),
         }
     }
 }
@@ -131,6 +155,7 @@ mod tests {
             },
             channel: ChannelId(channel),
             state: VoiceState::default(),
+            sharing: None,
         }
     }
 
@@ -162,6 +187,24 @@ mod tests {
                 (false, names(&["user 3"]))
             ]
         );
+
+        // Someone shares their screen, which the user watches.
+        let sharing = Some(Sharing {
+            title: "Screen".into(),
+            sound: true,
+        });
+        rooms.entered(Member {
+            sharing,
+            ..member(2, 3)
+        });
+        rooms.watches(Some(SessionId(2)));
+        let row = |rooms: &Rooms, i| {
+            let members = rooms.rows().row_data(0).unwrap().members;
+            let row: MemberRow = members.row_data(i).unwrap();
+            (row.session, row.live, row.watched)
+        };
+        assert_eq!(row(&rooms, 0), (2, true, true));
+        assert_eq!(row(&rooms, 1), (1, false, false));
 
         // Moving on, they don't talk anymore.
         rooms.entered(member(2, 4));

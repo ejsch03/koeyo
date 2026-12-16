@@ -1,0 +1,427 @@
+//! Where a shared picture shows: a window of its own inside the app's, which the GPU draws to
+//! as soon as a picture is decoded, whatever the app is busy with.
+
+use crate::{
+    decoder::{Color, Picture},
+    gpu::Gpu,
+    lock,
+    shader::Program,
+};
+use anyhow::{Context as _, Result};
+use std::{
+    sync::{Arc, Mutex, OnceLock},
+    thread,
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::{E_ACCESSDENIED, HWND, LPARAM, LRESULT, WPARAM},
+        Graphics::{
+            Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D,
+            Direct3D11::*,
+            Dxgi::{Common::*, *},
+            Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+        },
+        System::LibraryLoader::GetModuleHandleW,
+        UI::WindowsAndMessaging::*,
+    },
+    core::{Interface, s, w},
+};
+
+/// A part of a window, in pixels from its top left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// A picture is shown in its own size, pixel by pixel, if it's at most this much larger or
+/// smaller than what there's room for.
+const SNAP: i32 = 2;
+
+impl Area {
+    /// The largest one within this that has a picture's proportions, in the middle.
+    pub fn fit(self, (width, height): (u32, u32)) -> Self {
+        if width == 0 || height == 0 {
+            return self;
+        }
+        let (room_x, room_y) = (i64::from(self.width), i64::from(self.height));
+        let (x, y) = (i64::from(width), i64::from(height));
+        let (fit_x, fit_y) = match room_x * y <= room_y * x {
+            true => (room_x, (room_x * y + x / 2) / x),
+            false => ((room_y * x + y / 2) / y, room_y),
+        };
+        let near = |fit: i64, own: i64| (fit - own).abs() <= SNAP.into();
+        let (fit_x, fit_y) = match near(fit_x, x) && near(fit_y, y) {
+            true => (x, y),
+            false => (fit_x, fit_y),
+        };
+        Self {
+            x: self.x + ((room_x - fit_x) / 2) as i32,
+            y: self.y + ((room_y - fit_y) / 2) as i32,
+            width: fit_x as i32,
+            height: fit_y as i32,
+        }
+    }
+}
+
+/// What the window's size and place are, for who draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Place {
+    size: (u32, u32),
+    /// Where the picture goes, from the window's top left. It may be larger.
+    picture: Area,
+}
+
+/// The window, for the thread that the app's window belongs to.
+pub struct Surface {
+    window: HWND,
+    place: Arc<Mutex<Place>>,
+}
+
+/// The same, for the thread that draws.
+#[derive(Clone)]
+pub struct Canvas {
+    window: HWND,
+    place: Arc<Mutex<Place>>,
+}
+
+// SAFETY: windows may be drawn to from any thread.
+unsafe impl Send for Canvas {}
+
+impl Canvas {
+    /// The GPU that shows it.
+    pub fn gpu(&self) -> Result<Gpu> {
+        Gpu::of_monitor(unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) })
+    }
+}
+
+impl Surface {
+    /// Within the app's window, which must belong to the calling thread. It's hidden until
+    /// it's [placed](Surface::place).
+    pub fn new(parent: HWND) -> Result<Self> {
+        static CLASS: OnceLock<u16> = OnceLock::new();
+        let window = unsafe {
+            let module = GetModuleHandleW(None)?;
+            CLASS.get_or_init(|| {
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(answer),
+                    hInstance: module.into(),
+                    lpszClassName: w!("koeyo picture"),
+                    ..Default::default()
+                })
+            });
+            CreateWindowExW(
+                WS_EX_NOPARENTNOTIFY,
+                w!("koeyo picture"),
+                None,
+                WS_CHILD | WS_CLIPSIBLINGS,
+                0,
+                0,
+                1,
+                1,
+                Some(parent),
+                None,
+                Some(module.into()),
+                None,
+            )
+            .context("making a window for the picture")?
+        };
+        Ok(Self {
+            window,
+            place: Arc::default(),
+        })
+    }
+
+    /// Shows it at `seen`, with the picture at `picture`, of which only what's in `seen`
+    /// shows. Who draws has to draw again if this returns `true`.
+    pub fn place(&self, seen: Area, picture: Area) -> bool {
+        let place = Place {
+            size: (seen.width.max(1) as u32, seen.height.max(1) as u32),
+            picture: Area {
+                x: picture.x - seen.x,
+                y: picture.y - seen.y,
+                ..picture
+            },
+        };
+        let mut current = lock(&self.place);
+        let changed = *current != place;
+        *current = place;
+        drop(current);
+        let (width, height) = (seen.width.max(1), seen.height.max(1));
+        let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOCOPYBITS;
+        unsafe {
+            let _ = SetWindowPos(
+                self.window,
+                Some(HWND_TOP),
+                seen.x,
+                seen.y,
+                width,
+                height,
+                flags,
+            );
+        }
+        changed
+    }
+
+    pub fn hide(&self) {
+        let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
+    }
+
+    pub fn canvas(&self) -> Canvas {
+        Canvas {
+            window: self.window,
+            place: self.place.clone(),
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        let _ = unsafe { DestroyWindow(self.window) };
+    }
+}
+
+/// What the window does by itself: nothing. The mouse goes to the app's window.
+extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match message {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_ERASEBKGND => LRESULT(1),
+        _ => unsafe { DefWindowProcW(window, message, w, l) },
+    }
+}
+
+/// What the shader is told, as it declares it.
+#[repr(C)]
+struct Show {
+    rgb: [[f32; 4]; 3],
+    size: [f32; 2],
+    room: [f32; 2],
+    reach: [f32; 2],
+    taps: i32,
+    shift: f32,
+}
+
+/// Draws pictures on a [`Canvas`].
+pub struct Painter {
+    gpu: Gpu,
+    canvas: Canvas,
+    chain: IDXGISwapChain1,
+    /// What's drawn to, and its size.
+    target: Option<(ID3D11RenderTargetView, (u32, u32))>,
+    program: Program,
+    sampler: ID3D11SamplerState,
+    shown: Option<Shown>,
+}
+
+/// The picture that was drawn last.
+struct Shown {
+    texture: ID3D11Texture2D,
+    /// Its luma and its chroma, for shaders to read.
+    planes: [Option<ID3D11ShaderResourceView>; 2],
+    /// The texture's size, and the picture's.
+    room: (u32, u32),
+    size: (u32, u32),
+    color: Color,
+}
+
+/// How long one who draws may take to make way for the next.
+const HANDOVER: Duration = Duration::from_millis(500);
+
+/// Enough that drawing never waits for the screen.
+const BUFFERS: u32 = 3;
+
+impl Painter {
+    pub fn new(gpu: &Gpu, canvas: &Canvas) -> Result<Self> {
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: 1,
+            Height: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: BUFFERS,
+            Scaling: DXGI_SCALING_NONE,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            ..Default::default()
+        };
+        let sampler = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            ComparisonFunc: D3D11_COMPARISON_NEVER,
+            ..Default::default()
+        };
+        let mut made = None;
+        let chain = unsafe {
+            let adapter = gpu.device.cast::<IDXGIDevice>()?.GetAdapter()?;
+            let factory: IDXGIFactory2 = adapter.GetParent()?;
+            let began = Instant::now();
+            let chain = loop {
+                let window = canvas.window;
+                match factory.CreateSwapChainForHwnd(&gpu.device, window, &desc, None, None) {
+                    // Another one still draws to it, which is about to end.
+                    Err(e) if e.code() == E_ACCESSDENIED && began.elapsed() < HANDOVER => {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                    made => break made.context("making pictures for the window")?,
+                }
+            };
+            let _ = factory.MakeWindowAssociation(canvas.window, DXGI_MWA_NO_WINDOW_CHANGES);
+            gpu.device
+                .CreateSamplerState(&sampler, Some(&mut made))
+                .context("making a sampler")?;
+            chain
+        };
+        let source = include_str!("video.hlsl");
+        Ok(Self {
+            gpu: gpu.clone(),
+            canvas: canvas.clone(),
+            chain,
+            target: None,
+            program: Program::new::<Show>(&gpu.device, source, [s!("cover"), s!("show")])?,
+            sampler: made.context("CreateSamplerState returned nothing")?,
+            shown: None,
+        })
+    }
+
+    /// Shows a picture. Its texture must stay as it is until the next.
+    pub fn paint(&mut self, picture: &Picture) -> Result<()> {
+        let same = (self.shown.as_mut()).filter(|shown| shown.texture == *picture.texture);
+        match same {
+            Some(shown) => (shown.size, shown.color) = (picture.size, picture.color),
+            None => self.shown = Some(Shown::new(&self.gpu, picture)?),
+        }
+        self.repaint()
+    }
+
+    /// Shows the last one again, as the window is now.
+    pub fn repaint(&mut self) -> Result<()> {
+        let Some(shown) = &self.shown else {
+            return Ok(());
+        };
+        let place = *lock(&self.canvas.place);
+        let context = &self.gpu.context;
+        let target = match &self.target {
+            Some((target, size)) if *size == place.size => target,
+            _ => {
+                self.target = None;
+                unsafe {
+                    // (It can't be resized while the last one is in use.)
+                    context.ClearState();
+                    context.Flush();
+                    let (width, height) = place.size;
+                    self.chain
+                        .ResizeBuffers(
+                            BUFFERS,
+                            width,
+                            height,
+                            DXGI_FORMAT_UNKNOWN,
+                            DXGI_SWAP_CHAIN_FLAG(0),
+                        )
+                        .context("resizing the picture")?;
+                }
+                let target = target(&self.gpu, &self.chain)?;
+                &self.target.insert((target, place.size)).0
+            }
+        };
+        let Area {
+            x,
+            y,
+            width,
+            height,
+        } = place.picture;
+        let viewport = D3D11_VIEWPORT {
+            TopLeftX: x as f32,
+            TopLeftY: y as f32,
+            Width: width.max(1) as f32,
+            Height: height.max(1) as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let show = shown.show((width.max(1) as u32, height.max(1) as u32));
+        unsafe {
+            context.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0]);
+            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+        }
+        (self.program).draw(context, target, viewport, &shown.planes, &show);
+        // At once: what's shown next is the newest that's there by then.
+        unsafe { self.chain.Present(0, DXGI_PRESENT(0)) }
+            .ok()
+            .context("showing the picture")
+    }
+}
+
+/// What's drawn to next.
+fn target(gpu: &Gpu, chain: &IDXGISwapChain1) -> Result<ID3D11RenderTargetView> {
+    let mut target = None;
+    unsafe {
+        let buffer: ID3D11Texture2D = chain.GetBuffer(0)?;
+        (gpu.device).CreateRenderTargetView(&buffer, None, Some(&mut target))?;
+    }
+    target.context("CreateRenderTargetView returned nothing")
+}
+
+impl Shown {
+    fn new(gpu: &Gpu, picture: &Picture) -> Result<Self> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { picture.texture.GetDesc(&mut desc) };
+        let plane = |format| {
+            let desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                Format: format,
+                ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+                Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_SRV {
+                        MostDetailedMip: 0,
+                        MipLevels: 1,
+                    },
+                },
+            };
+            let mut view = None;
+            let device = &gpu.device;
+            unsafe {
+                device.CreateShaderResourceView(picture.texture, Some(&desc), Some(&mut view))
+            }
+            .context("reading the picture")?;
+            anyhow::Ok(view)
+        };
+        Ok(Self {
+            texture: picture.texture.clone(),
+            planes: [plane(DXGI_FORMAT_R8_UNORM)?, plane(DXGI_FORMAT_R8G8_UNORM)?],
+            room: (desc.Width, desc.Height),
+            size: picture.size,
+            color: picture.color,
+        })
+    }
+
+    /// What to tell the shader, to show it in that size.
+    fn show(&self, to: (u32, u32)) -> Show {
+        /// The filter reaches this many times as far as usual at most: pictures that are
+        /// shrunk more than that lose some detail.
+        const MOST: f32 = 4.0;
+        let pair = |(a, b): (u32, u32)| [a as f32, b as f32];
+        let reach = |from: u32, to: u32| (from as f32 / to as f32).clamp(1.0, MOST);
+        let reach = [reach(self.size.0, to.0), reach(self.size.1, to.1)];
+        // Without the outermost texels where they weigh next to nothing.
+        let taps = 2 * (2.0 * reach[0].max(reach[1]) - 0.2).ceil() as i32;
+        Show {
+            rgb: self.color.to_rgb(),
+            size: pair(self.size),
+            room: pair(self.room),
+            reach,
+            taps: if self.size == to { 0 } else { taps },
+            // NVENC gives the left one of two pixels three times the right one's weight: what
+            // it makes of them belongs a quarter of a pixel left of their middle.
+            shift: 0.125,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

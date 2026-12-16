@@ -2,8 +2,8 @@
 //!
 //! The client opens one bidirectional stream, and both sides send messages on it (see
 //! [`crate::wire`]): the client [`ToServer`], the server [`ToClient`]. The client logs in
-//! first; nothing else is answered before that. What's said in voice channels goes in datagrams
-//! instead (see [`crate::voice`]).
+//! first; nothing else is answered before that. What's said in voice channels, and what's shared
+//! there, goes in datagrams instead (see [`crate::datagram`]).
 //!
 //! Messages go by position, not by name: changing any type here in another way than adding a
 //! variant at the end of an enum takes a new [`VERSION`].
@@ -13,7 +13,7 @@ use std::fmt;
 
 /// The version of the protocol, which client and server must have in common: TLS agrees on
 /// it (ALPN) before anything else is said.
-pub const VERSION: &[u8] = b"koeyo/2";
+pub const VERSION: &[u8] = b"koeyo/3";
 
 /// The server's UDP port, unless told otherwise.
 pub const DEFAULT_PORT: u16 = 54288;
@@ -30,6 +30,9 @@ pub const MAX_NAME: usize = 32;
 /// The shortest password, in characters, and the longest, in bytes.
 pub const MIN_PASSWORD: usize = 8;
 pub const MAX_PASSWORD: usize = 256;
+
+/// The longest title of what's shared, in characters.
+pub const MAX_TITLE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct UserId(pub i64);
@@ -71,6 +74,36 @@ pub struct Member {
     pub user: User,
     pub channel: ChannelId,
     pub state: VoiceState,
+    /// What they share, for others in the channel to watch.
+    pub sharing: Option<Sharing>,
+}
+
+/// A window or a screen that's shared.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sharing {
+    /// What it is: an app's name, say.
+    pub title: String,
+    /// Whether there's sound to it.
+    pub sound: bool,
+}
+
+/// What a viewer wants of what's shared.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wishes {
+    pub quality: Quality,
+    /// To hear it.
+    pub sound: bool,
+}
+
+/// The most that a viewer wants. 0 is for no limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quality {
+    /// The shorter side of the picture, in pixels.
+    pub lines: u16,
+    /// Pictures per second.
+    pub fps: u16,
+    /// Thousands of bits per second.
+    pub kbps: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,8 +176,25 @@ pub enum ToServer {
         state: VoiceState,
     },
     SetVoiceState(VoiceState),
-    /// Leaves the voice channel.
+    /// Leaves the voice channel. That ends sharing and watching.
     Leave,
+    /// Shares something with the voice channel, instead of what it shared so far.
+    Share(Sharing),
+    StopSharing,
+    /// Watches what someone shares in the voice channel, instead of what it watched so far. Or
+    /// wants something else of that now.
+    Watch {
+        sharer: SessionId,
+        wishes: Wishes,
+    },
+    /// Watches nothing anymore.
+    Unwatch,
+    /// Who shares decides which of its encodings a viewer gets, from the next keyframe on (see
+    /// [`crate::video`]).
+    Give {
+        viewer: SessionId,
+        rendition: u8,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +230,10 @@ pub enum ToClient {
     OutOfVoice(SessionId),
     /// This client can't enter the voice channel.
     NotJoined(Refusal),
+    /// Someone watches what this client shares, or wants something else of it now.
+    Watched { viewer: SessionId, wishes: Wishes },
+    /// Someone doesn't watch it anymore.
+    Unwatched(SessionId),
 }
 
 /// Why the server doesn't do what it's asked.
@@ -237,9 +291,22 @@ pub fn clean_body(typed: &str) -> Result<String, Refusal> {
     }
 }
 
+/// The title to show for what's shared: one short line.
+pub fn clean_title(title: &str) -> String {
+    let words = title.split(|c: char| c.is_control() || c.is_whitespace());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
+    words.join(" ").chars().take(MAX_TITLE).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_are_one_short_line() {
+        assert_eq!(clean_title(" a\n\0 b\u{a0}c\t"), "a b c");
+        assert_eq!(clean_title(&"é".repeat(100)), "é".repeat(MAX_TITLE));
+    }
 
     #[test]
     fn names() {

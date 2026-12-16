@@ -1,6 +1,10 @@
 mod congestion;
+pub mod datagram;
 pub mod net;
 pub mod proto;
+pub mod rate;
+pub mod sound;
 pub mod util;
+pub mod video;
 pub mod voice;
 pub mod wire;

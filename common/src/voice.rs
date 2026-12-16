@@ -2,10 +2,13 @@
 //! since it would come too late.
 //!
 //! A client sends a [`Packet`] for every [`FRAME_TIME`] that its user talks, and nothing
-//! while they don't. The server passes it on to the others in the channel, with who it's
-//! from in front. It doesn't look inside.
+//! while they don't. The server passes it on to the others in the channel. It doesn't look
+//! inside.
 
-use crate::proto::SessionId;
+use crate::{
+    datagram::{self, Kind},
+    proto::SessionId,
+};
 use bytes::{BufMut, Bytes, BytesMut};
 use std::time::Duration;
 
@@ -19,13 +22,14 @@ pub const FRAME_TIME: Duration = Duration::from_millis(20);
 /// The samples in it.
 pub const FRAME: usize = RATE / 50;
 
-/// The longest [`Packet`], in bytes: much more than speech takes.
+/// The longest [`Packet`], as a datagram: much more than speech takes.
 pub const MAX_PACKET: usize = 512;
 
 /// The longest [`Packet::opus`].
 pub const MAX_OPUS: usize = MAX_PACKET - HEADER;
 
-const HEADER: usize = 3;
+/// The bytes of a datagram before what was said.
+const HEADER: usize = datagram::HEADER + 3;
 const LAST: u8 = 1;
 const HELD: u8 = 2;
 
@@ -44,8 +48,10 @@ pub struct Packet {
 }
 
 impl Packet {
-    pub fn encode(&self) -> Bytes {
+    /// The datagram to send, `from` this client.
+    pub fn encode(&self, from: SessionId) -> Bytes {
         let mut datagram = BytesMut::with_capacity(HEADER + self.opus.len());
+        datagram::put_header(&mut datagram, Kind::Voice, from);
         datagram.put_u16_le(self.time);
         let (last, held) = (u8::from(self.last) * LAST, u8::from(self.held) * HELD);
         datagram.put_u8(last | held);
@@ -53,36 +59,18 @@ impl Packet {
         datagram.freeze()
     }
 
-    /// `None` if it isn't one.
-    pub fn decode(datagram: Bytes) -> Option<Self> {
-        let &[a, b, flags, ..] = &datagram[..] else {
+    /// Takes what's in a datagram (see [`datagram::open`]). `None` if it isn't one.
+    pub fn decode(content: &Bytes) -> Option<Self> {
+        let &[a, b, flags, ..] = &content[..] else {
             return None;
         };
         Some(Self {
             time: u16::from_le_bytes([a, b]),
             last: flags & LAST != 0,
             held: flags & HELD != 0,
-            opus: datagram.slice(HEADER..),
+            opus: content.slice(HEADER - datagram::HEADER..),
         })
     }
-}
-
-/// What the server passes on: a client's packet, and who it's from.
-pub fn pass_on(from: SessionId, packet: &[u8]) -> Bytes {
-    let mut datagram = BytesMut::with_capacity(2 + packet.len());
-    datagram.put_u16_le(from.0);
-    datagram.put_slice(packet);
-    datagram.freeze()
-}
-
-/// What [`pass_on`] made. `None` if it isn't that.
-pub fn passed_on(mut datagram: Bytes) -> Option<(SessionId, Packet)> {
-    if datagram.len() < 2 {
-        return None;
-    }
-    let packet = datagram.split_off(2);
-    let from = SessionId(u16::from_le_bytes([datagram[0], datagram[1]]));
-    Some((from, Packet::decode(packet)?))
 }
 
 #[cfg(test)]
@@ -99,11 +87,13 @@ mod tests {
                 held,
                 opus,
             };
-            let passed = pass_on(SessionId(700), &packet.encode());
-            assert_eq!(passed_on(passed), Some((SessionId(700), packet)));
+            let sent = packet.encode(SessionId(700));
+            let (kind, from, content) = datagram::open(&sent).unwrap();
+            assert_eq!((kind, from), (Kind::Voice, SessionId(700)));
+            assert_eq!(Packet::decode(&content), Some(packet));
         }
-        for len in 0..5 {
-            assert_eq!(passed_on(Bytes::from(vec![1; len])), None);
+        for len in 0..3 {
+            assert_eq!(Packet::decode(&Bytes::from(vec![1; len])), None);
         }
     }
 }

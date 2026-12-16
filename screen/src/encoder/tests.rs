@@ -1,0 +1,162 @@
+use super::*;
+use crate::{
+    decoder::Decoder,
+    testing::{self, Scene},
+};
+use std::time::Instant;
+
+const SIZE: (u32, u32) = (1920, 1080);
+
+fn encoders(bitrate: u32) -> Vec<(Scene, Encoder, Gpu)> {
+    let gpus = testing::gpus().into_iter();
+    let encoder = |gpu: Gpu| {
+        let scene = Scene::new(&gpu, SIZE);
+        let source = Source {
+            gpu: gpu.clone(),
+            texture: scene.texture.clone(),
+            size: SIZE,
+        };
+        let encoder = Encoder::new(&source, &EncoderConfig { bitrate, fps: 60 });
+        match encoder {
+            Ok(encoder) => Some((scene, encoder, gpu)),
+            Err(e) => {
+                eprintln!("{}: {e:#}", gpu.name);
+                None
+            }
+        }
+    };
+    gpus.filter_map(encoder).collect()
+}
+
+fn encode(encoder: &mut Encoder, id: u32) -> (Vec<u8>, u8) {
+    let mut data = Vec::new();
+    let depth = encoder.encode(&mut data, id).unwrap().unwrap();
+    encoder.release().unwrap();
+    (data, depth)
+}
+
+#[test]
+fn a_still_picture_gets_good() {
+    for (mut scene, mut encoder, gpu) in encoders(10_000_000) {
+        let mut decoder = Decoder::new(&gpu).unwrap();
+        scene.draw(0);
+        let mut good = None;
+        let mut spent = 0.0;
+        for id in 0..90 {
+            let (data, _) = encode(&mut encoder, id);
+            let picture = decoder.decode(&data).unwrap();
+            let texture = picture.texture.clone();
+            spent += data.len() as f64 * 8.0 / f64::from(SIZE.0 * SIZE.1);
+            if good.is_none() && encoder.is_good(spent) {
+                let luma = testing::luma(&gpu, &texture, SIZE);
+                good = Some((id, testing::psnr(&scene.luma(), &luma)));
+            }
+        }
+        let name = &gpu.name;
+        let (after, psnr) = good.unwrap_or_else(|| panic!("{name}: {spent}"));
+        eprintln!("{name}: {psnr:.1} dB after {after} pictures");
+        assert!(psnr > 42.0, "{name}: {psnr} dB");
+        // No more than it takes: nothing is filled up.
+        let (data, _) = encode(&mut encoder, 90);
+        assert!(data.len() < 10_000_000 / 8 / 60 * 11 / 10, "{}", data.len());
+    }
+}
+
+#[test]
+fn it_keeps_to_the_bitrate() {
+    for (mut scene, mut encoder, gpu) in encoders(30_000_000) {
+        let mut id = 0;
+        let mut second = |encoder: &mut Encoder| {
+            let mut bytes = 0;
+            for i in 0..90 {
+                scene.draw(id * 5);
+                let (data, _) = encode(encoder, id);
+                id += 1;
+                bytes += if i < 30 { 0 } else { data.len() };
+            }
+            bytes as f64 * 8.0 / 1e6
+        };
+        let fast = second(&mut encoder);
+        encoder.set_bitrate(5_000_000, 30_000_000);
+        let slow = second(&mut encoder);
+        encoder.set_bitrate(20_000_000, 30_000_000);
+        let again = second(&mut encoder);
+        eprintln!("{}: {fast:.1}, {slow:.1} and {again:.1} Mbps", gpu.name);
+        assert!(fast < 33.0 && slow < 6.0 && again < 22.0);
+        assert!(fast > 15.0 && again > 13.0);
+    }
+}
+
+/// What viewers lost, and tell of late: again and again.
+#[test]
+fn losses_are_repaired() {
+    for (mut scene, mut encoder, gpu) in encoders(20_000_000) {
+        let mut decoder = Decoder::new(&gpu).unwrap();
+        let mut keyframes = 0;
+        let mut lost = None;
+        for id in 0..300 {
+            scene.draw(id);
+            // Six pictures later, it's told.
+            if let Some(first) = lost.filter(|first| id == first + 6) {
+                if !encoder.invalidate(first, id - 1).unwrap() {
+                    encoder.request_keyframe();
+                }
+                lost = None;
+            }
+            let (data, depth) = encode(&mut encoder, id);
+            keyframes += u32::from(depth == 0);
+            if id % 25 == 20 {
+                lost = Some(id);
+            }
+            if lost.is_some() {
+                continue;
+            }
+            let picture = decoder.decode(&data);
+            let picture = picture.unwrap_or_else(|e| panic!("{id}, depth {depth}: {e:#}"));
+            if id % 25 == 1 && id > 50 {
+                let texture = picture.texture.clone();
+                let luma = testing::luma(&gpu, &texture, SIZE);
+                let psnr = testing::psnr(&scene.luma(), &luma);
+                assert!(psnr > 30.0, "{}: {id}: {psnr}", gpu.name);
+            }
+        }
+        eprintln!("{}: {keyframes} keyframes", gpu.name);
+        assert_eq!(keyframes, 1, "{}", gpu.name);
+    }
+}
+
+#[test]
+fn another_picture_can_be_encoded_after_it() {
+    for (_, mut encoder, gpu) in encoders(20_000_000) {
+        let mut decoder = Decoder::new(&gpu).unwrap();
+        // NVENC takes smaller ones too.
+        let sizes: &[_] = match gpu.is_nvidia {
+            true => &[SIZE, (640, 480), (1280, 720), SIZE],
+            false => &[SIZE, SIZE],
+        };
+        for (id, &size) in (0..).step_by(10).zip(sizes) {
+            let mut scene = Scene::new(&gpu, size);
+            scene.draw(7);
+            let source = Source {
+                gpu: gpu.clone(),
+                texture: scene.texture.clone(),
+                size,
+            };
+            encoder.rest().unwrap();
+            assert!(encoder.fits(&source));
+            let began = Instant::now();
+            let cfg = EncoderConfig {
+                bitrate: 10_000_000,
+                fps: 30,
+            };
+            encoder.reuse(&source, &cfg).unwrap();
+            let took = began.elapsed();
+            for i in 0..10 {
+                let (data, depth) = encode(&mut encoder, id + i);
+                assert_eq!(depth == 0, i == 0);
+                assert_eq!(decoder.decode(&data).unwrap().size, size);
+            }
+            assert!(took < Duration::from_millis(50), "{took:?}");
+        }
+    }
+}

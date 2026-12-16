@@ -2,10 +2,13 @@
 //! PostgreSQL server that `DATABASE_URL` tells:
 //! `DATABASE_URL=postgres://... cargo test -p koeyo-server`
 
+use bytes::Bytes;
 use koeyo_common::{
+    datagram::{self, Kind},
     net::{self, Identity},
     proto::*,
-    voice::{self, Packet},
+    video::{Header, Missing, Packetizer, Report},
+    voice::Packet,
     wire::{self, MAX_TO_CLIENT, Reader},
 };
 use koeyo_server::{Db, Server};
@@ -122,6 +125,17 @@ impl Client {
         }
     }
 
+    /// What someone in a voice channel shares, once there's news of them.
+    async fn sees_shared(&mut self, session: SessionId) -> Option<Sharing> {
+        loop {
+            if let ToClient::InVoice(member) = self.hear().await
+                && member.session == session
+            {
+                return member.sharing;
+            }
+        }
+    }
+
     fn say(&self, words: &'static str) {
         let opus = words.into();
         let packet = Packet {
@@ -130,14 +144,24 @@ impl Client {
             held: false,
             opus,
         };
-        self.connection.send_datagram(packet.encode()).unwrap();
+        self.send(packet.encode(self.session));
+    }
+
+    fn send(&self, datagram: Bytes) {
+        self.connection.send_datagram(datagram).unwrap();
+    }
+
+    /// The next datagram that comes.
+    async fn datagram(&self) -> (Kind, SessionId, Bytes) {
+        let came = timeout(Duration::from_secs(10), self.connection.read_datagram()).await;
+        datagram::open(&came.expect("nothing came").unwrap()).unwrap()
     }
 
     /// What someone says.
     async fn hears(&self) -> (SessionId, String) {
-        let heard = timeout(Duration::from_secs(10), self.connection.read_datagram()).await;
-        let datagram = heard.expect("nothing was said").unwrap();
-        let (from, packet) = voice::passed_on(datagram).unwrap();
+        let (kind, from, content) = self.datagram().await;
+        assert_eq!(kind, Kind::Voice);
+        let packet = Packet::decode(&content).unwrap();
         (from, String::from_utf8(packet.opus.to_vec()).unwrap())
     }
 
@@ -374,6 +398,7 @@ async fn those_in_a_voice_channel_hear_each_other(pool: PgPool) {
                 user: zoe_user,
                 channel: lounge,
                 state: open,
+                sharing: None,
             };
             assert_eq!(in_voice, [expected]);
         }
@@ -413,6 +438,142 @@ async fn those_in_a_voice_channel_hear_each_other(pool: PgPool) {
     let gone = zoe.session;
     drop(zoe);
     ada.sees(gone, None).await;
+}
+
+/// A small picture, as the packet it fits in.
+fn picture(from: SessionId, rendition: u8, frame: u32, depth: u8) -> Bytes {
+    let mut packetizer = Packetizer::new(from);
+    packetizer.start(Header {
+        rendition,
+        frame,
+        depth,
+        ..Default::default()
+    });
+    let mut packet = None;
+    let mut send = |made| packet = Some(made);
+    packetizer.finish(b"picture", |_| 0, &mut send).unwrap();
+    packet.unwrap()
+}
+
+#[sqlx::test]
+async fn others_in_the_channel_watch_what_is_shared(pool: PgPool) {
+    let state = VoiceState::default();
+    let addr = start(pool).await;
+    let (mut zoe, _, channels) = Client::join(addr, "zoe").await;
+    let (mut max, _, _) = Client::join(addr, "max").await;
+    let (mut ada, _, _) = Client::join(addr, "ada").await;
+    let (lounge, games) = (channels[2].id, channels[3].id);
+    // Nothing is shared outside of voice channels.
+    let sharing = |title: &str| Sharing {
+        title: title.into(),
+        sound: true,
+    };
+    zoe.tell(ToServer::Share(sharing("too early"))).await;
+    for (client, channel) in [(&mut zoe, lounge), (&mut max, lounge), (&mut ada, games)] {
+        client.enter(channel, state).await;
+    }
+    zoe.sees(ada.session, Some((games, state))).await;
+
+    zoe.tell(ToServer::Share(sharing(" a\ngame "))).await;
+    let sharer = zoe.session;
+    for client in [&mut zoe, &mut max, &mut ada] {
+        while client.sees_shared(sharer).await != Some(sharing("a game")) {}
+    }
+
+    // Who isn't in the channel can't watch it.
+    let mut wishes = Wishes::default();
+    ada.tell(ToServer::Watch { sharer, wishes }).await;
+    ada.tell(ToServer::Post {
+        channel: channels[0].id,
+        body: "done".into(),
+    })
+    .await;
+    let done = zoe.hear().await;
+    assert!(matches!(done, ToClient::Posted(_)), "{done:?}");
+    for sound in [false, true] {
+        wishes.sound = sound;
+        max.tell(ToServer::Watch { sharer, wishes }).await;
+        let viewer = max.session;
+        assert_eq!(zoe.hear().await, ToClient::Watched { viewer, wishes });
+    }
+
+    // Max gets what Zoe gives, from a keyframe on, and Ada gets nothing.
+    let give = |rendition| ToServer::Give {
+        viewer: max.session,
+        rendition,
+    };
+    zoe.tell(give(3)).await;
+    zoe.send(picture(sharer, 3, 0, 1));
+    zoe.send(picture(max.session, 3, 1, 0)); // which isn't who she is
+    zoe.send(picture(sharer, 3, 2, 0));
+    let (kind, from, mut content) = max.datagram().await;
+    assert_eq!((kind, from), (Kind::Video, sharer));
+    let header = Header::take(&mut content).unwrap();
+    assert_eq!((header.rendition, header.frame), (3, 2));
+    let sound = datagram::encode(Kind::Sound, sharer, &1u8);
+    zoe.send(sound.clone());
+    assert_eq!(max.datagram().await.0, Kind::Sound);
+
+    // What Max tells of it gets to Zoe, and what's missing is sent again.
+    let missing = |frame| Missing {
+        of: sharer,
+        rendition: 3,
+        frame,
+        gaps: vec![(0, 0)],
+    };
+    for frame in [2, 7] {
+        max.send(datagram::encode(
+            Kind::Missing,
+            max.session,
+            &missing(frame),
+        ));
+    }
+    let (_, _, mut content) = max.datagram().await;
+    let header = Header::take(&mut content).unwrap();
+    assert!(header.resent && header.frame == 2);
+    loop {
+        // (She's asked for the first ones, which the server never got, too.)
+        let (kind, _, content) = zoe.datagram().await;
+        assert_eq!(kind, Kind::Missing);
+        if datagram::decode(&content) == Some(missing(7)) {
+            break;
+        }
+    }
+    let report = Report {
+        to: sharer,
+        keyframe: true,
+        ..Default::default()
+    };
+    ada.send(datagram::encode(Kind::Report, ada.session, &report));
+    max.send(datagram::encode(Kind::Report, max.session, &report));
+    let (kind, from, content) = zoe.datagram().await;
+    assert_eq!((kind, from), (Kind::Report, max.session));
+    assert_eq!(datagram::decode(&content), Some(report));
+
+    // Max goes on with something else that Zoe shares, until he leaves the channel.
+    zoe.tell(ToServer::Share(sharing("a film"))).await;
+    while zoe.sees_shared(sharer).await != Some(sharing("a film")) {}
+    zoe.send(sound.clone());
+    assert_eq!(max.datagram().await.0, Kind::Sound);
+    max.enter(games, state).await;
+    while zoe.hear().await != ToClient::Unwatched(max.session) {}
+
+    // It ends for whoever watches, and later ones don't hear of it.
+    max.enter(lounge, state).await;
+    max.tell(ToServer::Watch { sharer, wishes }).await;
+    while !matches!(zoe.hear().await, ToClient::Watched { .. }) {}
+    zoe.tell(ToServer::StopSharing).await;
+    while max.sees_shared(sharer).await.is_some() {}
+    zoe.send(sound);
+    zoe.say("over");
+    assert_eq!(max.hears().await, (zoe.session, "over".into()));
+    let mut eve = Client::connect(addr).await;
+    match eve.ask(register("eve", PASSWORD)).await {
+        ToClient::Welcome { in_voice, .. } => {
+            assert!(in_voice.iter().all(|member| member.sharing.is_none()));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[sqlx::test]

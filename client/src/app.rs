@@ -7,16 +7,20 @@ use crate::{
     net::{Command, Event, Login},
     rooms::Rooms,
     settings::Settings,
+    stage::Stage,
     voice,
 };
 use koeyo_common::{net::Fingerprint, proto::*};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
-use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, thread};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, thread, time::Duration};
 use tokio::sync::{
     mpsc::{UnboundedReceiver, UnboundedSender},
     oneshot,
 };
 use tracing::warn;
+
+/// Settings are saved once they stay like this for so long, if they change step by step.
+const SAVE_AFTER: Duration = Duration::from_millis(500);
 
 struct App {
     window: Weak<AppWindow>,
@@ -27,6 +31,7 @@ struct App {
     /// What the user logs in with, until that's done.
     entry: Option<Entry>,
     chat: Option<Chat>,
+    stage: Stage,
     /// Whether the user wants to be heard and to hear, in whatever voice channel.
     muted: bool,
     deafened: bool,
@@ -73,6 +78,7 @@ pub fn start(
     window.set_keep_noise(settings.audio.keep_noise);
     let app = Rc::new(RefCell::new(App {
         window: window.as_weak(),
+        stage: Stage::new(window.as_weak(), commands.clone(), settings.screen),
         commands,
         settings,
         path,
@@ -125,6 +131,55 @@ pub fn start(
         app.settings.audio.keep_noise = keep;
         app.set_audio();
     });
+    let on = app.clone();
+    window.on_watch(move |session| on.borrow_mut().watch(session));
+    let on = app.clone();
+    window.on_stop_watching(move || {
+        let mut app = on.borrow_mut();
+        app.stage.stop_watching();
+        app.update_stage();
+    });
+    let on = app.clone();
+    window.on_stream_moved(move || on.borrow().stage.place());
+    let on = app.clone();
+    window.on_toggle_full(move || on.borrow().stage.toggle_full());
+    let (on, saving) = (app.clone(), Timer::default());
+    window.on_set_volume(move |volume| {
+        on.borrow_mut().stage.set_volume(volume);
+        // Once the slider stays where it is.
+        let on = on.clone();
+        saving.start(TimerMode::SingleShot, SAVE_AFTER, move || {
+            on.borrow_mut().change(|_| {});
+        });
+    });
+    let (on, weak) = (app.clone(), window.as_weak());
+    window.on_set_stream_quality(move |lines| {
+        let fps = weak.unwrap().get_stream_fps();
+        on.borrow_mut().stage.set_quality(lines, fps);
+    });
+    let (on, weak) = (app.clone(), window.as_weak());
+    window.on_set_stream_fps(move |fps| {
+        let lines = weak.unwrap().get_stream_quality();
+        on.borrow_mut().stage.set_quality(lines, fps);
+    });
+    let on = app.clone();
+    window.on_show_picker(move || look_for_sources(on.clone()));
+    let on = app.clone();
+    window.on_close_picker(move || on.borrow().stage.close_picker());
+    let on = app.clone();
+    window.on_share(move || on.borrow_mut().stage.share());
+    let on = app.clone();
+    window.on_stop_sharing(move || on.borrow_mut().stage.stop_sharing());
+    let on = app.clone();
+    window.on_set_share_fps(move |i| on.borrow_mut().change(|stage| stage.set_share_fps(i)));
+    let on = app.clone();
+    window.on_set_share_bitrate(move |i| {
+        on.borrow_mut().change(|stage| stage.set_share_bitrate(i));
+    });
+    let on = app.clone();
+    window.on_set_share_sound(move |with| {
+        on.borrow_mut().change(|stage| stage.set_share_sound(with));
+    });
     // Others open files, or who knows what programs.
     window.on_is_web_link(|link| {
         let link = link.to_lowercase();
@@ -135,6 +190,19 @@ pub fn start(
     slint::spawn_local(async move {
         while let Some(event) = events.recv().await {
             app.borrow_mut().hear(event);
+        }
+    })
+    .expect("this is the window's thread");
+}
+
+/// Shows what there is to share, as it's found.
+fn look_for_sources(app: Rc<RefCell<App>>) {
+    let (look, mut finds) = app.borrow_mut().stage.look();
+    slint::spawn_local(async move {
+        while let Some(found) = finds.recv().await {
+            if !app.borrow_mut().stage.found(look, found) {
+                return;
+            }
         }
     })
     .expect("this is the window's thread");
@@ -209,8 +277,35 @@ impl App {
         }
     }
 
+    /// Changes how the user shares and watches, which is kept.
+    fn change(&mut self, change: impl FnOnce(&mut Stage)) {
+        change(&mut self.stage);
+        self.settings.screen = self.stage.settings;
+        self.save();
+    }
+
+    /// The user wants to watch someone.
+    fn watch(&mut self, session: i32) {
+        let (Some(chat), Ok(session)) = (&mut self.chat, u16::try_from(session)) else {
+            return;
+        };
+        let sharer = SessionId(session);
+        if let Some(channel) = self.stage.watch(sharer, &mut chat.rooms, self.deafened) {
+            let state = self.voice_state();
+            self.command(Command::Tell(ToServer::Join { channel, state }));
+        }
+    }
+
+    /// Who's where changed, or who shares something, or whether the user hears.
+    fn update_stage(&mut self) {
+        if let Some(chat) = &mut self.chat {
+            self.stage.update(&mut chat.rooms, self.deafened);
+        }
+    }
+
     /// Goes back to the form, with `error` if it isn't empty.
     fn back(&mut self, error: &str) {
+        self.stage.end();
         (self.entry, self.chat) = (None, None);
         let window = self.window();
         window.set_page(Page::Form);
@@ -323,6 +418,13 @@ impl App {
                 }
             }
             Event::Trouble(trouble) => self.window().set_trouble(trouble.into()),
+            Event::Shares(event) => {
+                if let Some(why) = self.stage.hear(event) {
+                    self.window().set_notice(why.into());
+                }
+            }
+            Event::Viewers(viewers) => self.stage.set_viewers(viewers),
+            Event::Watches(sharer, event) => self.stage.see(sharer, event),
             Event::Heard(message) => self.hear_chat(message),
         }
     }
@@ -435,13 +537,14 @@ impl App {
         self.set_voice_state();
     }
 
-    fn set_voice_state(&self) {
+    fn set_voice_state(&mut self) {
         let (window, state) = (self.window(), self.voice_state());
         window.set_muted(state.muted);
         window.set_deafened(state.deafened);
         if self.chat.is_some() {
             self.command(Command::Tell(ToServer::SetVoiceState(state)));
         }
+        self.update_stage();
     }
 
     fn set_audio(&self) {
@@ -500,15 +603,21 @@ impl App {
             ToClient::InVoice(member) => {
                 chat.rooms.entered(member);
                 chat.show_room(&window);
+                self.update_stage();
             }
             ToClient::OutOfVoice(who) => {
                 chat.rooms.left(who);
                 chat.show_room(&window);
+                self.update_stage();
             }
             ToClient::NotJoined(why) => {
                 window.set_notice(format!("You can't join. {why}").into());
             }
-            ToClient::Welcome { .. } | ToClient::Refused(_) => {}
+            // (The network's thread sees to who watches.)
+            ToClient::Welcome { .. }
+            | ToClient::Refused(_)
+            | ToClient::Watched { .. }
+            | ToClient::Unwatched(_) => {}
         }
     }
 }

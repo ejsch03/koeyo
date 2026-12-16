@@ -1,6 +1,9 @@
 //! One client's connection, from logging in to leaving.
 
-use crate::{Shared, voice::Seat};
+use crate::{
+    Shared,
+    voice::{Ears, Seat},
+};
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use koeyo_common::{
@@ -58,7 +61,7 @@ struct Session<'a> {
     connection: &'a Connection,
     outbox: Outbox,
     inbox: Reader<ToServer>,
-    live: tokio::sync::broadcast::Receiver<Bytes>,
+    ears: Ears,
 }
 
 /// Where the client reads.
@@ -115,7 +118,7 @@ async fn log_in<'a>(
             }
         };
         // Before anything is read from the database: what's posted from here on comes live.
-        let Some((seat, live, in_voice)) = Seat::take(shared, connection, user) else {
+        let Some((seat, ears, in_voice)) = Seat::take(shared, connection, user) else {
             connection.close(BROKEN, Refusal::Full.to_string().as_bytes());
             bail!("there are too many clients");
         };
@@ -130,7 +133,7 @@ async fn log_in<'a>(
             connection,
             outbox,
             inbox,
-            live,
+            ears,
         };
         return Ok(Some((seat, session)));
     }
@@ -162,7 +165,8 @@ impl Session<'_> {
                     Some(message) => self.answer(message, seat, shared).await?,
                     None => return Ok(()),
                 },
-                live = self.live.recv() => match live {
+                Some(message) = self.ears.mail.recv() => self.outbox.tell(&message).await?,
+                live = self.ears.live.recv() => match live {
                     Ok(encoded) => self.outbox.pass(encoded).await?,
                     Err(RecvError::Closed) => return Ok(()),
                     Err(RecvError::Lagged(missed)) => {
@@ -210,6 +214,11 @@ impl Session<'_> {
             },
             ToServer::SetVoiceState(state) => seat.set_state(state),
             ToServer::Leave => seat.leave(),
+            ToServer::Share(sharing) => seat.share(&sharing),
+            ToServer::StopSharing => seat.stop_sharing(),
+            ToServer::Watch { sharer, wishes } => seat.watch(sharer, wishes),
+            ToServer::Unwatch => seat.unwatch(),
+            ToServer::Give { viewer, rendition } => seat.give(viewer, rendition),
             ToServer::Register(_) | ToServer::LogIn(_) => {
                 self.connection.close(CONFUSED, b"already logged in");
                 bail!("logged in twice");

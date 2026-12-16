@@ -3,6 +3,7 @@
 mod auth;
 mod db;
 mod session;
+mod stream;
 mod voice;
 
 pub use db::Db;
