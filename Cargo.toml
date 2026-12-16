@@ -4,6 +4,7 @@ resolver = "3"
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+bytes = "1.12.2"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 koeyo-common = { path = "common" }
 # With the same cryptography everywhere (aws-lc-rs): with two providers built in, rustls would
@@ -24,4 +25,21 @@ codegen-units = 1
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
+opt-level = 3
+# Nor can sound be worked on in time.
+[profile.dev.package.ropus]
+opt-level = 3
+[profile.dev.package.sonora]
+opt-level = 3
+[profile.dev.package.sonora-aec3]
+opt-level = 3
+[profile.dev.package.sonora-agc2]
+opt-level = 3
+[profile.dev.package.sonora-common-audio]
+opt-level = 3
+[profile.dev.package.sonora-fft]
+opt-level = 3
+[profile.dev.package.sonora-ns]
+opt-level = 3
+[profile.dev.package.sonora-simd]
 opt-level = 3

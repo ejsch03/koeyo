@@ -3,6 +3,7 @@
 mod auth;
 mod db;
 mod session;
+mod voice;
 
 pub use db::Db;
 
@@ -13,6 +14,7 @@ use quinn::{Endpoint, VarInt};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::broadcast, time::timeout};
 use tracing::debug;
+use voice::Voice;
 
 /// Messages kept for clients that don't keep up, before they're cut off. (They can connect
 /// again and read what they missed.)
@@ -30,6 +32,7 @@ pub struct Server {
 struct Shared {
     db: Db,
     auth: Auth,
+    voice: Voice,
     /// What goes to everyone who's logged in, encoded once for all of them.
     live: broadcast::Sender<Bytes>,
 }
@@ -47,6 +50,7 @@ impl Server {
         let shared = Arc::new(Shared {
             db,
             auth: Auth::new(sign_up_password),
+            voice: Voice::default(),
             live: broadcast::Sender::new(BACKLOG),
         });
         Self { endpoint, shared }

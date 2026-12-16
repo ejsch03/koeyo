@@ -4,9 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-bytes = "1.12.2"
+bytes = { workspace = true }
 postcard = { version = "1.2.0", features = ["use-std"] }
 quinn = { workspace = true }
+# For a type that quinn has in a trait, but doesn't name.
+quinn-proto = { version = "0.11.19", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { workspace = true }

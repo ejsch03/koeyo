@@ -4,7 +4,9 @@
 mod app;
 mod log;
 mod net;
+mod rooms;
 mod settings;
+mod voice;
 
 slint::include_modules!();
 

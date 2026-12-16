@@ -4,7 +4,7 @@
 //! certificate, once, and clients know it by that certificate's [`Fingerprint`], like SSH
 //! does. The first time, the user has to say whether it's the right one.
 
-use crate::proto::VERSION;
+use crate::{congestion::WithFloor, proto::VERSION};
 use quinn::{
     ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig, IdleTimeout, ServerConfig,
     TokioRuntime, TransportConfig, VarInt,
@@ -27,6 +27,9 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+
+/// The most bytes of voice that wait to be sent. When there are more, the oldest are dropped.
+const VOICE_WAITING: usize = 16 * 1024;
 
 type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
 
@@ -144,6 +147,8 @@ fn transport() -> TransportConfig {
     let mut transport = TransportConfig::default();
     let timeout = IdleTimeout::try_from(TIMEOUT).expect("seconds fit");
     transport.max_idle_timeout(Some(timeout));
+    transport.congestion_controller_factory(Arc::new(WithFloor::default()));
+    transport.datagram_send_buffer_size(VOICE_WAITING);
     transport
 }
 

@@ -1,12 +1,22 @@
 # koeyo
 
-Text chat for now; voice channels and screen sharing are to come. Everything goes through one
-server.
+Text and voice channels for now; screen sharing is to come. Everything goes through one server.
 
 - `client`: the app. Its window is in [Slint](https://slint.dev) (`client/ui`).
 - `server`: passes messages on, and keeps them and the accounts in PostgreSQL.
-- `common`: what both agree on: the messages (`proto.rs`), how they're written (`wire.rs`), and
-  the QUIC connections (`net.rs`).
+- `common`: what both agree on: the messages (`proto.rs`), how they're written (`wire.rs`),
+  what's said (`voice.rs`), and the QUIC connections (`net.rs`).
+
+## Voice
+
+The client removes echo and noise and levels the volume (with a Rust port of WebRTC's audio
+processing), and sends [Opus](https://opus-codec.org) at 48 kbit/s while its user talks: about
+70 kbit/s with everything around it, and nothing while they're silent or nobody hears them. The
+server passes the packets on without looking inside. The client holds back what it gets only as
+long as the connection's unevenness takes (`client/src/voice/listen.rs`), makes up for what
+gets lost, and plays it.
+
+Channels are rows in the database's `channels` table, whose `kind` is `text` or `voice`.
 
 ## Running it
 
@@ -56,7 +66,8 @@ journalctl -u koeyo-server   # shows the fingerprint
 `sudo cat /etc/koeyo/server.env` shows the sign-up password, for those who may have an account.
 To change it, edit that file and restart the server. Accounts that exist aren't affected.
 
-To update it, build and install it again, then `sudo systemctl restart koeyo-server`.
+To update it, build and install it again, then `sudo systemctl restart koeyo-server`. When the
+version in `common/src/proto.rs` changed, the clients have to be updated too.
 
 Clients need UDP port 54288 to be open. The server's name has to lead straight to the machine:
 proxies for websites, such as Cloudflare's, don't pass UDP on. Back up the database and

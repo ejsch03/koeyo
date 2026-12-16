@@ -5,6 +5,7 @@
 use koeyo_common::{
     net::{self, Identity},
     proto::*,
+    voice::{self, Packet},
     wire::{self, MAX_TO_CLIENT, Reader},
 };
 use koeyo_server::{Db, Server};
@@ -33,6 +34,8 @@ async fn start_with(pool: PgPool, sign_up_password: Option<&str>) -> SocketAddr 
 }
 
 struct Client {
+    /// Who it is in voice channels, once it's welcome.
+    session: SessionId,
     connection: Connection,
     outbox: SendStream,
     inbox: Reader<ToClient>,
@@ -45,6 +48,7 @@ impl Client {
         let (connection, _) = net::connect(&endpoint, addr).await.unwrap();
         let (outbox, inbox) = connection.open_bi().await.unwrap();
         Self {
+            session: SessionId::default(),
             connection,
             outbox,
             inbox: Reader::new(inbox, MAX_TO_CLIENT),
@@ -56,7 +60,15 @@ impl Client {
     async fn join(addr: SocketAddr, name: &str) -> (Self, User, Vec<Channel>) {
         let mut client = Self::connect(addr).await;
         match client.ask(register(name, PASSWORD)).await {
-            ToClient::Welcome { you, channels } => (client, you, channels),
+            ToClient::Welcome {
+                you,
+                session,
+                channels,
+                ..
+            } => {
+                client.session = session;
+                (client, you, channels)
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -87,6 +99,46 @@ impl Client {
             ToClient::History { messages, more, .. } => (messages, more),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Enters a voice channel.
+    async fn enter(&mut self, channel: ChannelId, state: VoiceState) {
+        let session = self.session;
+        self.tell(ToServer::Join { channel, state }).await;
+        self.sees(session, Some((channel, state))).await;
+    }
+
+    /// Waits until a client is there, or isn't in a voice channel anymore.
+    async fn sees(&mut self, session: SessionId, there: Option<(ChannelId, VoiceState)>) {
+        loop {
+            let now = match self.hear().await {
+                ToClient::InVoice(m) if m.session == session => Some((m.channel, m.state)),
+                ToClient::OutOfVoice(left) if left == session => None,
+                _ => continue,
+            };
+            if now == there {
+                return;
+            }
+        }
+    }
+
+    fn say(&self, words: &'static str) {
+        let opus = words.into();
+        let packet = Packet {
+            time: 7,
+            last: false,
+            held: false,
+            opus,
+        };
+        self.connection.send_datagram(packet.encode()).unwrap();
+    }
+
+    /// What someone says.
+    async fn hears(&self) -> (SessionId, String) {
+        let heard = timeout(Duration::from_secs(10), self.connection.read_datagram()).await;
+        let datagram = heard.expect("nothing was said").unwrap();
+        let (from, packet) = voice::passed_on(datagram).unwrap();
+        (from, String::from_utf8(packet.opus.to_vec()).unwrap())
     }
 
     /// Why the server ends the connection.
@@ -130,7 +182,7 @@ async fn everyone_gets_what_is_posted(pool: PgPool) {
     let (mut zoe, zoe_user, channels) = Client::join(addr, "zoe").await;
     let (mut max, _, _) = Client::join(addr, "max").await;
     let names: Vec<_> = channels.iter().map(|c| c.name.as_str()).collect();
-    assert_eq!(names, ["general", "random"]);
+    assert_eq!(names, ["general", "random", "Lounge", "Games"]);
 
     let general = channels[0].id;
     let ToClient::Posted(message) = zoe.ask(post(general, "  *hi* \n")).await else {
@@ -294,4 +346,89 @@ async fn nonsense_ends_only_its_own_connection(pool: PgPool) {
 
     let posted = zoe.ask(post(channels[0].id, "still here")).await;
     assert!(matches!(posted, ToClient::Posted(_)), "{posted:?}");
+}
+
+#[sqlx::test]
+async fn those_in_a_voice_channel_hear_each_other(pool: PgPool) {
+    let open = VoiceState::default();
+    let deaf = VoiceState {
+        muted: true,
+        deafened: true,
+    };
+    let addr = start(pool).await;
+    let (mut zoe, zoe_user, channels) = Client::join(addr, "zoe").await;
+    let voice = channels.iter().filter(|c| c.kind == ChannelKind::Voice);
+    let voice: Vec<_> = voice.map(|c| c.id).collect();
+    let (lounge, games) = (voice[0], voice[1]);
+    zoe.enter(lounge, open).await;
+
+    // Those who come later see who's there.
+    let mut max = Client::connect(addr).await;
+    match max.ask(register("max", PASSWORD)).await {
+        ToClient::Welcome {
+            session, in_voice, ..
+        } => {
+            max.session = session;
+            let expected = Member {
+                session: zoe.session,
+                user: zoe_user,
+                channel: lounge,
+                state: open,
+            };
+            assert_eq!(in_voice, [expected]);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Max only hears what's said in the same channel.
+    zoe.say("one");
+    max.enter(games, open).await;
+    zoe.sees(max.session, Some((games, open))).await;
+    zoe.say("two");
+    max.enter(lounge, open).await;
+    zoe.sees(max.session, Some((lounge, open))).await;
+    zoe.say("three");
+    assert_eq!(max.hears().await, (zoe.session, "three".into()));
+    max.say("four");
+    assert_eq!(zoe.hears().await, (max.session, "four".into()));
+
+    // Ada neither hears anyone nor is heard, until she wants to.
+    let (mut ada, _, _) = Client::join(addr, "ada").await;
+    ada.enter(lounge, deaf).await;
+    max.say("five");
+    assert_eq!(zoe.hears().await, (max.session, "five".into()));
+    ada.say("six");
+    // (It's on its way while this may overtake it.)
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ada.tell(ToServer::SetVoiceState(open)).await;
+    ada.sees(ada.session, Some((lounge, open))).await;
+    ada.say("seven");
+    assert_eq!(max.hears().await, (ada.session, "seven".into()));
+    max.say("eight");
+    assert_eq!(ada.hears().await, (max.session, "eight".into()));
+
+    // Leaving, and losing the connection.
+    max.tell(ToServer::Leave).await;
+    ada.sees(max.session, None).await;
+    let gone = zoe.session;
+    drop(zoe);
+    ada.sees(gone, None).await;
+}
+
+#[sqlx::test]
+async fn channels_are_for_text_or_for_voice(pool: PgPool) {
+    let addr = start(pool).await;
+    let (mut zoe, _, channels) = Client::join(addr, "zoe").await;
+    let (text, voice) = (channels[0].id, channels[2].id);
+    let state = VoiceState::default();
+    for channel in [text, ChannelId(99)] {
+        assert_eq!(
+            zoe.ask(ToServer::Join { channel, state }).await,
+            ToClient::NotJoined(Refusal::NoSuchChannel)
+        );
+    }
+    match zoe.ask(post(voice, "hi")).await {
+        ToClient::NotPosted { why, .. } => assert_eq!(why, Refusal::NoSuchChannel),
+        other => panic!("{other:?}"),
+    }
 }

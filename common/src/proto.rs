@@ -2,7 +2,8 @@
 //!
 //! The client opens one bidirectional stream, and both sides send messages on it (see
 //! [`crate::wire`]): the client [`ToServer`], the server [`ToClient`]. The client logs in
-//! first; nothing else is answered before that.
+//! first; nothing else is answered before that. What's said in voice channels goes in datagrams
+//! instead (see [`crate::voice`]).
 //!
 //! Messages go by position, not by name: changing any type here in another way than adding a
 //! variant at the end of an enum takes a new [`VERSION`].
@@ -12,7 +13,7 @@ use std::fmt;
 
 /// The version of the protocol, which client and server must have in common: TLS agrees on
 /// it (ALPN) before anything else is said.
-pub const VERSION: &[u8] = b"koeyo/1";
+pub const VERSION: &[u8] = b"koeyo/2";
 
 /// The server's UDP port, unless told otherwise.
 pub const DEFAULT_PORT: u16 = 54288;
@@ -36,6 +37,10 @@ pub struct UserId(pub i64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ChannelId(pub i64);
 
+/// A client that's logged in: a user may have several. Others get it once it's gone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionId(pub u16);
+
 /// Later messages have greater ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MessageId(pub i64);
@@ -50,6 +55,30 @@ pub struct User {
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
+    pub kind: ChannelKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelKind {
+    Text,
+    Voice,
+}
+
+/// Someone in a voice channel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub session: SessionId,
+    pub user: User,
+    pub channel: ChannelId,
+    pub state: VoiceState,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceState {
+    /// Nobody hears them.
+    pub muted: bool,
+    /// They hear nobody.
+    pub deafened: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +137,14 @@ pub enum ToServer {
         channel: ChannelId,
         before: Option<MessageId>,
     },
+    /// Enters a voice channel, and leaves the one it's in.
+    Join {
+        channel: ChannelId,
+        state: VoiceState,
+    },
+    SetVoiceState(VoiceState),
+    /// Leaves the voice channel.
+    Leave,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,7 +152,13 @@ pub enum ToClient {
     /// The client isn't logged in, and may try again.
     Refused(Refusal),
     /// The client is logged in. [`ToClient::Posted`] comes for every message from now on.
-    Welcome { you: User, channels: Vec<Channel> },
+    /// So does what happens in voice channels, where these are now.
+    Welcome {
+        you: User,
+        session: SessionId,
+        channels: Vec<Channel>,
+        in_voice: Vec<Member>,
+    },
     /// What [`ToServer::History`] asked for, oldest first.
     History {
         channel: ChannelId,
@@ -131,6 +174,12 @@ pub enum ToClient {
         body: String,
         why: Refusal,
     },
+    /// Someone entered a voice channel, or changed there: this client too.
+    InVoice(Member),
+    /// Someone isn't in a voice channel anymore.
+    OutOfVoice(SessionId),
+    /// This client can't enter the voice channel.
+    NotJoined(Refusal),
 }
 
 /// Why the server doesn't do what it's asked.
@@ -154,6 +203,8 @@ pub enum Refusal {
     BadBody,
     #[error("That channel doesn't exist.")]
     NoSuchChannel,
+    #[error("The server is full.")]
+    Full,
     #[error("Something went wrong on the server.")]
     ServerError,
 }

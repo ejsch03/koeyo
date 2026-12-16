@@ -1,11 +1,35 @@
-import { ListView } from "std-widgets.slint";
-import { Theme, Field, PrimaryButton, LinkButton, IconButton } from "parts.slint";
+import { CheckBox, ComboBox, ListView } from "std-widgets.slint";
+import { Theme, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton } from "parts.slint";
 
 export enum Page { form, chat }
 
 export struct ChannelRow {
     name: string,
     unread: bool,
+}
+
+// Someone in a voice channel.
+export struct MemberRow {
+    name: string,
+    initial: string,
+    color: color,
+    talks: bool,
+    muted: bool,
+    deafened: bool,
+}
+
+// A voice channel.
+export struct RoomRow {
+    name: string,
+    // Whether the user is there.
+    here: bool,
+    members: [MemberRow],
+}
+
+// The microphones or the speakers to choose from. The first is the system's choice.
+export struct Devices {
+    names: [string],
+    current: int,
 }
 
 export struct MessageRow {
@@ -55,6 +79,171 @@ component ChannelItem inherits Rectangle {
         if root.unread: VerticalLayout {
             alignment: center;
             Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.accent; }
+        }
+    }
+}
+
+component MemberItem inherits HorizontalLayout {
+    in property <MemberRow> member;
+
+    height: 30px;
+    padding-left: 26px;
+    padding-right: 10px;
+    spacing: 8px;
+    accessible-role: list-item;
+    accessible-label: member.name + (member.deafened ? ", can't hear" : member.muted ? ", muted" : member.talks ? ", talking" : "");
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 8px;
+            background: root.member.color.with-alpha(22%);
+            border-width: 2px;
+            border-color: root.member.talks ? Theme.live : transparent;
+            animate border-color { duration: 80ms; }
+            Text {
+                text: root.member.initial;
+                color: root.member.color;
+                font-size: 12px;
+                font-weight: 600;
+            }
+        }
+    }
+    Text {
+        text: root.member.name;
+        color: root.member.talks ? Theme.text : Theme.dim;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+    if root.member.muted: VerticalLayout {
+        alignment: center;
+        Icon {
+            width: 14px;
+            height: 14px;
+            icon: root.member.deafened ? Icons.headphones : Icons.microphone;
+            crossed: true;
+            tint: Theme.faint;
+        }
+    }
+}
+
+component RoomItem inherits VerticalLayout {
+    in property <RoomRow> room;
+    callback picked;
+
+    Rectangle {
+        height: 34px;
+        border-radius: 7px;
+        background: touch.has-hover && !root.room.here ? Theme.raised.with-alpha(50%) : transparent;
+        animate background { duration: 90ms; }
+        accessible-role: button;
+        accessible-label: (root.room.here ? "In voice channel " : "Join voice channel ") + root.room.name;
+        accessible-action-default => { root.picked(); }
+
+        touch := TouchArea {
+            mouse-cursor: root.room.here ? default : pointer;
+            clicked => { root.picked(); }
+        }
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 10px;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    icon: Icons.speaker;
+                    tint: root.room.here ? Theme.live : Theme.faint;
+                }
+            }
+            Text {
+                text: root.room.name;
+                color: root.room.here ? Theme.text : Theme.dim;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+    for member in root.room.members: MemberItem { member: member; }
+}
+
+component SectionTitle inherits HorizontalLayout {
+    in property <string> text;
+
+    height: 28px;
+    padding-left: 10px;
+    Text {
+        text: root.text;
+        color: Theme.faint;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+component AudioPanel inherits Rectangle {
+    in property <Devices> microphones;
+    in property <Devices> speakers;
+    in property <bool> keep-noise;
+    callback choose-microphone(int);
+    callback choose-speakers(int);
+    callback set-keep-noise(bool);
+    callback close;
+
+    width: 320px;
+    height: content.preferred-height;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.panel;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: black.with-alpha(45%);
+
+    // What's behind it isn't to be clicked.
+    TouchArea { }
+    content := VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        HorizontalLayout {
+            Text {
+                text: "Sound";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            IconButton { text: "×"; label: "Close"; clicked => { root.close(); } }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "Microphone"; color: Theme.dim; font-size: 12px; font-weight: 600; }
+            ComboBox {
+                model: root.microphones.names;
+                current-index: root.microphones.current;
+                accessible-label: "Microphone";
+                selected => { root.choose-microphone(self.current-index); }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "Speakers"; color: Theme.dim; font-size: 12px; font-weight: 600; }
+            ComboBox {
+                model: root.speakers.names;
+                current-index: root.speakers.current;
+                accessible-label: "Speakers";
+                selected => { root.choose-speakers(self.current-index); }
+            }
+        }
+        CheckBox {
+            text: "Remove background noise";
+            checked: !root.keep-noise;
+            toggled => { root.set-keep-noise(!self.checked); }
         }
     }
 }
@@ -340,11 +529,29 @@ component Chat inherits Rectangle {
     in property <bool> more;
     in-out property <string> notice;
     in-out property <string> draft <=> composer.draft;
+    in property <[RoomRow]> rooms;
+    // The voice channel that the user is in, if any.
+    in property <string> room;
+    in property <bool> muted;
+    in property <bool> deafened;
+    in property <string> trouble;
+    in property <Devices> microphones;
+    in property <Devices> speakers;
+    in property <bool> keep-noise;
+    in-out property <bool> audio-shown;
     callback pick(int);
     callback post(string) -> bool;
     callback load-older;
     callback leave;
     callback link-clicked(string);
+    callback join(int);
+    callback leave-room;
+    callback toggle-mute;
+    callback toggle-deafen;
+    callback show-audio;
+    callback choose-microphone(int);
+    callback choose-speakers(int);
+    callback set-keep-noise(bool);
 
     // Whether the newest message shows, so the next one is to show as well.
     private property <bool> following: true;
@@ -384,50 +591,96 @@ component Chat inherits Rectangle {
             VerticalLayout {
                 Rectangle {
                     height: 56px;
-                    Text {
-                        x: 18px;
-                        width: parent.width - 36px;
-                        text: root.server;
-                        color: Theme.text;
-                        font-size: 15px;
-                        font-weight: 600;
-                        overflow: elide;
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 10px;
+                        Text {
+                            text: root.server;
+                            color: Theme.text;
+                            font-size: 15px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            LinkButton { text: "Log out"; clicked => { root.leave(); } }
+                        }
                     }
                     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
                 }
-                VerticalLayout {
+                Flickable {
                     vertical-stretch: 1;
-                    alignment: start;
-                    padding: 10px;
-                    spacing: 2px;
-                    accessible-role: tab-list;
-                    HorizontalLayout {
-                        height: 28px;
-                        padding-left: 10px;
-                        Text {
-                            text: "Channels";
-                            color: Theme.faint;
-                            font-size: 12px;
-                            font-weight: 600;
-                            vertical-alignment: center;
+                    content-height: max(places.preferred-height, self.height);
+                    places := VerticalLayout {
+                        alignment: start;
+                        padding: 10px;
+                        spacing: 2px;
+                        SectionTitle { text: "Channels"; }
+                        VerticalLayout {
+                            spacing: 2px;
+                            accessible-role: tab-list;
+                            for channel[i] in root.channels: ChannelItem {
+                                name: channel.name;
+                                unread: channel.unread;
+                                current: i == root.current;
+                                picked => {
+                                    root.pick(i);
+                                    root.focus-text();
+                                }
+                            }
+                        }
+                        if root.rooms.length > 0: SectionTitle { text: "Voice"; }
+                        for room[i] in root.rooms: RoomItem {
+                            room: room;
+                            picked => { root.join(i); }
                         }
                     }
-                    for channel[i] in root.channels: ChannelItem {
-                        name: channel.name;
-                        unread: channel.unread;
-                        current: i == root.current;
-                        picked => {
-                            root.pick(i);
-                            root.focus-text();
+                }
+                if root.room != "": Rectangle {
+                    background: Theme.raised.with-alpha(45%);
+                    Rectangle { y: 0px; height: 1px; background: Theme.line; }
+                    VerticalLayout {
+                        padding: 10px;
+                        padding-left: 18px;
+                        padding-bottom: 4px;
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                Icon { icon: Icons.speaker; tint: root.trouble == "" ? Theme.live : Theme.danger; }
+                            }
+                            Text {
+                                text: root.room;
+                                color: Theme.text;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            IconToggle {
+                                icon: Icons.leave;
+                                label: "Leave the voice channel";
+                                clicked => { root.leave-room(); }
+                            }
+                        }
+                        if root.trouble != "": Text {
+                            text: root.trouble;
+                            color: Theme.danger;
+                            font-size: 12px;
+                            wrap: word-wrap;
                         }
                     }
                 }
                 Rectangle {
-                    height: 58px;
+                    height: 52px;
                     background: Theme.raised.with-alpha(45%);
                     HorizontalLayout {
                         padding-left: 18px;
                         padding-right: 10px;
+                        spacing: 2px;
                         Text {
                             text: root.me;
                             color: Theme.text;
@@ -438,7 +691,32 @@ component Chat inherits Rectangle {
                         }
                         VerticalLayout {
                             alignment: center;
-                            LinkButton { text: "Log out"; clicked => { root.leave(); } }
+                            IconToggle {
+                                icon: Icons.microphone;
+                                label: self.off ? "Unmute" : "Mute";
+                                off: root.muted;
+                                clicked => { root.toggle-mute(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconToggle {
+                                icon: Icons.headphones;
+                                label: self.off ? "Hear others again" : "Stop hearing others";
+                                off: root.deafened;
+                                clicked => { root.toggle-deafen(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconToggle {
+                                icon: Icons.sliders;
+                                label: "Microphone and speakers";
+                                clicked => {
+                                    if (!root.audio-shown) { root.show-audio(); }
+                                    root.audio-shown = !root.audio-shown;
+                                }
+                            }
                         }
                     }
                 }
@@ -525,6 +803,21 @@ component Chat inherits Rectangle {
             }
         }
     }
+
+    if root.audio-shown: TouchArea {
+        clicked => { root.audio-shown = false; }
+    }
+    if root.audio-shown: AudioPanel {
+        x: 10px;
+        y: root.height - self.height - 60px;
+        microphones: root.microphones;
+        speakers: root.speakers;
+        keep-noise: root.keep-noise;
+        choose-microphone(i) => { root.choose-microphone(i); }
+        choose-speakers(i) => { root.choose-speakers(i); }
+        set-keep-noise(keep) => { root.set-keep-noise(keep); }
+        close => { root.audio-shown = false; }
+    }
 }
 
 export component AppWindow inherits Window {
@@ -567,6 +860,28 @@ export component AppWindow inherits Window {
     callback post(body: string) -> bool;
     callback load-older;
     pure callback is-web-link(link: string) -> bool;
+
+    // Voice channels.
+    in property <[RoomRow]> rooms;
+    in property <string> room;
+    in property <bool> muted;
+    in property <bool> deafened;
+    // What's wrong with the microphone or the speakers.
+    in property <string> trouble;
+    in property <Devices> microphones;
+    in property <Devices> speakers;
+    in property <bool> keep-noise;
+    in-out property <bool> audio-shown;
+    callback join(room: int);
+    callback leave-room;
+    callback toggle-mute;
+    callback toggle-deafen;
+    // The user wants to see the devices.
+    callback show-audio;
+    callback choose-microphone(index: int);
+    callback choose-speakers(index: int);
+    callback set-keep-noise(keep: bool);
+
     public function show-newest() { chat.show-newest(); }
     public function follow() { chat.follow(); }
     public function keep-place(added: int) { chat.keep-place(added); }
@@ -589,6 +904,23 @@ export component AppWindow inherits Window {
         post(body) => { root.post(body) }
         load-older => { root.load-older(); }
         leave => { root.leave(); }
+        rooms: root.rooms;
+        room: root.room;
+        muted: root.muted;
+        deafened: root.deafened;
+        trouble: root.trouble;
+        microphones: root.microphones;
+        speakers: root.speakers;
+        keep-noise: root.keep-noise;
+        audio-shown <=> root.audio-shown;
+        join(room) => { root.join(room); }
+        leave-room => { root.leave-room(); }
+        toggle-mute => { root.toggle-mute(); }
+        toggle-deafen => { root.toggle-deafen(); }
+        show-audio => { root.show-audio(); }
+        choose-microphone(i) => { root.choose-microphone(i); }
+        choose-speakers(i) => { root.choose-speakers(i); }
+        set-keep-noise(keep) => { root.set-keep-noise(keep); }
         link-clicked(link) => {
             if (root.is-web-link(link)) { Platform.open-url(link); }
         }

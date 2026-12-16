@@ -1,6 +1,6 @@
 //! One client's connection, from logging in to leaving.
 
-use crate::Shared;
+use crate::{Shared, voice::Seat};
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use koeyo_common::{
@@ -37,12 +37,16 @@ pub async fn serve(incoming: Incoming, shared: &Shared) -> Result<()> {
         connection.close(TOO_SLOW, b"logging in took too long");
         bail!("didn't log in in time");
     };
-    let Some(mut session) = begun? else {
+    let Some((seat, mut session)) = begun? else {
         return Ok(()); // it left
     };
-    let name = session.user.name.clone();
+    let name = &seat.user.name;
     info!("{name} joined from {}", connection.remote_address());
-    let ended = session.run(shared).await;
+    // Side by side, so what's said doesn't wait for anything else.
+    let ended = tokio::select! {
+        ended = session.run(&seat, shared) => ended,
+        never = seat.relay() => match never {},
+    };
     match &ended {
         Ok(()) => info!("{name} left"),
         Err(e) => info!("{name} left: {e:#}"),
@@ -52,7 +56,6 @@ pub async fn serve(incoming: Incoming, shared: &Shared) -> Result<()> {
 
 struct Session<'a> {
     connection: &'a Connection,
-    user: User,
     outbox: Outbox,
     inbox: Reader<ToServer>,
     live: tokio::sync::broadcast::Receiver<Bytes>,
@@ -76,7 +79,10 @@ impl Outbox {
 }
 
 /// Waits until the client has logged in; `None` if it leaves instead.
-async fn log_in<'a>(connection: &'a Connection, shared: &Shared) -> Result<Option<Session<'a>>> {
+async fn log_in<'a>(
+    connection: &'a Connection,
+    shared: &'a Shared,
+) -> Result<Option<(Seat<'a>, Session<'a>)>> {
     let from = connection.remote_address().ip();
     let (stream, inbox) = match connection.accept_bi().await {
         Ok(streams) => streams,
@@ -109,19 +115,24 @@ async fn log_in<'a>(connection: &'a Connection, shared: &Shared) -> Result<Optio
             }
         };
         // Before anything is read from the database: what's posted from here on comes live.
-        let live = shared.live.subscribe();
+        let Some((seat, live, in_voice)) = Seat::take(shared, connection, user) else {
+            connection.close(BROKEN, Refusal::Full.to_string().as_bytes());
+            bail!("there are too many clients");
+        };
         let welcome = ToClient::Welcome {
-            you: user.clone(),
+            you: seat.user.clone(),
+            session: seat.id,
             channels: shared.db.channels().await?,
+            in_voice,
         };
         outbox.tell(&welcome).await?;
-        return Ok(Some(Session {
+        let session = Session {
             connection,
-            user,
             outbox,
             inbox,
             live,
-        }));
+        };
+        return Ok(Some((seat, session)));
     }
 }
 
@@ -144,11 +155,11 @@ async fn read(connection: &Connection, inbox: &mut Reader<ToServer>) -> Result<O
 
 impl Session<'_> {
     /// Serves the client until it leaves.
-    async fn run(&mut self, shared: &Shared) -> Result<()> {
+    async fn run(&mut self, seat: &Seat<'_>, shared: &Shared) -> Result<()> {
         loop {
             tokio::select! {
                 message = read(self.connection, &mut self.inbox) => match message? {
-                    Some(message) => self.answer(message, shared).await?,
+                    Some(message) => self.answer(message, seat, shared).await?,
                     None => return Ok(()),
                 },
                 live = self.live.recv() => match live {
@@ -163,10 +174,10 @@ impl Session<'_> {
         }
     }
 
-    async fn answer(&mut self, message: ToServer, shared: &Shared) -> Result<()> {
+    async fn answer(&mut self, message: ToServer, seat: &Seat<'_>, shared: &Shared) -> Result<()> {
         match message {
             ToServer::Post { channel, body } => {
-                if let Err(why) = self.post(channel, &body, shared).await {
+                if let Err(why) = post(&seat.user, channel, &body, shared).await {
                     let sorry = ToClient::NotPosted { channel, body, why };
                     self.outbox.tell(&sorry).await?;
                 }
@@ -185,6 +196,20 @@ impl Session<'_> {
                 };
                 self.outbox.tell(&history).await?;
             }
+            ToServer::Join { channel, state } => match shared.db.is_voice_channel(channel).await {
+                Ok(true) => seat.join(channel, state),
+                Ok(false) => {
+                    let sorry = ToClient::NotJoined(Refusal::NoSuchChannel);
+                    self.outbox.tell(&sorry).await?;
+                }
+                Err(e) => {
+                    error!("can't look for a channel: {e:#}");
+                    let sorry = ToClient::NotJoined(Refusal::ServerError);
+                    self.outbox.tell(&sorry).await?;
+                }
+            },
+            ToServer::SetVoiceState(state) => seat.set_state(state),
+            ToServer::Leave => seat.leave(),
             ToServer::Register(_) | ToServer::LogIn(_) => {
                 self.connection.close(CONFUSED, b"already logged in");
                 bail!("logged in twice");
@@ -192,17 +217,22 @@ impl Session<'_> {
         }
         Ok(())
     }
+}
 
-    async fn post(&self, channel: ChannelId, body: &str, shared: &Shared) -> Result<(), Refusal> {
-        let body = clean_body(body)?;
-        let posted = shared.db.post(&self.user, channel, &body).await;
-        let message = posted
-            .map_err(|e| {
-                error!("a message wasn't kept: {e:#}");
-                Refusal::ServerError
-            })?
-            .ok_or(Refusal::NoSuchChannel)?;
-        shared.tell_everyone(&ToClient::Posted(message));
-        Ok(())
-    }
+async fn post(
+    author: &User,
+    channel: ChannelId,
+    body: &str,
+    shared: &Shared,
+) -> Result<(), Refusal> {
+    let body = clean_body(body)?;
+    let posted = shared.db.post(author, channel, &body).await;
+    let message = posted
+        .map_err(|e| {
+            error!("a message wasn't kept: {e:#}");
+            Refusal::ServerError
+        })?
+        .ok_or(Refusal::NoSuchChannel)?;
+    shared.tell_everyone(&ToClient::Posted(message));
+    Ok(())
 }

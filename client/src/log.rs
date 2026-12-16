@@ -2,8 +2,8 @@
 
 use crate::MessageRow;
 use jiff::{Timestamp, tz::TimeZone};
-use koeyo_common::proto::{Message, MessageId};
-use slint::{Color, StyledText};
+use koeyo_common::proto::{Message, MessageId, User};
+use slint::{Color, SharedString, StyledText};
 use std::collections::BTreeMap;
 
 /// Messages of one author in a row go under one name, unless this long passes in between.
@@ -99,13 +99,11 @@ fn row(message: &Message, before: Option<&Message>) -> MessageRow {
     let goes_on = before.is_some_and(|before| {
         before.author.id == message.author.id && message.sent_ms - before.sent_ms < GROUP_MS
     });
-    let name = &message.author.name;
-    let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
-    let color = COLORS[message.author.id.0.unsigned_abs() as usize % COLORS.len()];
+    let (initial, color) = looks(&message.author);
     MessageRow {
-        author: name.into(),
-        initial: initial.into(),
-        color: Color::from_argb_encoded(0xff00_0000 | color),
+        author: message.author.name.as_str().into(),
+        initial,
+        color,
         time: time.into(),
         day: if new_day { day.into() } else { "".into() },
         first: new_day || !goes_on,
@@ -113,6 +111,17 @@ fn row(message: &Message, before: Option<&Message>) -> MessageRow {
         text: StyledText::from_markdown(&message.body)
             .unwrap_or_else(|_| StyledText::from_plain_text(&message.body)),
     }
+}
+
+/// What stands for someone: an initial, and a color.
+pub fn looks(user: &User) -> (SharedString, Color) {
+    let first = user.name.chars().take(1);
+    let initial: String = first.flat_map(char::to_uppercase).collect();
+    let color = COLORS[user.id.0.unsigned_abs() as usize % COLORS.len()];
+    (
+        initial.into(),
+        Color::from_argb_encoded(0xff00_0000 | color),
+    )
 }
 
 /// Where the user is.
@@ -130,7 +139,7 @@ fn day_and_time(ms: i64) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koeyo_common::proto::{ChannelId, User, UserId};
+    use koeyo_common::proto::{ChannelId, UserId};
 
     fn message(id: i64, author: i64, sent_ms: i64) -> Message {
         Message {

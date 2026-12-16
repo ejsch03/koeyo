@@ -1,5 +1,6 @@
 //! What the client remembers between runs.
 
+use crate::voice::Audio;
 use anyhow::{Context, Result};
 use koeyo_common::net::Fingerprint;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ pub struct Settings {
     /// What was last logged in with.
     pub address: String,
     pub name: String,
+    pub audio: Audio,
     /// The servers the user trusts: the fingerprint each had, by address.
     servers: BTreeMap<String, String>,
 }

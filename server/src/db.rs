@@ -72,18 +72,28 @@ impl Db {
     }
 
     pub async fn channels(&self) -> Result<Vec<Channel>> {
-        let rows: Vec<(i64, String)> =
-            sqlx::query_as("SELECT id, name FROM channels ORDER BY position, id")
+        let rows: Vec<(i64, String, bool)> =
+            sqlx::query_as("SELECT id, name, kind = 'voice' FROM channels ORDER BY position, id")
                 .fetch_all(&self.0)
                 .await?;
-        let channel = |(id, name)| Channel {
+        let channel = |(id, name, voice)| Channel {
             id: ChannelId(id),
             name,
+            kind: match voice {
+                true => ChannelKind::Voice,
+                false => ChannelKind::Text,
+            },
         };
         Ok(rows.into_iter().map(channel).collect())
     }
 
-    /// Keeps a message, unless there's no such channel.
+    pub async fn is_voice_channel(&self, channel: ChannelId) -> Result<bool> {
+        let is = "SELECT EXISTS (SELECT FROM channels WHERE id = $1 AND kind = 'voice')";
+        let is = sqlx::query_scalar(is).bind(channel.0);
+        Ok(is.fetch_one(&self.0).await?)
+    }
+
+    /// Keeps a message, unless there's no such text channel.
     pub async fn post(
         &self,
         author: &User,
@@ -92,7 +102,7 @@ impl Db {
     ) -> Result<Option<Message>> {
         let row: Option<(i64, i64)> = sqlx::query_as(
             "INSERT INTO messages (channel, author, body)
-             SELECT id, $2, $3 FROM channels WHERE id = $1
+             SELECT id, $2, $3 FROM channels WHERE id = $1 AND kind = 'text'
              RETURNING id, (extract(epoch FROM sent) * 1000)::bigint",
         )
         .bind(channel.0)

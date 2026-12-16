@@ -5,13 +5,20 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
+bytes = { workspace = true }
+cpal = "0.18.2"
 dirs = "7.0.0"
 jiff = "1.1.1"
 koeyo-common = { workspace = true }
 quinn = { workspace = true }
+ropus = "0.12.18"
 serde = { workspace = true }
 # Drawn with OpenGL, which video will share its textures with.
 slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit", "compat-1-2", "renderer-femtovg", "std"] }
+# WebRTC's echo canceller and noise suppression.
+sonora = "0.3.0"
+sonora-agc2 = "0.3.0"
+sonora-simd = "0.3.0"
 tokio = { workspace = true }
 toml = "0.9.8"
 tracing = { workspace = true }

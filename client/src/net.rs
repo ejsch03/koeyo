@@ -1,7 +1,9 @@
 //! The connection to the server, on a thread of its own: the window tells it what to do with
 //! [`Command`]s, and hears of it in [`Event`]s.
 
+use crate::voice::{Audio, Voice};
 use anyhow::{Result, anyhow, bail};
+use bytes::Bytes;
 use koeyo_common::{
     net::{self, Fingerprint},
     proto::*,
@@ -9,6 +11,7 @@ use koeyo_common::{
 };
 use quinn::{Connection, ConnectionError, Endpoint, VarInt};
 use std::{
+    future::pending,
     io,
     net::{IpAddr, SocketAddr},
     thread::{self, JoinHandle},
@@ -41,6 +44,8 @@ pub enum Command {
     /// The answer to [`Event::Unknown`]: it's the right server.
     Trust,
     Tell(ToServer),
+    /// Uses other devices.
+    Audio(Audio),
     /// Ends the connection, or stops connecting.
     Leave,
     /// Ends the thread. [`Command::Leave`] has to come before it.
@@ -54,6 +59,8 @@ pub struct Login {
     pub known: Option<Fingerprint>,
     /// [`ToServer::LogIn`] or [`ToServer::Register`].
     pub hello: ToServer,
+    /// The devices to use in voice channels.
+    pub audio: Audio,
 }
 
 #[derive(Debug)]
@@ -62,6 +69,10 @@ pub enum Event {
     Unknown(Fingerprint),
     /// From [`ToClient::Welcome`] on, whatever the server says.
     Heard(ToClient),
+    /// Someone starts or stops talking: this client too.
+    Talks(SessionId, bool),
+    /// What's wrong with the microphone or the speakers. Empty once nothing is.
+    Trouble(String),
     /// There's no connection (anymore), for this reason.
     Ended(String),
 }
@@ -120,7 +131,7 @@ async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSender<E
             }
             Command::Quit => return,
             // What was meant for a connection that has ended.
-            Command::Trust | Command::Tell(_) | Command::Leave => {}
+            Command::Trust | Command::Tell(_) | Command::Audio(_) | Command::Leave => {}
         }
     }
 }
@@ -231,26 +242,42 @@ async fn stay(
     let streams = connection.open_bi().await;
     let (mut outbox, inbox) = streams.map_err(|_| why_gone(connection))?;
     let mut inbox = Reader::new(inbox, MAX_TO_CLIENT);
+    let mut voice = Voice::new(connection.clone(), login.audio, events.clone());
     let written = outbox.write_chunk(wire::encode(&login.hello)).await;
     written.map_err(|_| why_gone(connection))?;
     loop {
         tokio::select! {
             heard = inbox.next() => match heard {
                 Ok(Some(ToClient::Refused(why))) => bail!("{why}"),
-                Ok(Some(message)) => events.send(Event::Heard(message))?,
+                Ok(Some(message)) => {
+                    voice.heard(&message);
+                    events.send(Event::Heard(message))?;
+                }
                 Ok(None) => bail!("The server ended the connection."),
                 Err(wire::WireError::Read(_)) => return Err(why_gone(connection)),
                 Err(e) => bail!("The server makes no sense: {e}."),
             },
             command = commands.recv() => match command {
                 Some(Command::Tell(message)) => {
+                    voice.told(&message);
                     let written = outbox.write_chunk(wire::encode(&message)).await;
                     written.map_err(|_| why_gone(connection))?;
                 }
+                Some(Command::Audio(audio)) => voice.set_audio(audio),
                 Some(Command::Leave) | None => return Ok(()),
                 Some(_) => {}
             },
+            datagram = read_datagram(connection) => voice.say(datagram),
+            () = voice.wait() => voice.look(),
         }
+    }
+}
+
+/// What's said next, if there's anything. When the connection ends, it's the stream that tells.
+async fn read_datagram(connection: &Connection) -> Bytes {
+    match connection.read_datagram().await {
+        Ok(datagram) => datagram,
+        Err(_) => pending().await,
     }
 }
 
