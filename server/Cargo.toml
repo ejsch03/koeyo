@@ -4,5 +4,14 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-koeyo-common = { path = "../common" }
-tokio = { workspace = true}
+anyhow = { workspace = true }
+argon2 = "0.6.0"
+bytes = "1.12.2"
+clap = { workspace = true }
+koeyo-common = { workspace = true }
+quinn = { workspace = true }
+sqlx = { version = "0.9.1", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+

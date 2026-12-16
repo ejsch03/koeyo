@@ -1,378 +1,384 @@
-use crate::prelude::*;
+//! What happens when the user does something, or the server says something. All of it runs on
+//! the window's thread.
 
-use egui_wgpu::{RendererOptions, ScreenDescriptor};
-use potaru::{Frame, State as PotaruState};
-use wgpu::CurrentSurfaceTexture;
-use winit::{
-    application::ApplicationHandler,
-    event::WindowEvent,
-    event_loop::{ActiveEventLoop, EventLoop},
-    window::{Window, WindowId},
+use crate::{
+    AppWindow, ChannelRow, MessageRow, Page,
+    log::{Change, Log},
+    net::{Command, Event, Login},
+    settings::Settings,
 };
-
-pub fn run() {
-    tracing_subscriber::fmt::init();
-
-    let rt = tokio::runtime::Runtime::new().unwrap();
-
-    let event_loop = EventLoop::<Frame>::with_user_event().build().unwrap();
-    let proxy = event_loop.create_proxy();
-
-    // potaru::start() calls tokio::spawn internally, so enter the runtime.
-    let _guard = rt.enter();
-    let (running, mut rx) = potaru::start(2).expect("failed to start capture");
-    tokio::spawn(async move {
-        while let Some(frame) = rx.recv().await {
-            if proxy.send_event(frame).is_err() {
-                break; // event loop closed
-            }
-        }
-    });
-
-    let mut app = App {
-        state: None,
-        running,
-        _rt: rt,
-    };
-
-    event_loop.run_app(&mut app).unwrap();
-}
-
-// ── App shell ────────────────────────────────────────────────────────────────
+use koeyo_common::{net::Fingerprint, proto::*};
+use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tracing::warn;
 
 struct App {
-    state: Option<State>,
-    // rx: Receiver<Frame>,
-    running: PotaruState,
-    _rt: tokio::runtime::Runtime,
+    window: Weak<AppWindow>,
+    commands: UnboundedSender<Command>,
+    settings: Settings,
+    /// Where the settings are kept, if they are.
+    path: Option<PathBuf>,
+    /// What the user logs in with, until that's done.
+    entry: Option<Entry>,
+    chat: Option<Chat>,
 }
 
-impl ApplicationHandler<Frame> for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    winit::window::WindowAttributes::default()
-                        .with_title("potaru preview")
-                        .with_inner_size(winit::dpi::LogicalSize::new(1280u32, 720u32)),
-                )
-                .unwrap(),
-        );
+struct Entry {
+    address: String,
+    name: String,
+    /// The server's, when the user is asked whether it's the right one.
+    fingerprint: Option<Fingerprint>,
+}
 
-        self.state = Some(pollster::block_on(State::new(Arc::clone(&window))));
+/// What the server told.
+struct Chat {
+    channels: Vec<Channel>,
+    logs: HashMap<ChannelId, Log>,
+    /// Which of `channels` shows.
+    current: usize,
+    channel_rows: Rc<VecModel<ChannelRow>>,
+    message_rows: Rc<VecModel<MessageRow>>,
+}
+
+/// Connects the window with the network.
+pub fn start(
+    window: &AppWindow,
+    commands: UnboundedSender<Command>,
+    mut events: UnboundedReceiver<Event>,
+    path: Option<PathBuf>,
+) {
+    let settings = path
+        .as_deref()
+        .map_or_else(|| Ok(Settings::default()), Settings::load);
+    let settings = settings.unwrap_or_else(|e| {
+        window.set_error(format!("{e:#}").into());
+        Settings::default()
+    });
+    window.set_address(settings.address.as_str().into());
+    window.set_name(settings.name.as_str().into());
+    let app = Rc::new(RefCell::new(App {
+        window: window.as_weak(),
+        commands,
+        settings,
+        path,
+        entry: None,
+        chat: None,
+    }));
+
+    // What the user does.
+    let on = app.clone();
+    window.on_log_in(move |register| on.borrow_mut().log_in(register));
+    let on = app.clone();
+    window.on_trust(move || on.borrow_mut().trust());
+    let on = app.clone();
+    window.on_leave(move || on.borrow_mut().leave());
+    let on = app.clone();
+    window.on_pick(move |channel| on.borrow_mut().pick(channel as usize));
+    let on = app.clone();
+    window.on_post(move |body| on.borrow_mut().post(&body));
+    let on = app.clone();
+    window.on_load_older(move || on.borrow_mut().load());
+    // Others open files, or who knows what programs.
+    window.on_is_web_link(|link| {
+        let link = link.to_lowercase();
+        link.starts_with("https://") || link.starts_with("http://")
+    });
+
+    // What the server says.
+    slint::spawn_local(async move {
+        while let Some(event) = events.recv().await {
+            app.borrow_mut().hear(event);
+        }
+    })
+    .expect("this is the window's thread");
+}
+
+impl App {
+    fn window(&self) -> AppWindow {
+        self.window
+            .upgrade()
+            .expect("the window lasts as long as its thread")
     }
 
-    fn user_event(&mut self, _event_loop: &ActiveEventLoop, frame: Frame) {
-        let Some(state) = &mut self.state else { return };
-        state.update_texture(&frame);
-        state.window.request_redraw();
+    fn command(&self, command: Command) {
+        // The thread only ends when the app does.
+        let _ = self.commands.send(command);
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(state) = &mut self.state else { return };
+    fn save(&self) {
+        if let Some(path) = &self.path
+            && let Err(e) = self.settings.save(path)
+        {
+            warn!("can't save the settings: {e:#}");
+        }
+    }
 
-        // Feed input to egui first.
-        let response = state.egui_state.on_window_event(&state.window, &event);
-        if response.consumed {
+    /// Goes back to the form, with `error` if it isn't empty.
+    fn back(&mut self, error: &str) {
+        (self.entry, self.chat) = (None, None);
+        let window = self.window();
+        window.set_page(Page::Form);
+        window.set_busy(false);
+        window.set_fingerprint("".into());
+        window.set_notice("".into());
+        window.set_draft("".into());
+        window.set_error(error.into());
+    }
+
+    fn log_in(&mut self, register: bool) {
+        let window = self.window();
+        let address = window.get_address().trim().to_owned();
+        let credentials = Credentials {
+            name: window.get_name().trim().to_owned(),
+            password: window.get_password().into(),
+        };
+        let known = match self.check(&address, &credentials, register) {
+            Ok(known) => known,
+            Err(why) => return self.back(&why),
+        };
+        self.entry = Some(Entry {
+            address: address.clone(),
+            name: credentials.name.clone(),
+            fingerprint: None,
+        });
+        window.set_error("".into());
+        window.set_busy(true);
+        self.command(Command::Connect(Login {
+            address,
+            known,
+            register,
+            credentials,
+        }));
+    }
+
+    /// Whether what was entered may work: the fingerprint that the server has to have, if
+    /// it's known, or else what's wrong.
+    fn check(
+        &self,
+        address: &str,
+        Credentials { name, password }: &Credentials,
+        register: bool,
+    ) -> Result<Option<Fingerprint>, String> {
+        if address.is_empty() {
+            return Err("Which server? Its address is missing.".into());
+        }
+        // (Whether these are right for an account, the server knows best.)
+        if register {
+            check_name(name)
+                .and(check_password(password))
+                .map_err(|why| why.to_string())?;
+        }
+        self.settings.server(address).map_err(|e| format!("{e:#}."))
+    }
+
+    /// The user says that the server is the right one.
+    fn trust(&mut self) {
+        let Some(entry) = &mut self.entry else { return };
+        let Some(fingerprint) = entry.fingerprint.take() else {
+            return;
+        };
+        self.settings.trust(&entry.address, fingerprint);
+        self.save();
+        self.window().set_fingerprint("".into());
+        self.command(Command::Trust);
+    }
+
+    fn leave(&mut self) {
+        self.command(Command::Leave);
+        self.back("");
+    }
+
+    fn hear(&mut self, event: Event) {
+        match event {
+            // What was on its way when the user left doesn't matter anymore.
+            _ if self.entry.is_none() && self.chat.is_none() => {}
+            Event::Ended(why) => self.back(&why),
+            Event::Unknown(fingerprint) => {
+                if let Some(entry) = &mut self.entry {
+                    entry.fingerprint = Some(fingerprint);
+                    self.window()
+                        .set_fingerprint(fingerprint.to_string().into());
+                }
+            }
+            Event::Heard(ToClient::Welcome { you, channels }) => self.welcome(&you, channels),
+            Event::Heard(message) => self.hear_chat(message),
+        }
+    }
+
+    fn welcome(&mut self, you: &User, channels: Vec<Channel>) {
+        let Some(entry) = self.entry.take() else {
+            return;
+        };
+        let window = self.window();
+        window.set_server(entry.address.as_str().into());
+        window.set_me(you.name.as_str().into());
+        window.set_password("".into());
+        window.set_busy(false);
+        (self.settings.address, self.settings.name) = (entry.address, entry.name);
+        self.save();
+
+        let row = |channel: &Channel| ChannelRow {
+            name: channel.name.as_str().into(),
+            unread: false,
+        };
+        let channel_rows = Rc::new(channels.iter().map(row).collect::<VecModel<_>>());
+        let message_rows = Rc::new(VecModel::default());
+        window.set_channels(ModelRc::from(channel_rows.clone()));
+        window.set_messages(ModelRc::from(message_rows.clone()));
+        self.chat = Some(Chat {
+            channels,
+            logs: HashMap::new(),
+            current: 0,
+            channel_rows,
+            message_rows,
+        });
+        window.set_page(Page::Chat);
+        self.pick(0);
+    }
+
+    /// Shows one of the channels.
+    fn pick(&mut self, channel: usize) {
+        let window = self.window();
+        let Some(chat) = &mut self.chat else { return };
+        if channel >= chat.channels.len() {
             return;
         }
+        chat.current = channel;
+        chat.log().unread = false;
+        chat.mark(channel);
+        window.set_current(channel as i32);
+        chat.show_all(&window);
+        window.invoke_show_newest();
+        if !chat.log().is_loaded() {
+            self.load();
+        }
+    }
 
-        match event {
-            WindowEvent::CloseRequested => {
-                self.running.stop();
-                event_loop.exit();
+    /// Asks for the channel's newest messages, or the next older ones.
+    fn load(&mut self) {
+        let Some(chat) = &mut self.chat else { return };
+        let Some(channel) = chat.shown() else { return };
+        if let Some(before) = chat.log().ask() {
+            self.command(Command::Tell(ToServer::History { channel, before }));
+        }
+    }
+
+    /// Whether what was typed is on its way.
+    fn post(&mut self, typed: &str) -> bool {
+        let Some(channel) = self.chat.as_ref().and_then(Chat::shown) else {
+            return false;
+        };
+        let posted = clean_body(typed);
+        // Enter on nothing needs no lecture.
+        let notice = match posted {
+            Err(why) if !typed.trim().is_empty() => why.to_string(),
+            _ => String::new(),
+        };
+        self.window().set_notice(notice.into());
+        let Ok(body) = posted else { return false };
+        self.command(Command::Tell(ToServer::Post { channel, body }));
+        true
+    }
+
+    fn hear_chat(&mut self, message: ToClient) {
+        let window = self.window();
+        let Some(chat) = &mut self.chat else { return };
+        match message {
+            ToClient::Posted(message) => {
+                let id = message.channel;
+                let Some(channel) = chat.channels.iter().position(|c| c.id == id) else {
+                    return;
+                };
+                let log = chat.logs.entry(id).or_default();
+                let change = log.posted(message);
+                if channel != chat.current {
+                    log.unread = true;
+                    chat.mark(channel);
+                    return;
+                }
+                match change {
+                    Change::None => {}
+                    Change::Added => chat.message_rows.extend(log.last_row()),
+                    Change::Changed => chat.show_all(&window),
+                }
+                window.invoke_follow();
             }
-            WindowEvent::Resized(size) => {
-                state.resize(size.width.max(1), size.height.max(1));
+            ToClient::History {
+                channel,
+                messages,
+                more,
+            } => {
+                let log = chat.logs.entry(channel).or_default();
+                let (older, had) = (log.is_loaded(), log.len());
+                log.loaded(messages, more);
+                let added = log.len() - had;
+                if chat.shown() != Some(channel) {
+                    return;
+                }
+                if older {
+                    chat.show_older(&window, added);
+                } else {
+                    chat.show_all(&window);
+                    window.invoke_show_newest();
+                }
             }
-            WindowEvent::RedrawRequested => {
-                state.render();
+            ToClient::NotPosted { body, why, .. } => {
+                window.set_notice(format!("Your message wasn't sent. {why}").into());
+                if window.get_draft().is_empty() {
+                    window.set_draft(body.into());
+                }
             }
-            _ => {}
+            ToClient::Welcome { .. } | ToClient::Refused(_) => {}
         }
     }
 }
 
-// ── Render state ─────────────────────────────────────────────────────────────
+impl Chat {
+    /// The channel that shows, if there are any.
+    fn shown(&self) -> Option<ChannelId> {
+        Some(self.channels.get(self.current)?.id)
+    }
 
-struct State {
-    window: Arc<Window>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    surface: wgpu::Surface<'static>,
-    surface_config: wgpu::SurfaceConfiguration,
+    /// Its log.
+    fn log(&mut self) -> &mut Log {
+        let id = self.channels[self.current].id;
+        self.logs.entry(id).or_default()
+    }
 
-    egui_ctx: egui::Context,
-    egui_state: egui_winit::State,
-    egui_renderer: egui_wgpu::Renderer,
-
-    /// Current frame texture. Recreated if dimensions change.
-    capture_texture: Option<CaptureTexture>,
-
-    fps: FpsHandles,
-}
-
-struct CaptureTexture {
-    texture: wgpu::Texture,
-    id: egui::TextureId,
-    width: u32,
-    height: u32,
-}
-
-impl State {
-    async fn new(window: Arc<Window>) -> Self {
-        let size = window.inner_size();
-
-        let instance = wgpu::Instance::default();
-
-        let surface = instance.create_surface(Arc::clone(&window)).unwrap();
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .expect("no suitable GPU adapter");
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
-            .await
-            .expect("failed to create device");
-
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
-            .formats
-            .iter()
-            .find(|&&f| {
-                f == wgpu::TextureFormat::Bgra8Unorm || f == wgpu::TextureFormat::Rgba8Unorm
-            })
-            .copied()
-            .unwrap_or(surface_caps.formats[0]);
-
-        let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: surface_format,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::AutoVsync,
-            alpha_mode: surface_caps.alpha_modes[0],
-            view_formats: vec![],
-            desired_maximum_frame_latency: 2,
+    /// Shows whether a channel has something unread.
+    fn mark(&self, channel: usize) {
+        let Channel { id, name } = &self.channels[channel];
+        let row = ChannelRow {
+            name: name.into(),
+            unread: self.logs.get(id).is_some_and(|log| log.unread),
         };
-        surface.configure(&device, &surface_config);
-
-        let egui_ctx = egui::Context::default();
-        let egui_state = egui_winit::State::new(
-            egui_ctx.clone(),
-            egui::ViewportId::ROOT,
-            &window,
-            None,
-            None,
-            None,
-        );
-        // TODO - configure renderer options
-        let egui_renderer =
-            egui_wgpu::Renderer::new(&device, surface_format, RendererOptions::default());
-
-        let fps = FpsHandles::init();
-
-        Self {
-            window,
-            device,
-            queue,
-            surface,
-            surface_config,
-            egui_ctx,
-            egui_state,
-            egui_renderer,
-            capture_texture: None,
-            fps,
+        if self.channel_rows.row_data(channel).as_ref() != Some(&row) {
+            self.channel_rows.set_row_data(channel, row);
         }
     }
 
-    fn resize(&mut self, width: u32, height: u32) {
-        self.surface_config.width = width;
-        self.surface_config.height = height;
-        self.surface.configure(&self.device, &self.surface_config);
+    /// Shows the channel's messages anew.
+    fn show_all(&mut self, window: &AppWindow) {
+        let log = self.log();
+        let rows: Vec<_> = log.rows().collect();
+        window.set_loaded(log.is_loaded());
+        window.set_more(log.has_more());
+        self.message_rows.set_vec(rows);
     }
 
-    /// Upload a new frame to the GPU texture, recreating it if dimensions changed.
-    fn update_texture(&mut self, frame: &Frame) {
-        let needs_recreate = self
-            .capture_texture
-            .as_ref()
-            .map(|t| t.width != frame.width || t.height != frame.height)
-            .unwrap_or(true);
-
-        if needs_recreate {
-            // Unregister old texture from egui.
-            if let Some(old) = self.capture_texture.take() {
-                self.egui_renderer.free_texture(&old.id);
+    /// Shows that many messages before the others, which stay where they are.
+    fn show_older(&mut self, window: &AppWindow, added: usize) {
+        let shown = self.message_rows.clone();
+        let log = self.log();
+        for (i, row) in log.rows().take(added + 1).enumerate() {
+            match i < added {
+                true => shown.insert(i, row),
+                // What was the first isn't anymore, so it may show differently.
+                false => shown.set_row_data(i, row),
             }
-
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("capture"),
-                size: wgpu::Extent3d {
-                    width: frame.width,
-                    height: frame.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                // Most compositors send BGRA; normalise to Rgba8 on upload.
-                format: wgpu::TextureFormat::Bgra8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-
-            let view = texture.create_view(&Default::default());
-            let id = self.egui_renderer.register_native_texture(
-                &self.device,
-                &view,
-                wgpu::FilterMode::Linear,
-            );
-
-            self.capture_texture = Some(CaptureTexture {
-                texture,
-                id,
-                width: frame.width,
-                height: frame.height,
-            });
         }
-
-        let ct = self.capture_texture.as_ref().unwrap();
-
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &ct.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &frame.data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(frame.stride),
-                rows_per_image: Some(frame.height),
-            },
-            wgpu::Extent3d {
-                width: frame.width,
-                height: frame.height,
-                depth_or_array_layers: 1,
-            },
-        );
-
-        self.fps.updater.incr();
-    }
-
-    fn render(&mut self) {
-        let surface_texture = match self.surface.get_current_texture() {
-            CurrentSurfaceTexture::Success(t) | CurrentSurfaceTexture::Suboptimal(t) => t,
-            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return,
-            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
-                let (w, h) = (self.surface_config.width, self.surface_config.height);
-                self.resize(w, h);
-                return;
-            }
-            CurrentSurfaceTexture::Validation => {
-                tracing::error!("wgpu validation error on get_current_texture");
-                return;
-            }
-        };
-
-        let view = surface_texture
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-
-        // ── egui UI ──────────────────────────────────────────────────────────
-
-        let raw_input = self.egui_state.take_egui_input(&self.window);
-        let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show_inside(ctx, |ui| {
-                    if let Some(ct) = &self.capture_texture {
-                        let available = ui.available_size();
-                        // Letterbox — preserve aspect ratio.
-                        let aspect = ct.width as f32 / ct.height as f32;
-                        let (w, h) = if available.x / available.y > aspect {
-                            (available.y * aspect, available.y)
-                        } else {
-                            (available.x, available.x / aspect)
-                        };
-                        ui.centered_and_justified(|ui| {
-                            ui.image(egui::load::SizedTexture::new(ct.id, egui::vec2(w, h)));
-                        });
-                    } else {
-                        ui.centered_and_justified(|ui| {
-                            ui.label("waiting for first frame…");
-                        });
-                    }
-                });
-
-            // Overlay: fps + dimensions
-            egui::Window::new("info")
-                .title_bar(false)
-                .resizable(false)
-                .anchor(egui::Align2::LEFT_TOP, egui::vec2(8.0, 8.0))
-                .show(ctx, |ui| {
-                    ui.label(format!("fps: {:.1}", self.fps.current.get()));
-                    if let Some(ct) = &self.capture_texture {
-                        ui.label(format!("{}x{}", ct.width, ct.height));
-                    }
-                });
-        });
-
-        self.egui_state
-            .handle_platform_output(&self.window, full_output.platform_output);
-
-        let tris = self
-            .egui_ctx
-            .tessellate(full_output.shapes, full_output.pixels_per_point);
-
-        let screen = ScreenDescriptor {
-            size_in_pixels: [self.surface_config.width, self.surface_config.height],
-            pixels_per_point: full_output.pixels_per_point,
-        };
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-
-        for (id, delta) in &full_output.textures_delta.set {
-            self.egui_renderer
-                .update_texture(&self.device, &self.queue, *id, delta);
-        }
-        self.egui_renderer
-            .update_buffers(&self.device, &self.queue, &mut encoder, &tris, &screen);
-
-        {
-            let mut pass = encoder
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("egui"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    ..Default::default()
-                })
-                .forget_lifetime();
-
-            self.egui_renderer.render(&mut pass, &tris, &screen);
-        }
-
-        for id in &full_output.textures_delta.free {
-            self.egui_renderer.free_texture(id);
-        }
-        self.queue.submit(std::iter::once(encoder.finish()));
-        surface_texture.present();
+        window.set_more(log.has_more());
+        window.invoke_keep_place(added as i32);
     }
 }

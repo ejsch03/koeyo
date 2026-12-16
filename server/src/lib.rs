@@ -1,0 +1,73 @@
+//! The koeyo server: who's who, and who says what. `main` runs it; the tests do too.
+
+mod auth;
+mod db;
+mod session;
+
+pub use db::Db;
+
+use auth::Auth;
+use bytes::Bytes;
+use koeyo_common::{proto::ToClient, wire};
+use quinn::{Endpoint, VarInt};
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::broadcast, time::timeout};
+use tracing::debug;
+
+/// Messages kept for clients that don't keep up, before they're cut off. (They can connect
+/// again and read what they missed.)
+const BACKLOG: usize = 1024;
+
+/// How long clients have to hear that the server quits.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+pub struct Server {
+    endpoint: Endpoint,
+    shared: Arc<Shared>,
+}
+
+/// What all sessions have in common.
+struct Shared {
+    db: Db,
+    auth: Auth,
+    /// What goes to everyone who's logged in, encoded once for all of them.
+    live: broadcast::Sender<Bytes>,
+}
+
+impl Shared {
+    fn tell_everyone(&self, message: &ToClient) {
+        // It's fine if nobody's there.
+        let _ = self.live.send(wire::encode(message));
+    }
+}
+
+impl Server {
+    pub fn new(endpoint: Endpoint, db: Db) -> Self {
+        let shared = Arc::new(Shared {
+            db,
+            auth: Auth::new(),
+            live: broadcast::Sender::new(BACKLOG),
+        });
+        Self { endpoint, shared }
+    }
+
+    /// Serves clients until the endpoint closes.
+    pub async fn run(&self) {
+        while let Some(incoming) = self.endpoint.accept().await {
+            let shared = self.shared.clone();
+            tokio::spawn(async move {
+                let addr = incoming.remote_address();
+                if let Err(e) = session::serve(incoming, &shared).await {
+                    debug!("{addr}: {e:#}");
+                }
+            });
+        }
+    }
+
+    /// Tells clients that the server quits.
+    pub async fn close(&self) {
+        self.endpoint
+            .close(VarInt::from_u32(0), b"the server is shutting down");
+        let _ = timeout(QUIT_TIMEOUT, self.endpoint.wait_idle()).await;
+    }
+}

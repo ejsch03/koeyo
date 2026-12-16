@@ -1,0 +1,208 @@
+//! One client's connection, from logging in to leaving.
+
+use crate::Shared;
+use anyhow::{Context, Result, bail};
+use bytes::Bytes;
+use koeyo_common::{
+    proto::*,
+    wire::{self, MAX_TO_SERVER, Reader},
+};
+use quinn::{Connection, Incoming, SendStream, VarInt};
+use std::time::Duration;
+use tokio::{
+    sync::broadcast::error::RecvError,
+    time::{Instant, timeout, timeout_at},
+};
+use tracing::{error, info};
+
+/// How long a client has to log in. (Its user may be comparing fingerprints.)
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+
+/// How long a client may leave what it's sent unread.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What the client sends makes no sense.
+const CONFUSED: VarInt = VarInt::from_u32(1);
+
+/// The client doesn't keep up, or takes too long to log in.
+const TOO_SLOW: VarInt = VarInt::from_u32(2);
+
+/// The server can't go on with the client.
+const BROKEN: VarInt = VarInt::from_u32(3);
+
+pub async fn serve(incoming: Incoming, shared: &Shared) -> Result<()> {
+    let deadline = Instant::now() + LOGIN_TIMEOUT;
+    let connection = incoming.await?;
+    let Ok(begun) = timeout_at(deadline, log_in(&connection, shared)).await else {
+        connection.close(TOO_SLOW, b"logging in took too long");
+        bail!("didn't log in in time");
+    };
+    let Some(mut session) = begun? else {
+        return Ok(()); // it left
+    };
+    let name = session.user.name.clone();
+    info!("{name} joined from {}", connection.remote_address());
+    let ended = session.run(shared).await;
+    match &ended {
+        Ok(()) => info!("{name} left"),
+        Err(e) => info!("{name} left: {e:#}"),
+    }
+    Ok(())
+}
+
+struct Session<'a> {
+    connection: &'a Connection,
+    user: User,
+    outbox: Outbox,
+    inbox: Reader<ToServer>,
+    live: tokio::sync::broadcast::Receiver<Bytes>,
+}
+
+/// Where the client reads.
+struct Outbox(SendStream);
+
+impl Outbox {
+    async fn tell(&mut self, message: &ToClient) -> Result<()> {
+        self.pass(wire::encode(message)).await
+    }
+
+    /// Sends a message that's encoded already.
+    async fn pass(&mut self, encoded: Bytes) -> Result<()> {
+        timeout(WRITE_TIMEOUT, self.0.write_chunk(encoded))
+            .await
+            .context("it doesn't read")??;
+        Ok(())
+    }
+}
+
+/// Waits until the client has logged in; `None` if it leaves instead.
+async fn log_in<'a>(connection: &'a Connection, shared: &Shared) -> Result<Option<Session<'a>>> {
+    let from = connection.remote_address().ip();
+    let (stream, inbox) = match connection.accept_bi().await {
+        Ok(streams) => streams,
+        Err(_) => return Ok(None),
+    };
+    let mut outbox = Outbox(stream);
+    let mut inbox = Reader::new(inbox, MAX_TO_SERVER);
+    loop {
+        let asked = match read(connection, &mut inbox).await? {
+            Some(ToServer::Register(new)) => shared.auth.register(&shared.db, from, new).await,
+            Some(ToServer::LogIn(old)) => shared.auth.log_in(&shared.db, from, old).await,
+            Some(_) => {
+                connection.close(CONFUSED, b"log in first");
+                bail!("asked for something before it logged in");
+            }
+            None => return Ok(None),
+        };
+        let user = match asked {
+            Ok(Ok(user)) => user,
+            Ok(Err(why)) => {
+                outbox.tell(&ToClient::Refused(why)).await?;
+                continue;
+            }
+            Err(e) => {
+                error!("logging in failed: {e:#}");
+                outbox
+                    .tell(&ToClient::Refused(Refusal::ServerError))
+                    .await?;
+                continue;
+            }
+        };
+        // Before anything is read from the database: what's posted from here on comes live.
+        let live = shared.live.subscribe();
+        let welcome = ToClient::Welcome {
+            you: user.clone(),
+            channels: shared.db.channels().await?,
+        };
+        outbox.tell(&welcome).await?;
+        return Ok(Some(Session {
+            connection,
+            user,
+            outbox,
+            inbox,
+            live,
+        }));
+    }
+}
+
+/// The client's next message, or `None` if it left. One that makes no sense ends the
+/// connection.
+async fn read(connection: &Connection, inbox: &mut Reader<ToServer>) -> Result<Option<ToServer>> {
+    match inbox.next().await {
+        Ok(message) => Ok(message),
+        Err(wire::WireError::Read(e)) => match connection.close_reason() {
+            // That's how clients leave.
+            Some(quinn::ConnectionError::ApplicationClosed(_)) => Ok(None),
+            _ => Err(e.into()),
+        },
+        Err(e) => {
+            connection.close(CONFUSED, e.to_string().as_bytes());
+            Err(e.into())
+        }
+    }
+}
+
+impl Session<'_> {
+    /// Serves the client until it leaves.
+    async fn run(&mut self, shared: &Shared) -> Result<()> {
+        loop {
+            tokio::select! {
+                message = read(self.connection, &mut self.inbox) => match message? {
+                    Some(message) => self.answer(message, shared).await?,
+                    None => return Ok(()),
+                },
+                live = self.live.recv() => match live {
+                    Ok(encoded) => self.outbox.pass(encoded).await?,
+                    Err(RecvError::Closed) => return Ok(()),
+                    Err(RecvError::Lagged(missed)) => {
+                        self.connection.close(TOO_SLOW, b"the connection is too slow");
+                        bail!("missed {missed} messages");
+                    }
+                },
+            }
+        }
+    }
+
+    async fn answer(&mut self, message: ToServer, shared: &Shared) -> Result<()> {
+        match message {
+            ToServer::Post { channel, body } => {
+                if let Err(why) = self.post(channel, &body, shared).await {
+                    let sorry = ToClient::NotPosted { channel, body, why };
+                    self.outbox.tell(&sorry).await?;
+                }
+            }
+            ToServer::History { channel, before } => {
+                let page = shared.db.history(channel, before).await;
+                let (messages, more) = page.inspect_err(|e| {
+                    error!("can't read messages: {e:#}");
+                    let why = Refusal::ServerError.to_string();
+                    self.connection.close(BROKEN, why.as_bytes());
+                })?;
+                let history = ToClient::History {
+                    channel,
+                    messages,
+                    more,
+                };
+                self.outbox.tell(&history).await?;
+            }
+            ToServer::Register(_) | ToServer::LogIn(_) => {
+                self.connection.close(CONFUSED, b"already logged in");
+                bail!("logged in twice");
+            }
+        }
+        Ok(())
+    }
+
+    async fn post(&self, channel: ChannelId, body: &str, shared: &Shared) -> Result<(), Refusal> {
+        let body = clean_body(body)?;
+        let posted = shared.db.post(&self.user, channel, &body).await;
+        let message = posted
+            .map_err(|e| {
+                error!("a message wasn't kept: {e:#}");
+                Refusal::ServerError
+            })?
+            .ok_or(Refusal::NoSuchChannel)?;
+        shared.tell_everyone(&ToClient::Posted(message));
+        Ok(())
+    }
+}

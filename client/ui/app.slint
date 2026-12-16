@@ -1,0 +1,596 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Field, PrimaryButton, LinkButton, IconButton } from "parts.slint";
+
+export enum Page { form, chat }
+
+export struct ChannelRow {
+    name: string,
+    unread: bool,
+}
+
+export struct MessageRow {
+    author: string,
+    initial: string,
+    color: color,
+    time: string,
+    // Not empty on the first message of a day.
+    day: string,
+    // Whether it starts a group, so the author shows.
+    first: bool,
+    text: styled-text,
+}
+
+component ChannelItem inherits Rectangle {
+    in property <string> name;
+    in property <bool> unread;
+    in property <bool> current;
+    callback picked;
+
+    height: 34px;
+    border-radius: 7px;
+    background: current ? Theme.raised : touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
+    animate background { duration: 90ms; }
+    accessible-role: tab;
+    accessible-label: name;
+    accessible-item-selected: current;
+    accessible-action-default => { root.picked(); }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.picked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text { text: "#"; color: Theme.faint; font-size: 16px; vertical-alignment: center; }
+        Text {
+            text: root.name;
+            color: root.current || root.unread ? Theme.text : Theme.dim;
+            font-weight: root.unread ? 600 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.unread: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.accent; }
+        }
+    }
+}
+
+component DayLine inherits HorizontalLayout {
+    in property <string> day;
+
+    padding: 20px;
+    padding-bottom: 6px;
+    spacing: 12px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Rectangle { height: 1px; background: Theme.line; }
+    }
+    Text { text: root.day; color: Theme.faint; font-size: 12px; font-weight: 600; }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Rectangle { height: 1px; background: Theme.line; }
+    }
+}
+
+component MessageItem inherits Rectangle {
+    in property <MessageRow> message;
+    callback link-clicked(string);
+
+    VerticalLayout {
+        if root.message.day != "": DayLine { day: root.message.day; }
+        Rectangle {
+            background: touch.has-hover ? Theme.panel.with-alpha(60%) : transparent;
+            touch := TouchArea { }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 28px;
+                padding-top: root.message.first ? 10px : 2px;
+                padding-bottom: 2px;
+                spacing: 14px;
+                VerticalLayout {
+                    width: 38px;
+                    alignment: start;
+                    if root.message.first: Rectangle {
+                        height: 38px;
+                        border-radius: 12px;
+                        background: root.message.color.with-alpha(22%);
+                        Text {
+                            text: root.message.initial;
+                            color: root.message.color;
+                            font-size: 17px;
+                            font-weight: 600;
+                        }
+                    }
+                    if !root.message.first: Text {
+                        height: 22px;
+                        text: touch.has-hover ? root.message.time : "";
+                        color: Theme.faint;
+                        font-size: 11px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    if root.message.first: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        Text {
+                            text: root.message.author;
+                            color: root.message.color;
+                            font-weight: 600;
+                            font-size: 15px;
+                        }
+                        Text {
+                            text: root.message.time;
+                            color: Theme.faint;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    StyledText {
+                        text: root.message.text;
+                        default-color: Theme.text;
+                        default-font-size: 15px;
+                        link-color: Theme.accent;
+                        selectable: true;
+                        link-clicked(link) => { root.link-clicked(link); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Form inherits Rectangle {
+    in-out property <string> address;
+    in-out property <string> name;
+    in-out property <string> password;
+    in property <string> error;
+    in property <bool> busy;
+    in property <string> fingerprint;
+    callback log-in(bool);
+    callback trust;
+    callback leave;
+    private property <bool> register;
+
+    background: Theme.base;
+
+    Rectangle {
+        width: min(400px, parent.width - 32px);
+        height: card.preferred-height;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: Theme.line;
+        background: Theme.panel;
+
+        card := VerticalLayout {
+            padding: 32px;
+            spacing: 18px;
+
+            VerticalLayout {
+                spacing: 4px;
+                Text { text: "koeyo"; color: Theme.text; font-size: 28px; font-weight: 700; }
+                Text {
+                    text: root.fingerprint != "" ? "Is this the right server?" : root.register ? "Make an account" : "Welcome back";
+                    color: Theme.dim;
+                    font-size: 15px;
+                }
+            }
+
+            if root.fingerprint != "": VerticalLayout {
+                spacing: 16px;
+                Text {
+                    text: "You haven't been at " + root.address + " before. Compare its fingerprint with the one its owner sees when the server starts:";
+                    color: Theme.dim;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    background: Theme.base;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: 12px;
+                        Text {
+                            text: root.fingerprint;
+                            color: Theme.text;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                Text {
+                    text: "Your password is only sent if you go on. You won't be asked again unless the fingerprint changes.";
+                    color: Theme.faint;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                PrimaryButton { text: "It's the right one"; clicked => { root.trust(); } }
+                HorizontalLayout {
+                    alignment: center;
+                    LinkButton { text: "Cancel"; clicked => { root.leave(); } }
+                }
+            }
+
+            if root.fingerprint == "": VerticalLayout {
+                spacing: 16px;
+                address-field := Field {
+                    label: "Server";
+                    placeholder: "chat.example.com";
+                    text <=> root.address;
+                    enabled: !root.busy;
+                    accepted => { name-field.focus-text(); }
+                }
+                name-field := Field {
+                    label: "Name";
+                    text <=> root.name;
+                    enabled: !root.busy;
+                    accepted => { password-field.focus-text(); }
+                }
+                password-field := Field {
+                    label: "Password";
+                    text <=> root.password;
+                    secret: true;
+                    enabled: !root.busy;
+                    accepted => { root.log-in(root.register); }
+                }
+                if root.error != "": Text {
+                    text: root.error;
+                    color: Theme.danger;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                PrimaryButton {
+                    text: root.busy ? "Connecting…" : root.register ? "Make the account" : "Log in";
+                    enabled: !root.busy;
+                    clicked => { root.log-in(root.register); }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    LinkButton {
+                        text: root.busy ? "Cancel" : root.register ? "I have an account" : "I'm new here";
+                        clicked => {
+                            if (root.busy) {
+                                root.leave();
+                            } else {
+                                root.register = !root.register;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Composer inherits Rectangle {
+    in-out property <string> draft <=> input.text;
+    in property <string> placeholder;
+    callback post(string) -> bool;
+
+    height: clamp(input.preferred-height + 24px, 46px, 190px);
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent.with-alpha(60%) : Theme.line;
+    background: Theme.panel;
+    clip: true;
+
+    public function focus-text() { input.focus(); }
+
+    flick := Flickable {
+        x: 16px;
+        y: 12px;
+        width: parent.width - 32px;
+        height: parent.height - 24px;
+        content-height: max(input.preferred-height, self.height);
+        input := TextInput {
+            width: flick.width;
+            height: max(self.preferred-height, flick.height);
+            single-line: false;
+            wrap: word-wrap;
+            color: Theme.text;
+            font-size: 15px;
+            selection-background-color: Theme.accent.with-alpha(45%);
+            accessible-label: root.placeholder;
+            key-pressed(event) => {
+                // Shift+Enter starts a new line.
+                if (event.text == Key.Return && !event.modifiers.shift) {
+                    if (root.post(self.text)) {
+                        self.text = "";
+                    }
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+    if input.text == "": Text {
+        x: 16px;
+        y: 12px;
+        height: 22px;
+        text: root.placeholder;
+        color: Theme.faint;
+        font-size: 15px;
+        vertical-alignment: center;
+    }
+}
+
+component Chat inherits Rectangle {
+    in property <string> server;
+    in property <string> me;
+    in property <[ChannelRow]> channels;
+    in property <[MessageRow]> messages;
+    in property <int> current;
+    in property <bool> loaded;
+    in property <bool> more;
+    in-out property <string> notice;
+    in-out property <string> draft <=> composer.draft;
+    callback pick(int);
+    callback post(string) -> bool;
+    callback load-older;
+    callback leave;
+    callback link-clicked(string);
+
+    // Whether the newest message shows, so the next one is to show as well.
+    private property <bool> following: true;
+
+    public function show-newest() {
+        following = true;
+        list.ensure-row-visible(messages.length - 1, ScrollBehavior.instant);
+    }
+    public function follow() {
+        if (following) { show-newest(); }
+    }
+    // To be called once this many older messages came before the others, which stay where
+    // they are.
+    public function keep-place(added: int) {
+        // The list does that itself, except when its first row shows: it would show the new
+        // ones then. Rows above what shows are put at the top, so go below the one to keep.
+        let row-height = list.content-height / max(messages.length - added, 1);
+        if (!following && -list.content-y < row-height) {
+            list.content-y = -(added + 1) * row-height;
+            list.ensure-row-visible(added, ScrollBehavior.instant);
+        }
+    }
+    // To be called whenever something moved.
+    function moved() {
+        follow();
+        // Early enough that the user doesn't have to wait at the top.
+        if (more && -list.content-y < list.visible-height) { load-older(); }
+    }
+    public function focus-text() { composer.focus-text(); }
+
+    background: Theme.base;
+
+    HorizontalLayout {
+        Rectangle {
+            width: 248px;
+            background: Theme.panel;
+            VerticalLayout {
+                Rectangle {
+                    height: 56px;
+                    Text {
+                        x: 18px;
+                        width: parent.width - 36px;
+                        text: root.server;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                }
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    alignment: start;
+                    padding: 10px;
+                    spacing: 2px;
+                    accessible-role: tab-list;
+                    HorizontalLayout {
+                        height: 28px;
+                        padding-left: 10px;
+                        Text {
+                            text: "Channels";
+                            color: Theme.faint;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for channel[i] in root.channels: ChannelItem {
+                        name: channel.name;
+                        unread: channel.unread;
+                        current: i == root.current;
+                        picked => {
+                            root.pick(i);
+                            root.focus-text();
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 58px;
+                    background: Theme.raised.with-alpha(45%);
+                    HorizontalLayout {
+                        padding-left: 18px;
+                        padding-right: 10px;
+                        Text {
+                            text: root.me;
+                            color: Theme.text;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            LinkButton { text: "Log out"; clicked => { root.leave(); } }
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Rectangle {
+                height: 56px;
+                HorizontalLayout {
+                    padding-left: 20px;
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: "#"; color: Theme.faint; font-size: 20px; vertical-alignment: center; }
+                    Text {
+                        text: root.channels[root.current].name;
+                        color: Theme.text;
+                        font-size: 16px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                list := ListView {
+                    width: 100%;
+                    height: 100%;
+                    scrolled => {
+                        root.following = self.content-y + self.content-height <= self.visible-height + 2px;
+                        root.moved();
+                    }
+                    for message in root.messages: MessageItem {
+                        message: message;
+                        link-clicked(link) => { root.link-clicked(link); }
+                    }
+                }
+                // The newest message still shows when there's less room, or what's above it
+                // gets higher. The latter happens not only with the window's width: the list
+                // takes rows that came since it was last drawn for empty at first.
+                property <length> room: list.visible-height;
+                property <length> content: list.content-height;
+                changed room => { root.moved(); }
+                changed content => { root.moved(); }
+                if root.messages.length == 0: Text {
+                    text: root.loaded ? "Nothing here yet. Say hello!" : "Loading…";
+                    color: Theme.faint;
+                    font-size: 15px;
+                }
+            }
+            VerticalLayout {
+                padding: 16px;
+                padding-top: 8px;
+                spacing: 8px;
+                if root.notice != "": Rectangle {
+                    border-radius: 8px;
+                    background: Theme.danger.with-alpha(14%);
+                    HorizontalLayout {
+                        padding: 10px;
+                        padding-left: 14px;
+                        Text {
+                            text: root.notice;
+                            color: Theme.danger;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        IconButton { text: "×"; label: "Dismiss"; clicked => { root.notice = ""; } }
+                    }
+                }
+                composer := Composer {
+                    placeholder: "Message #" + root.channels[root.current].name;
+                    post(body) => {
+                        if (root.post(body)) {
+                            // Who posts wants to see it.
+                            root.following = true;
+                            return true;
+                        }
+                        false
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: page == Page.chat ? "koeyo · " + server : "koeyo";
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    min-width: 640px;
+    min-height: 420px;
+    background: Theme.base;
+    default-font-size: 14px;
+
+    in property <Page> page;
+
+    // The form.
+    in-out property <string> address;
+    in-out property <string> name;
+    in-out property <string> password;
+    in property <string> error;
+    in property <bool> busy;
+    // Not empty while the user is asked whether it's the right server.
+    in property <string> fingerprint;
+    callback log-in(register: bool);
+    callback trust;
+    callback leave;
+
+    // The chat.
+    in property <string> server;
+    in property <string> me;
+    in property <[ChannelRow]> channels;
+    in property <[MessageRow]> messages;
+    in property <int> current;
+    in property <bool> loaded;
+    in property <bool> more;
+    in-out property <string> notice;
+    in-out property <string> draft <=> chat.draft;
+    callback pick(channel: int);
+    // Whether it's sent.
+    callback post(body: string) -> bool;
+    callback load-older;
+    pure callback is-web-link(link: string) -> bool;
+    public function show-newest() { chat.show-newest(); }
+    public function follow() { chat.follow(); }
+    public function keep-place(added: int) { chat.keep-place(added); }
+
+    changed page => {
+        if (page == Page.chat) { chat.focus-text(); }
+    }
+
+    chat := Chat {
+        visible: root.page == Page.chat;
+        server: root.server;
+        me: root.me;
+        channels: root.channels;
+        messages: root.messages;
+        current: root.current;
+        loaded: root.loaded;
+        more: root.more;
+        notice <=> root.notice;
+        pick(channel) => { root.pick(channel); }
+        post(body) => { root.post(body) }
+        load-older => { root.load-older(); }
+        leave => { root.leave(); }
+        link-clicked(link) => {
+            if (root.is-web-link(link)) { Platform.open-url(link); }
+        }
+    }
+    if root.page == Page.form: Form {
+        address <=> root.address;
+        name <=> root.name;
+        password <=> root.password;
+        error: root.error;
+        busy: root.busy;
+        fingerprint: root.fingerprint;
+        log-in(register) => { root.log-in(register); }
+        trust => { root.trust(); }
+        leave => { root.leave(); }
+    }
+}

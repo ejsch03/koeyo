@@ -1,0 +1,335 @@
+//! QUIC connections between client and server.
+//!
+//! A server has no name a certificate authority could vouch for: it makes its own
+//! certificate, once, and clients know it by that certificate's [`Fingerprint`], like SSH
+//! does. The first time, the user has to say whether it's the right one.
+
+use crate::proto::VERSION;
+use quinn::{
+    ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig, IdleTimeout, ServerConfig,
+    TokioRuntime, TransportConfig, VarInt,
+    crypto::rustls::{QuicClientConfig, QuicServerConfig},
+};
+use rustls::{
+    DigitallySignedStruct, SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature},
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
+};
+use sha2::{Digest, Sha256};
+use socket2::{Domain, Protocol, Socket, Type};
+use std::{
+    error::Error,
+    fmt, fs, io,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::Path,
+    str::FromStr,
+    sync::Arc,
+    time::Duration,
+};
+
+type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
+
+/// Whoever hears nothing from the other side for this long takes it for gone...
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// ...so the client says something this often, which also keeps the path through NATs open.
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
+
+/// What tells one server from all others: the SHA-256 hash of its certificate.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Fingerprint([u8; 32]);
+
+impl Fingerprint {
+    fn of(certificate: &CertificateDer) -> Self {
+        Self(Sha256::digest(certificate).into())
+    }
+}
+
+impl fmt::Display for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for (i, pair) in self.0.chunks(2).enumerate() {
+            let separator = if i > 0 { "-" } else { "" };
+            write!(f, "{separator}{:02x}{:02x}", pair[0], pair[1])?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Fingerprint({self})")
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("not a fingerprint")]
+pub struct NotAFingerprint;
+
+impl FromStr for Fingerprint {
+    type Err = NotAFingerprint;
+
+    fn from_str(s: &str) -> std::result::Result<Self, NotAFingerprint> {
+        let digits: Vec<u8> = s
+            .chars()
+            .filter(|&c| c != '-')
+            .map(|c| c.to_digit(16).map(|digit| digit as u8))
+            .collect::<Option<_>>()
+            .ok_or(NotAFingerprint)?;
+        let (pairs, []) = digits.as_chunks::<2>() else {
+            return Err(NotAFingerprint);
+        };
+        let bytes: Vec<u8> = pairs.iter().map(|[high, low]| high << 4 | low).collect();
+        Ok(Self(bytes.try_into().map_err(|_| NotAFingerprint)?))
+    }
+}
+
+/// A server's certificate and its private key.
+pub struct Identity {
+    certificate: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+}
+
+impl Identity {
+    pub fn generate() -> Result<Self> {
+        Self::from_pem(&Self::generate_pem()?)
+    }
+
+    /// The identity kept in the file at `path`, which is made if there's none yet.
+    pub fn load(path: &Path) -> Result<Self> {
+        match fs::read(path) {
+            Ok(pem) => Self::from_pem(&pem),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let pem = Self::generate_pem()?;
+                write_secret(path, &pem)?;
+                Self::from_pem(&pem)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn generate_pem() -> Result<Vec<u8>> {
+        // Clients don't look at the name.
+        let made = rcgen::generate_simple_self_signed(["koeyo".to_owned()])?;
+        Ok((made.cert.pem() + &made.signing_key.serialize_pem()).into_bytes())
+    }
+
+    fn from_pem(pem: &[u8]) -> Result<Self> {
+        Ok(Self {
+            certificate: CertificateDer::from_pem_slice(pem)?,
+            key: PrivateKeyDer::from_pem_slice(pem)?,
+        })
+    }
+
+    pub fn fingerprint(&self) -> Fingerprint {
+        Fingerprint::of(&self.certificate)
+    }
+}
+
+/// Writes a new file that only the user can read. (On Windows, it's as private as the
+/// folder it's in.)
+fn write_secret(path: &Path, content: &[u8]) -> io::Result<()> {
+    let mut options = fs::File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    io::Write::write_all(&mut options.open(path)?, content)
+}
+
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+}
+
+fn transport() -> TransportConfig {
+    let mut transport = TransportConfig::default();
+    let timeout = IdleTimeout::try_from(TIMEOUT).expect("seconds fit");
+    transport.max_idle_timeout(Some(timeout));
+    transport
+}
+
+/// Listens for clients at `addr`. `[::]` stands for every address, of IPv4 too.
+pub fn listen(addr: SocketAddr, identity: Identity) -> Result<Endpoint> {
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(vec![identity.certificate], identity.key)?;
+    tls.alpn_protocols = vec![VERSION.to_vec()];
+    let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
+    let mut transport = transport();
+    // Everything goes over the one stream that the client opens.
+    transport.max_concurrent_bidi_streams(VarInt::from_u32(1));
+    transport.max_concurrent_uni_streams(VarInt::from_u32(0));
+    config.transport_config(Arc::new(transport));
+
+    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
+    if addr.is_ipv6() {
+        // Systems differ in what they do without being told.
+        socket.set_only_v6(false)?;
+    }
+    socket.bind(&addr.into())?;
+    Ok(Endpoint::new(
+        EndpointConfig::default(),
+        Some(config),
+        socket.into(),
+        Arc::new(TokioRuntime),
+    )?)
+}
+
+/// What a client connects to servers from.
+pub fn client() -> Result<Endpoint> {
+    client_speaking(VERSION)
+}
+
+fn client_speaking(version: &[u8]) -> Result<Endpoint> {
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AnyServer(provider())))
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![version.to_vec()];
+    let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
+    let mut transport = transport();
+    transport.keep_alive_interval(Some(KEEP_ALIVE));
+    config.transport_config(Arc::new(transport));
+
+    // For IPv4 too, unless the computer has IPv6 turned off.
+    let mut endpoint = Endpoint::client((Ipv6Addr::UNSPECIFIED, 0).into())
+        .or_else(|_| Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into()))?;
+    endpoint.set_default_client_config(config);
+    Ok(endpoint)
+}
+
+/// Connects to the server at `addr`, whichever it is: what's at the other end is only known
+/// by the fingerprint, which the caller has to check before it says anything.
+pub async fn connect(endpoint: &Endpoint, addr: SocketAddr) -> Result<(Connection, Fingerprint)> {
+    let connection = endpoint.connect(addr, "koeyo")?.await?;
+    let identity = connection.peer_identity().ok_or("no certificate")?;
+    let certificates = identity
+        .downcast::<Vec<CertificateDer>>()
+        .map_err(|_| "not a certificate")?;
+    let certificate = certificates.first().ok_or("no certificate")?;
+    Ok((connection, Fingerprint::of(certificate)))
+}
+
+/// Whether connecting failed because the server speaks another version of the protocol.
+pub fn is_other_version(error: &(dyn Error + 'static)) -> bool {
+    /// TLS's alert `no_application_protocol`, as QUIC tells it.
+    const NO_COMMON_VERSION: u64 = 0x100 + 120;
+    let code = match error.downcast_ref::<ConnectionError>() {
+        Some(ConnectionError::ConnectionClosed(close)) => close.error_code,
+        Some(ConnectionError::TransportError(error)) => error.code,
+        _ => return false,
+    };
+    u64::from(code) == NO_COMMON_VERSION
+}
+
+/// Takes any certificate, as long as the server proves that it has its private key: so the
+/// fingerprint can't be someone else's. See [`connect`].
+#[derive(Debug)]
+struct AnyServer(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for AnyServer {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer,
+        _: &[CertificateDer],
+        _: &ServerName,
+        _: &[u8],
+        _: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer,
+        signed: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        let algorithms = &self.0.signature_verification_algorithms;
+        verify_tls12_signature(message, certificate, signed, algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        certificate: &CertificateDer,
+        signed: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        let algorithms = &self.0.signature_verification_algorithms;
+        verify_tls13_signature(message, certificate, signed, algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprints_read_as_written() {
+        let fingerprint = Identity::generate().unwrap().fingerprint();
+        assert_eq!(fingerprint.to_string().parse(), Ok(fingerprint));
+        for wrong in ["", "abcd", "xyz", &"0".repeat(63), &"0".repeat(66)] {
+            assert_eq!(
+                wrong.parse::<Fingerprint>(),
+                Err(NotAFingerprint),
+                "{wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_identity_is_kept() {
+        let path = std::env::temp_dir().join(format!("koeyo-identity-{}", std::process::id()));
+        let made = Identity::load(&path).unwrap().fingerprint();
+        let kept = Identity::load(&path).unwrap().fingerprint();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(made, kept);
+    }
+
+    #[tokio::test]
+    async fn a_client_sees_the_fingerprint_of_the_server() {
+        let identity = Identity::generate().unwrap();
+        let expected = identity.fingerprint();
+        let server = listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(async move { server.accept().await.unwrap().await });
+        let (_connection, seen) = connect(&client().unwrap(), addr).await.unwrap();
+        assert_eq!(seen, expected);
+    }
+
+    #[tokio::test]
+    async fn every_address_includes_ipv4() {
+        let any = (std::net::Ipv6Addr::UNSPECIFIED, 0).into();
+        let server = listen(any, Identity::generate().unwrap()).unwrap();
+        let port = server.local_addr().unwrap().port();
+        tokio::spawn(async move { server.accept().await.unwrap().await });
+        let connecting =
+            async { connect(&client().unwrap(), (Ipv4Addr::LOCALHOST, port).into()).await };
+        let connected = tokio::time::timeout(Duration::from_secs(5), connecting).await;
+        connected.expect("the server hears it").unwrap();
+    }
+
+    #[tokio::test]
+    async fn another_version_is_told_from_other_errors() {
+        let server = listen(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            Identity::generate().unwrap(),
+        )
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Some(client) = server.accept().await {
+                let _ = client.await;
+            }
+        });
+        let newer = client_speaking(b"koeyo/99").unwrap();
+        let error = connect(&newer, addr).await.unwrap_err();
+        assert!(is_other_version(&*error), "{error:?}");
+        assert!(!is_other_version(&ConnectionError::TimedOut));
+    }
+}

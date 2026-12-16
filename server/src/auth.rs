@@ -1,0 +1,188 @@
+//! Accounts: making them, and logging in to them.
+
+use crate::Db;
+use anyhow::{Result, anyhow};
+use argon2::{
+    Argon2,
+    password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
+};
+use koeyo_common::proto::*;
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv6Addr},
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{sync::Semaphore, task::spawn_blocking};
+
+/// Passwords hashed at once, at most: each takes a CPU core and 19 MiB for a moment.
+const MOST_HASHING: usize = 4;
+
+/// Wrong logins and new accounts that an address gets...
+const ATTEMPTS: u32 = 10;
+
+/// ...in this long.
+const ATTEMPTS_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// Addresses remembered before those whose time is up are forgotten.
+const MANY_ADDRESSES: usize = 10_000;
+
+pub struct Auth {
+    hashing: Semaphore,
+    attempts: Mutex<Attempts>,
+}
+
+impl Auth {
+    pub fn new() -> Self {
+        Self {
+            hashing: Semaphore::new(MOST_HASHING),
+            attempts: Mutex::default(),
+        }
+    }
+
+    /// Makes an account.
+    pub async fn register(
+        &self,
+        db: &Db,
+        from: IpAddr,
+        Credentials { name, password }: Credentials,
+    ) -> Result<Result<User, Refusal>> {
+        if let Err(why) = check_name(&name).and(check_password(&password)) {
+            return Ok(Err(why));
+        }
+        if !self.attempt(from) {
+            return Ok(Err(Refusal::TooManyAttempts));
+        }
+        let hashed = self.hash(move || hash(&password)).await??;
+        Ok(db.add_user(&name, &hashed).await?.ok_or(Refusal::NameTaken))
+    }
+
+    pub async fn log_in(
+        &self,
+        db: &Db,
+        from: IpAddr,
+        Credentials { name, password }: Credentials,
+    ) -> Result<Result<User, Refusal>> {
+        // No account has others.
+        if check_name(&name).and(check_password(&password)).is_err() {
+            return Ok(Err(Refusal::WrongLogin));
+        }
+        // Counted before it's known to be wrong, so many at once don't get around it.
+        if !self.attempt(from) {
+            return Ok(Err(Refusal::TooManyAttempts));
+        }
+        let (user, expected) = match db.account(&name).await? {
+            Some(account) => (Some(account.user), account.password),
+            // It takes as long as with a user, so that doesn't tell who has an account.
+            None => (None, NOBODY.clone()),
+        };
+        let right = self.hash(move || verify(&password, &expected)).await??;
+        match user.filter(|_| right) {
+            Some(user) => {
+                self.attempts.lock().unwrap().forgive(from);
+                Ok(Ok(user))
+            }
+            None => Ok(Err(Refusal::WrongLogin)),
+        }
+    }
+
+    fn attempt(&self, from: IpAddr) -> bool {
+        self.attempts.lock().unwrap().take(from, Instant::now())
+    }
+
+    /// Runs `work` on a thread of its own, when it's its turn.
+    async fn hash<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T> {
+        let _turn = self.hashing.acquire().await?;
+        Ok(spawn_blocking(work).await?)
+    }
+}
+
+/// The hash of a password that nobody has.
+static NOBODY: LazyLock<String> = LazyLock::new(|| hash("").expect("hashing works"));
+
+fn hash(password: &str) -> Result<String> {
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes())
+        .map_err(|e| anyhow!("can't hash a password: {e}"))?;
+    Ok(hash.to_string())
+}
+
+fn verify(password: &str, expected: &str) -> Result<bool> {
+    let expected =
+        PasswordHash::new(expected).map_err(|e| anyhow!("not a password's hash: {e}"))?;
+    let verified = Argon2::default().verify_password(password.as_bytes(), &expected);
+    Ok(verified.is_ok())
+}
+
+/// How many attempts addresses made since when.
+#[derive(Default)]
+struct Attempts(HashMap<IpAddr, (u32, Instant)>);
+
+impl Attempts {
+    /// Whether `addr` has an attempt left at `now`, which this takes.
+    fn take(&mut self, addr: IpAddr, now: Instant) -> bool {
+        let over = |since: Instant| now.duration_since(since) >= ATTEMPTS_WINDOW;
+        if self.0.len() >= MANY_ADDRESSES {
+            self.0.retain(|_, (_, since)| !over(*since));
+        }
+        let (count, since) = self.0.entry(network(addr)).or_insert((0, now));
+        if over(*since) {
+            (*count, *since) = (0, now);
+        }
+        *count = count.saturating_add(1);
+        *count <= ATTEMPTS
+    }
+
+    /// Takes back the latest attempt of `addr`, which was right.
+    fn forgive(&mut self, addr: IpAddr) {
+        if let Some((count, _)) = self.0.get_mut(&network(addr)) {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+/// What counts as one address: with IPv6, a home has a whole /64 network of them.
+fn network(addr: IpAddr) -> IpAddr {
+    match addr.to_canonical() {
+        IpAddr::V6(v6) => Ipv6Addr::from_bits(v6.to_bits() & !u128::from(u64::MAX)).into(),
+        v4 => v4,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passwords_verify() {
+        let hashed = hash("correct horse").unwrap();
+        assert!(hashed.starts_with("$argon2id$"));
+        assert!(verify("correct horse", &hashed).unwrap());
+        assert!(!verify("correct house", &hashed).unwrap());
+        assert!(verify("", "nonsense").is_err());
+    }
+
+    #[test]
+    fn attempts_run_out_and_come_back() {
+        let (mut attempts, start) = (Attempts::default(), Instant::now());
+        let [home, neighbor, elsewhere] =
+            ["2001:db8::1", "2001:db8::2", "2001:db8:0:1::1"].map(|a| a.parse().unwrap());
+        assert!((0..ATTEMPTS).all(|_| attempts.take(home, start)));
+        assert!(!attempts.take(neighbor, start), "it's the same network");
+        assert!(attempts.take(elsewhere, start));
+        assert!(attempts.take(home, start + ATTEMPTS_WINDOW));
+    }
+
+    #[test]
+    fn right_logins_cost_nothing() {
+        let (mut attempts, now) = (Attempts::default(), Instant::now());
+        let addr = "::ffff:192.0.2.1".parse().unwrap();
+        for _ in 0..ATTEMPTS * 2 {
+            assert!(attempts.take(addr, now));
+            attempts.forgive("192.0.2.1".parse().unwrap());
+        }
+    }
+}

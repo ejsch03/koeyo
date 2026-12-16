@@ -4,6 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-rcgen = "0.14.12"
-rustls = "0.23.49"
+bytes = "1.12.2"
+postcard = { version = "1.2.0", features = ["use-std"] }
 quinn = { workspace = true }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+serde = { workspace = true }
+sha2 = "0.11.3"
+socket2 = "0.6.7"
+thiserror = "2.0.21"
+tokio = { workspace = true }

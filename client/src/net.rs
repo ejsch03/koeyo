@@ -1,0 +1,316 @@
+//! The connection to the server, on a thread of its own: the window tells it what to do with
+//! [`Command`]s, and hears of it in [`Event`]s.
+
+use anyhow::{Result, anyhow, bail};
+use koeyo_common::{
+    net::{self, Fingerprint},
+    proto::*,
+    wire::{self, MAX_TO_CLIENT, Reader},
+};
+use quinn::{Connection, ConnectionError, Endpoint, VarInt};
+use std::{
+    io,
+    net::{IpAddr, SocketAddr},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use tokio::{
+    net::lookup_host,
+    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
+    task::JoinSet,
+    time::{sleep, timeout},
+};
+
+/// How long each of a server's addresses has to answer.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long each has before the next one is tried as well.
+const HEAD_START: Duration = Duration::from_millis(250);
+
+/// How long the server has to hear that the client leaves.
+const LEAVE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long that may keep the app from quitting.
+const QUIT_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[derive(Debug)]
+pub enum Command {
+    /// Connects and logs in. One [`Event::Ended`] follows sooner or later, unless
+    /// [`Command::Leave`] does.
+    Connect(Login),
+    /// The answer to [`Event::Unknown`]: it's the right server.
+    Trust,
+    Tell(ToServer),
+    /// Ends the connection, or stops connecting.
+    Leave,
+    /// Ends the thread. [`Command::Leave`] has to come before it.
+    Quit,
+}
+
+#[derive(Debug)]
+pub struct Login {
+    pub address: String,
+    /// The fingerprint that the server has to have, if it's known.
+    pub known: Option<Fingerprint>,
+    /// Make an account first.
+    pub register: bool,
+    pub credentials: Credentials,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    /// The server isn't known yet. It's told nothing until the user trusts it.
+    Unknown(Fingerprint),
+    /// From [`ToClient::Welcome`] on, whatever the server says.
+    Heard(ToClient),
+    /// There's no connection (anymore), for this reason.
+    Ended(String),
+}
+
+pub struct Network {
+    commands: UnboundedSender<Command>,
+    events: Option<UnboundedReceiver<Event>>,
+    thread: JoinHandle<()>,
+}
+
+pub fn start() -> io::Result<Network> {
+    let (commands, inbox) = mpsc::unbounded_channel();
+    let (outbox, events) = mpsc::unbounded_channel();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let thread = thread::Builder::new()
+        .name("network".into())
+        .spawn(move || runtime.block_on(run(inbox, outbox)))?;
+    Ok(Network {
+        commands,
+        events: Some(events),
+        thread,
+    })
+}
+
+impl Network {
+    pub fn commands(&self) -> UnboundedSender<Command> {
+        self.commands.clone()
+    }
+
+    /// What happens. There's only one to give.
+    pub fn events(&mut self) -> UnboundedReceiver<Event> {
+        self.events.take().expect("taken once")
+    }
+
+    /// Leaves the server, if there's a connection, and ends the thread (unless that takes
+    /// too long).
+    pub fn stop(self) {
+        let _ = self.commands.send(Command::Leave);
+        let _ = self.commands.send(Command::Quit);
+        let deadline = Instant::now() + QUIT_TIMEOUT;
+        while !self.thread.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSender<Event>) {
+    while let Some(command) = commands.recv().await {
+        match command {
+            Command::Connect(login) => {
+                if let Err(why) = visit(login, &mut commands, &events).await {
+                    let _ = events.send(Event::Ended(why.to_string()));
+                }
+            }
+            Command::Quit => return,
+            // What was meant for a connection that has ended.
+            Command::Trust | Command::Tell(_) | Command::Leave => {}
+        }
+    }
+}
+
+/// Until the user leaves, or an error.
+async fn visit(
+    login: Login,
+    commands: &mut UnboundedReceiver<Command>,
+    events: &UnboundedSender<Event>,
+) -> Result<()> {
+    let endpoint = net::client().map_err(|e| anyhow!("Can't use the network: {e}."))?;
+    let dialed = tokio::select! {
+        dialed = dial(&endpoint, &login.address) => dialed?,
+        () = left(commands) => return Ok(()),
+    };
+    let (connection, fingerprint) = dialed;
+    let stayed = stay(&connection, fingerprint, login, commands, events).await;
+    connection.close(VarInt::from_u32(0), b"");
+    let _ = timeout(LEAVE_TIMEOUT, endpoint.wait_idle()).await;
+    stayed
+}
+
+/// Waits for the user to leave.
+async fn left(commands: &mut UnboundedReceiver<Command>) {
+    while !matches!(commands.recv().await, Some(Command::Leave) | None) {}
+}
+
+async fn dial(endpoint: &Endpoint, address: &str) -> Result<(Connection, Fingerprint)> {
+    let addrs = resolve(address)
+        .await
+        .map_err(|e| anyhow!("Can't find {address}: {e}."))?;
+    dial_any(endpoint, address, addrs).await
+}
+
+/// Connects to whichever of `addrs`, which `address` stands for, answers first.
+async fn dial_any(
+    endpoint: &Endpoint,
+    address: &str,
+    addrs: Vec<SocketAddr>,
+) -> Result<(Connection, Fingerprint)> {
+    // One that doesn't work may just never answer, such as an IPv6 address where only IPv4
+    // gets through. So don't wait for that, and take the first that answers.
+    let mut attempts = JoinSet::new();
+    for (start, addr) in (0..).map(|i| HEAD_START * i).zip(addrs) {
+        let endpoint = endpoint.clone();
+        attempts.spawn(async move {
+            sleep(start).await;
+            timeout(CONNECT_TIMEOUT, net::connect(&endpoint, addr)).await
+        });
+    }
+    let mut failed = anyhow!("Can't find {address}.");
+    while let Some(attempt) = attempts.join_next().await {
+        failed = match attempt? {
+            Ok(Ok(connected)) => return Ok(connected),
+            Ok(Err(e)) if net::is_other_version(&*e) => {
+                bail!("The server speaks another version of koeyo: it or this app needs an update.")
+            }
+            Ok(Err(e)) => anyhow!("Can't connect to {address}: {e}."),
+            Err(_) => anyhow!("No answer from {address}. Is the server running?"),
+        };
+    }
+    Err(failed)
+}
+
+/// The addresses that `address` stands for: a host's name or an IP address, and a port if it
+/// isn't the usual one.
+async fn resolve(address: &str) -> io::Result<Vec<SocketAddr>> {
+    let bare = address.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return Ok(vec![(ip, DEFAULT_PORT).into()]);
+    }
+    Ok(match address.contains(':') {
+        true => lookup_host(address).await?.collect(),
+        false => lookup_host((address, DEFAULT_PORT)).await?.collect(),
+    })
+}
+
+async fn stay(
+    connection: &Connection,
+    fingerprint: Fingerprint,
+    login: Login,
+    commands: &mut UnboundedReceiver<Command>,
+    events: &UnboundedSender<Event>,
+) -> Result<()> {
+    match login.known {
+        Some(known) if known == fingerprint => {}
+        Some(_) => bail!(
+            "The server at {} isn't the one you know: someone may be posing as it. Your \
+             password wasn't sent. If its owner says it was set up anew, remove it from \
+             koeyo's settings file. It now has the fingerprint {fingerprint}.",
+            login.address
+        ),
+        None => {
+            events.send(Event::Unknown(fingerprint))?;
+            loop {
+                tokio::select! {
+                    command = commands.recv() => match command {
+                        Some(Command::Trust) => break,
+                        Some(Command::Leave) | None => return Ok(()),
+                        Some(_) => {}
+                    },
+                    _ = connection.closed() => return Err(why_gone(connection)),
+                }
+            }
+        }
+    }
+
+    let streams = connection.open_bi().await;
+    let (mut outbox, inbox) = streams.map_err(|_| why_gone(connection))?;
+    let mut inbox = Reader::new(inbox, MAX_TO_CLIENT);
+    let hello = match login.register {
+        true => ToServer::Register(login.credentials),
+        false => ToServer::LogIn(login.credentials),
+    };
+    let written = outbox.write_chunk(wire::encode(&hello)).await;
+    written.map_err(|_| why_gone(connection))?;
+    loop {
+        tokio::select! {
+            heard = inbox.next() => match heard {
+                Ok(Some(ToClient::Refused(why))) => bail!("{why}"),
+                Ok(Some(message)) => events.send(Event::Heard(message))?,
+                Ok(None) => bail!("The server ended the connection."),
+                Err(wire::WireError::Read(_)) => return Err(why_gone(connection)),
+                Err(e) => bail!("The server makes no sense: {e}."),
+            },
+            command = commands.recv() => match command {
+                Some(Command::Tell(message)) => {
+                    let written = outbox.write_chunk(wire::encode(&message)).await;
+                    written.map_err(|_| why_gone(connection))?;
+                }
+                Some(Command::Leave) | None => return Ok(()),
+                Some(_) => {}
+            },
+        }
+    }
+}
+
+/// What to tell the user once the connection doesn't work anymore.
+fn why_gone(connection: &Connection) -> anyhow::Error {
+    match connection.close_reason() {
+        Some(ConnectionError::ApplicationClosed(close)) if !close.reason.is_empty() => {
+            let reason = String::from_utf8_lossy(&close.reason);
+            anyhow!(
+                "The server ended the connection: {}.",
+                reason.trim_end_matches('.')
+            )
+        }
+        Some(ConnectionError::TimedOut | ConnectionError::Reset) => {
+            anyhow!("The connection to the server was lost.")
+        }
+        Some(ConnectionError::ApplicationClosed(_)) | None => {
+            anyhow!("The server ended the connection.")
+        }
+        Some(e) => anyhow!("The connection to the server broke: {e}."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn silent_addresses_hold_nothing_up() {
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let any = "127.0.0.1:0".parse().unwrap();
+        let server = net::listen(any, net::Identity::generate().unwrap()).unwrap();
+        let addrs = vec![silent.local_addr().unwrap(), server.local_addr().unwrap()];
+        tokio::spawn(async move { server.accept().await.unwrap().await });
+        let endpoint = net::client().unwrap();
+        let start = Instant::now();
+        dial_any(&endpoint, "both", addrs).await.unwrap();
+        assert!(start.elapsed() < CONNECT_TIMEOUT / 2);
+    }
+
+    #[tokio::test]
+    async fn addresses_may_leave_out_the_port() {
+        for (address, expected) in [
+            ("127.0.0.1", "127.0.0.1:54288"),
+            ("127.0.0.1:99", "127.0.0.1:99"),
+            ("::1", "[::1]:54288"),
+            ("[::1]", "[::1]:54288"),
+            ("[::1]:99", "[::1]:99"),
+        ] {
+            let resolved = resolve(address).await.unwrap();
+            assert_eq!(resolved, [expected.parse().unwrap()], "{address}");
+        }
+        let port = |addrs: Vec<SocketAddr>| addrs[0].port();
+        assert_eq!(port(resolve("localhost").await.unwrap()), DEFAULT_PORT);
+        assert_eq!(port(resolve("localhost:99").await.unwrap()), 99);
+        assert!(resolve("localhost:port").await.is_err());
+    }
+}

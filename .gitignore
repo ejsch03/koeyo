@@ -1,1 +1,4 @@
 /target
+
+# The server's identity: whoever has it can pass for the server.
+koeyo-data/

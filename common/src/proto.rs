@@ -1,0 +1,211 @@
+//! What client and server say to each other.
+//!
+//! The client opens one bidirectional stream, and both sides send messages on it (see
+//! [`crate::wire`]): the client [`ToServer`], the server [`ToClient`]. The client logs in
+//! first; nothing else is answered before that.
+//!
+//! Messages go by position, not by name: changing any type here in another way than adding a
+//! variant at the end of an enum takes a new [`VERSION`].
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// The version of the protocol, which client and server must have in common: TLS agrees on
+/// it (ALPN) before anything else is said.
+pub const VERSION: &[u8] = b"koeyo/0";
+
+/// The server's UDP port, unless told otherwise.
+pub const DEFAULT_PORT: u16 = 54288;
+
+/// The most messages one [`ToClient::History`] has.
+pub const HISTORY_PAGE: usize = 50;
+
+/// The longest message, in characters.
+pub const MAX_BODY: usize = 4000;
+
+/// The longest name, in characters.
+pub const MAX_NAME: usize = 32;
+
+/// The shortest password, in characters, and the longest, in bytes.
+pub const MIN_PASSWORD: usize = 8;
+pub const MAX_PASSWORD: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct UserId(pub i64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ChannelId(pub i64);
+
+/// Later messages have greater ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MessageId(pub i64);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct User {
+    pub id: UserId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: ChannelId,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: MessageId,
+    pub channel: ChannelId,
+    pub author: User,
+    /// When the server got it, in milliseconds since 1970 (UTC).
+    pub sent_ms: i64,
+    /// Markdown.
+    pub body: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Credentials {
+    pub name: String,
+    pub password: String,
+}
+
+/// Without the password, which has no place in a log.
+impl fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_struct("Credentials")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToServer {
+    /// Makes an account, and logs in to it.
+    Register(Credentials),
+    LogIn(Credentials),
+    Post {
+        channel: ChannelId,
+        body: String,
+    },
+    /// Asks for the newest messages, or the newest of those before one.
+    History {
+        channel: ChannelId,
+        before: Option<MessageId>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToClient {
+    /// The client isn't logged in, and may try again.
+    Refused(Refusal),
+    /// The client is logged in. [`ToClient::Posted`] comes for every message from now on.
+    Welcome { you: User, channels: Vec<Channel> },
+    /// What [`ToServer::History`] asked for, oldest first.
+    History {
+        channel: ChannelId,
+        messages: Vec<Message>,
+        /// Whether there are older ones.
+        more: bool,
+    },
+    /// Someone posted a message: this client too.
+    Posted(Message),
+    /// This client's message didn't make it.
+    NotPosted {
+        channel: ChannelId,
+        body: String,
+        why: Refusal,
+    },
+}
+
+/// Why the server doesn't do what it's asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+pub enum Refusal {
+    #[error("Names have 2 to {MAX_NAME} letters, digits, dots, dashes or underscores.")]
+    BadName,
+    #[error("Passwords have at least {MIN_PASSWORD} characters (and at most {MAX_PASSWORD}).")]
+    BadPassword,
+    #[error("That name is taken.")]
+    NameTaken,
+    #[error("The name or the password is wrong.")]
+    WrongLogin,
+    #[error("Too many attempts. Try again in a few minutes.")]
+    TooManyAttempts,
+    #[error("Messages have 1 to {MAX_BODY} characters.")]
+    BadBody,
+    #[error("That channel doesn't exist.")]
+    NoSuchChannel,
+    #[error("Something went wrong on the server.")]
+    ServerError,
+}
+
+pub fn check_name(name: &str) -> Result<(), Refusal> {
+    let len = name.chars().count();
+    let fine = |c: char| c.is_alphanumeric() || "._-".contains(c);
+    match (2..=MAX_NAME).contains(&len) && name.chars().all(fine) {
+        true => Ok(()),
+        false => Err(Refusal::BadName),
+    }
+}
+
+pub fn check_password(password: &str) -> Result<(), Refusal> {
+    match password.chars().count() >= MIN_PASSWORD && password.len() <= MAX_PASSWORD {
+        true => Ok(()),
+        false => Err(Refusal::BadPassword),
+    }
+}
+
+/// The message to post for what was typed: without the blank space around it, nor control
+/// characters (of which the database wouldn't take NUL).
+pub fn clean_body(typed: &str) -> Result<String, Refusal> {
+    let keep = |c: &char| !c.is_control() || matches!(c, '\n' | '\t');
+    let body: String = typed.chars().filter(keep).collect();
+    let body = body.trim();
+    match (1..=MAX_BODY).contains(&body.chars().count()) {
+        true => Ok(body.to_owned()),
+        false => Err(Refusal::BadBody),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names() {
+        for name in ["Al", "zoë", "a.b-c_9", &"x".repeat(MAX_NAME)] {
+            assert_eq!(check_name(name), Ok(()), "{name:?}");
+        }
+        for name in [
+            "",
+            "a",
+            "a b",
+            "a\0b",
+            "a\nb",
+            "<b>",
+            &"x".repeat(MAX_NAME + 1),
+        ] {
+            assert_eq!(check_name(name), Err(Refusal::BadName), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn bodies() {
+        assert_eq!(clean_body(" a\r\n\tb\0 \n"), Ok("a\n\tb".into()));
+        assert_eq!(clean_body(" \n\0 "), Err(Refusal::BadBody));
+        assert!(clean_body(&"é".repeat(MAX_BODY)).is_ok());
+        assert_eq!(clean_body(&"é".repeat(MAX_BODY + 1)), Err(Refusal::BadBody));
+    }
+
+    #[test]
+    fn passwords_stay_out_of_logs() {
+        let credentials = Credentials {
+            name: "zoe".into(),
+            password: "hunter22".into(),
+        };
+        let shown = format!("{:?}", ToServer::LogIn(credentials));
+        assert!(
+            shown.contains("zoe") && !shown.contains("hunter22"),
+            "{shown}"
+        );
+    }
+}

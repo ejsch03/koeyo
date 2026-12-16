@@ -1,8 +1,30 @@
-mod app;
-mod fps;
-mod prelude;
-mod render;
+// Without a terminal window beside it, unless it's being worked on.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-fn main() {
-    app::run();
+mod app;
+mod log;
+mod net;
+mod settings;
+
+slint::include_modules!();
+
+use anyhow::Result;
+use slint::ComponentHandle;
+use tracing_subscriber::EnvFilter;
+
+fn main() -> Result<()> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    tracing_subscriber::fmt().with_env_filter(filter).init();
+
+    let window = AppWindow::new()?;
+    let mut network = net::start()?;
+    app::start(
+        &window,
+        network.commands(),
+        network.events(),
+        settings::path(),
+    );
+    window.run()?;
+    network.stop();
+    Ok(())
 }
