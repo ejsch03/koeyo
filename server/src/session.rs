@@ -43,7 +43,7 @@ pub async fn serve(incoming: Incoming, shared: &Shared) -> Result<()> {
     let Some((seat, mut session)) = begun? else {
         return Ok(()); // it left
     };
-    let name = &seat.user.name;
+    let name = seat.user().name;
     info!("{name} joined from {}", connection.remote_address());
     // Side by side, so what's said doesn't wait for anything else.
     let ended = tokio::select! {
@@ -123,10 +123,12 @@ async fn log_in<'a>(
             bail!("there are too many clients");
         };
         let welcome = ToClient::Welcome {
-            you: seat.user.clone(),
+            you: seat.user(),
             session: seat.id,
             channels: shared.db.channels().await?,
             in_voice,
+            icon: shared.icon.as_ref().map(|icon| PictureId::of(icon)),
+            commands: shared.commands(),
         };
         outbox.tell(&welcome).await?;
         let session = Session {
@@ -181,9 +183,12 @@ impl Session<'_> {
     async fn answer(&mut self, message: ToServer, seat: &Seat<'_>, shared: &Shared) -> Result<()> {
         match message {
             ToServer::Post { channel, body } => {
-                if let Err(why) = post(&seat.user, channel, &body, shared).await {
-                    let sorry = ToClient::NotPosted { channel, body, why };
-                    self.outbox.tell(&sorry).await?;
+                match shared.post(&seat.user(), channel, &body).await {
+                    Ok(posted) => shared.obey(seat.id, &posted),
+                    Err(why) => {
+                        let sorry = ToClient::NotPosted { channel, body, why };
+                        self.outbox.tell(&sorry).await?;
+                    }
                 }
             }
             ToServer::History { channel, before } => {
@@ -219,6 +224,21 @@ impl Session<'_> {
             ToServer::Watch { sharer, wishes } => seat.watch(sharer, wishes),
             ToServer::Unwatch => seat.unwatch(),
             ToServer::Give { viewer, rendition } => seat.give(viewer, rendition),
+            ToServer::SetPicture(picture) => {
+                if let Err(why) = set_picture(seat, picture, shared).await {
+                    self.outbox.tell(&ToClient::PictureRefused(why)).await?;
+                }
+            }
+            ToServer::GetPicture(id) => {
+                let content = match shared.icon.as_ref().filter(|i| PictureId::of(i) == id) {
+                    Some(icon) => Some(icon.clone()),
+                    None => shared.db.picture(id).await.unwrap_or_else(|e| {
+                        error!("can't read a picture: {e:#}");
+                        None
+                    }),
+                };
+                self.outbox.tell(&ToClient::Picture { id, content }).await?;
+            }
             ToServer::Register(_) | ToServer::LogIn(_) => {
                 self.connection.close(CONFUSED, b"already logged in");
                 bail!("logged in twice");
@@ -228,20 +248,18 @@ impl Session<'_> {
     }
 }
 
-async fn post(
-    author: &User,
-    channel: ChannelId,
-    body: &str,
+async fn set_picture(
+    seat: &Seat<'_>,
+    picture: Option<Vec<u8>>,
     shared: &Shared,
 ) -> Result<(), Refusal> {
-    let body = clean_body(body)?;
-    let posted = shared.db.post(author, channel, &body).await;
-    let message = posted
-        .map_err(|e| {
-            error!("a message wasn't kept: {e:#}");
-            Refusal::ServerError
-        })?
-        .ok_or(Refusal::NoSuchChannel)?;
-    shared.tell_everyone(&ToClient::Posted(message));
+    let picture = picture.as_deref();
+    picture.map_or(Ok(()), check_picture)?;
+    let who = seat.user().id;
+    let id = shared.db.set_picture(who, picture).await.map_err(|e| {
+        error!("a picture wasn't kept: {e:#}");
+        Refusal::ServerError
+    })?;
+    shared.voice.set_picture(shared, who, id);
     Ok(())
 }

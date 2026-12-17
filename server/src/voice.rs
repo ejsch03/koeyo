@@ -9,6 +9,7 @@ use koeyo_common::{
     datagram::{self, Kind},
     net::{self, set_video},
     proto::*,
+    sound,
     video::{Missing, Report},
     voice::MAX_PACKET,
 };
@@ -33,11 +34,21 @@ const REPORTS: (f32, f32) = (1000.0, 500.0);
 #[derive(Default)]
 pub struct Voice(Mutex<Sessions>);
 
+/// How the bot is known in voice channels. No client ever is.
+const BOT: SessionId = SessionId(0);
+
 /// Every client that's logged in, and where it is if it's in a voice channel.
 #[derive(Default)]
 struct Sessions {
-    all: HashMap<SessionId, Option<Place>>,
+    all: HashMap<SessionId, Client>,
     latest: SessionId,
+    /// The bot, if it's in a voice channel.
+    bot: Option<Member>,
+}
+
+struct Client {
+    user: User,
+    place: Option<Place>,
 }
 
 /// A client in a voice channel.
@@ -56,7 +67,6 @@ type SharedStream = Arc<Mutex<Stream<Connection>>>;
 /// One client's place here, which it gives up when this is dropped.
 pub struct Seat<'a> {
     pub id: SessionId,
-    pub user: User,
     connection: &'a Connection,
     /// What's for this client only.
     mailbox: mpsc::UnboundedSender<ToClient>,
@@ -73,15 +83,90 @@ impl Voice {
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
         self.0.lock().unwrap()
     }
+
+    /// A user has another picture from now on.
+    pub fn set_picture(&self, shared: &Shared, who: UserId, picture: Option<PictureId>) {
+        let mut sessions = self.sessions();
+        let mut changed = None;
+        for client in sessions.all.values_mut() {
+            if client.user.id == who {
+                client.user.picture = picture;
+                if let Some(place) = &mut client.place {
+                    place.member.user.picture = picture;
+                }
+                changed = Some(client.user.clone());
+            }
+        }
+        if let Some(user) = changed {
+            shared.tell_everyone(&ToClient::Changed(user));
+        }
+    }
+
+    /// The voice channel that a client is in, or if it isn't, its user with another.
+    pub fn channel_of(&self, client: SessionId) -> Option<ChannelId> {
+        let sessions = self.sessions();
+        let user = sessions.all.get(&client)?.user.id;
+        let place = sessions.place(client).or_else(|| {
+            let mut others = sessions.places();
+            others.find(|place| place.member.user.id == user)
+        });
+        place.map(|place| place.member.channel)
+    }
+
+    /// Puts the bot in a voice channel, where it plays this, or takes it out.
+    pub fn set_bot(&self, shared: &Shared, bot: User, there: Option<(ChannelId, Option<String>)>) {
+        let member = there.map(|(channel, playing)| Member {
+            session: BOT,
+            user: bot,
+            channel,
+            state: VoiceState {
+                muted: false,
+                deafened: true,
+            },
+            sharing: None,
+            playing,
+        });
+        let mut sessions = self.sessions();
+        if sessions.bot == member {
+            return;
+        }
+        shared.tell_everyone(&match &member {
+            Some(member) => ToClient::InVoice(member.clone()),
+            None => ToClient::OutOfVoice(BOT),
+        });
+        sessions.bot = member;
+    }
+
+    /// Whether anyone is in a voice channel, besides the bot.
+    pub fn is_anyone_in(&self, channel: ChannelId) -> bool {
+        let sessions = self.sessions();
+        sessions
+            .places()
+            .any(|place| place.member.channel == channel)
+    }
+
+    /// Sends the bot's music to all in a voice channel who hear.
+    pub fn play(&self, channel: ChannelId, music: &sound::Packet) {
+        let datagram = music.encode(Kind::Music, BOT);
+        for place in self.sessions().places() {
+            if place.member.channel == channel && !place.member.state.deafened {
+                net::send_soon(&place.connection, datagram.clone());
+            }
+        }
+    }
 }
 
 impl Sessions {
+    fn places(&self) -> impl Iterator<Item = &Place> {
+        self.all.values().filter_map(|client| client.place.as_ref())
+    }
+
     fn place(&self, id: SessionId) -> Option<&Place> {
-        self.all.get(&id)?.as_ref()
+        self.all.get(&id)?.place.as_ref()
     }
 
     fn place_mut(&mut self, id: SessionId) -> Option<&mut Place> {
-        self.all.get_mut(&id)?.as_mut()
+        self.all.get_mut(&id)?.place.as_mut()
     }
 
     /// What someone shares.
@@ -153,21 +238,25 @@ impl<'a> Seat<'a> {
         let after = |n| SessionId(sessions.latest.0.wrapping_add(n));
         let id = (1..=u16::MAX)
             .map(after)
-            .find(|id| !sessions.all.contains_key(id))?;
+            .find(|id| *id != BOT && !sessions.all.contains_key(id))?;
         sessions.latest = id;
-        sessions.all.insert(id, None);
-        let in_voice = sessions.all.values().flatten();
-        let members = in_voice.map(|place| place.member.clone()).collect();
+        sessions.all.insert(id, Client { user, place: None });
+        let in_voice = sessions.places().map(|place| &place.member);
+        let members = in_voice.chain(&sessions.bot).cloned().collect();
         let (mailbox, mail) = mpsc::unbounded_channel();
         let seat = Self {
             id,
-            user,
             connection,
             mailbox,
             shared,
         };
         let live = shared.live.subscribe();
         Some((seat, Ears { mail, live }, members))
+    }
+
+    /// Who it is now.
+    pub fn user(&self) -> User {
+        self.shared.voice.sessions().all[&self.id].user.clone()
     }
 
     /// Enters a voice channel, from another one maybe.
@@ -181,13 +270,17 @@ impl<'a> Seat<'a> {
         }
         sessions.stop_sharing(self.id);
         sessions.unwatch(self.id);
+        let Some(client) = sessions.all.get_mut(&self.id) else {
+            return;
+        };
         let place = Place {
             member: Member {
                 session: self.id,
-                user: self.user.clone(),
+                user: client.user.clone(),
                 channel,
                 state,
                 sharing: None,
+                playing: None,
             },
             connection: self.connection.clone(),
             mailbox: self.mailbox.clone(),
@@ -195,7 +288,7 @@ impl<'a> Seat<'a> {
             watches: None,
         };
         self.tell_everyone(&place);
-        sessions.all.insert(self.id, Some(place));
+        client.place = Some(place);
     }
 
     /// Others hear of it in the same order as it happens, as long as the sessions are locked.
@@ -219,7 +312,9 @@ impl<'a> Seat<'a> {
         }
         sessions.stop_sharing(self.id);
         sessions.unwatch(self.id);
-        sessions.all.insert(self.id, None);
+        if let Some(client) = sessions.all.get_mut(&self.id) {
+            client.place = None;
+        }
         let now = ToClient::OutOfVoice(self.id);
         self.shared.tell_everyone(&now);
     }
@@ -304,6 +399,7 @@ impl<'a> Seat<'a> {
                 Kind::Voice => datagram.len() <= MAX_PACKET && voice.take(1.0, now),
                 Kind::Video | Kind::Sound | Kind::Clock => shared.take(datagram.len() as f32, now),
                 Kind::Report | Kind::Missing => reports.take(1.0, now),
+                Kind::Music => false,
             };
             // (Others believe who it's from.)
             if allowed && from == self.id {
@@ -317,6 +413,7 @@ impl<'a> Seat<'a> {
         let sessions = self.shared.voice.sessions();
         match kind {
             Kind::Voice => self.say(&sessions, datagram),
+            Kind::Music => {}
             Kind::Video | Kind::Sound | Kind::Clock => {
                 let Some(stream) = sessions.stream(self.id) else {
                     return;
@@ -358,7 +455,7 @@ impl<'a> Seat<'a> {
         if me.state.muted {
             return;
         }
-        for place in sessions.all.values().flatten() {
+        for place in sessions.places() {
             let other = &place.member;
             let hears = other.channel == me.channel && !other.state.deafened;
             if hears && other.session != self.id {

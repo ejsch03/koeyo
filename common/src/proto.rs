@@ -9,11 +9,12 @@
 //! variant at the end of an enum takes a new [`VERSION`].
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fmt;
 
 /// The version of the protocol, which client and server must have in common: TLS agrees on
 /// it (ALPN) before anything else is said.
-pub const VERSION: &[u8] = b"koeyo/3";
+pub const VERSION: &[u8] = b"koeyo/4";
 
 /// The server's UDP port, unless told otherwise.
 pub const DEFAULT_PORT: u16 = 54288;
@@ -34,6 +35,9 @@ pub const MAX_PASSWORD: usize = 256;
 /// The longest title of what's shared, in characters.
 pub const MAX_TITLE: usize = 64;
 
+/// The largest picture, in bytes.
+pub const MAX_PICTURE: usize = 96 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct UserId(pub i64);
 
@@ -48,10 +52,35 @@ pub struct SessionId(pub u16);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MessageId(pub i64);
 
+/// A picture is known by what's in it: this is its SHA-256.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PictureId(pub [u8; 32]);
+
+impl PictureId {
+    pub fn of(content: &[u8]) -> Self {
+        Self(Sha256::digest(content).into())
+    }
+}
+
+impl fmt::Display for PictureId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Debug for PictureId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "PictureId({self})")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
     pub id: UserId,
     pub name: String,
+    pub picture: Option<PictureId>,
+    /// It's the server's own, which plays music.
+    pub bot: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +105,8 @@ pub struct Member {
     pub state: VoiceState,
     /// What they share, for others in the channel to watch.
     pub sharing: Option<Sharing>,
+    /// The music that the bot plays.
+    pub playing: Option<String>,
 }
 
 /// A window or a screen that's shared.
@@ -124,6 +155,18 @@ pub struct Message {
     /// Markdown.
     pub body: String,
 }
+
+/// What the server does when a message is `/` or [`PREFIX`] and this.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub name: String,
+    /// What comes after the name, if anything does.
+    pub takes: Option<String>,
+    pub about: String,
+}
+
+/// What commands may start with instead of `/`.
+pub const PREFIX: &str = "s.";
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credentials {
@@ -195,6 +238,10 @@ pub enum ToServer {
         viewer: SessionId,
         rendition: u8,
     },
+    /// Changes the user's own picture (see [`check_picture`]), or removes it.
+    SetPicture(Option<Vec<u8>>),
+    /// Asks for a picture.
+    GetPicture(PictureId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +255,9 @@ pub enum ToClient {
         session: SessionId,
         channels: Vec<Channel>,
         in_voice: Vec<Member>,
+        /// The server's own picture.
+        icon: Option<PictureId>,
+        commands: Vec<Command>,
     },
     /// What [`ToServer::History`] asked for, oldest first.
     History {
@@ -234,6 +284,15 @@ pub enum ToClient {
     Watched { viewer: SessionId, wishes: Wishes },
     /// Someone doesn't watch it anymore.
     Unwatched(SessionId),
+    /// Someone has another picture now: this client's user too.
+    Changed(User),
+    /// This client's user doesn't get the picture.
+    PictureRefused(Refusal),
+    /// What [`ToServer::GetPicture`] asked for, if it's still there.
+    Picture {
+        id: PictureId,
+        content: Option<Vec<u8>>,
+    },
 }
 
 /// Why the server doesn't do what it's asked.
@@ -257,6 +316,8 @@ pub enum Refusal {
     BadBody,
     #[error("That channel doesn't exist.")]
     NoSuchChannel,
+    #[error("Pictures are JPEG, PNG or WebP, and have up to {} KB.", MAX_PICTURE / 1024)]
+    BadPicture,
     #[error("The server is full.")]
     Full,
     #[error("Something went wrong on the server.")]
@@ -276,6 +337,17 @@ pub fn check_password(password: &str) -> Result<(), Refusal> {
     match password.chars().count() >= MIN_PASSWORD && password.len() <= MAX_PASSWORD {
         true => Ok(()),
         false => Err(Refusal::BadPassword),
+    }
+}
+
+/// Whether this may be someone's picture. (Who shows it decides whether it really is one.)
+pub fn check_picture(content: &[u8]) -> Result<(), Refusal> {
+    let is_picture = content.starts_with(b"\xff\xd8\xff")
+        || content.starts_with(b"\x89PNG\r\n\x1a\n")
+        || content.starts_with(b"RIFF") && content.get(8..12) == Some(b"WEBP");
+    match is_picture && content.len() <= MAX_PICTURE {
+        true => Ok(()),
+        false => Err(Refusal::BadPicture),
     }
 }
 
@@ -306,6 +378,21 @@ mod tests {
     fn titles_are_one_short_line() {
         assert_eq!(clean_title(" a\n\0 b\u{a0}c\t"), "a b c");
         assert_eq!(clean_title(&"é".repeat(100)), "é".repeat(MAX_TITLE));
+    }
+
+    #[test]
+    fn pictures() {
+        for start in [&b"\xff\xd8\xff\xe0"[..], b"\x89PNG\r\n\x1a\n", b"RIFF\0\0\0\0WEBPVP8 "] {
+            let mut picture = start.to_vec();
+            assert_eq!(check_picture(&picture), Ok(()));
+            picture.resize(MAX_PICTURE + 1, 0);
+            assert_eq!(check_picture(&picture), Err(Refusal::BadPicture));
+        }
+        for other in [&b""[..], b"GIF89a", b"RIFF\0\0\0\0WAVE", b"<svg>"] {
+            assert_eq!(check_picture(other), Err(Refusal::BadPicture));
+        }
+        let id = PictureId::of(b"abc").to_string();
+        assert!(id.starts_with("ba7816bf8f01cfea") && id.len() == 64, "{id}");
     }
 
     #[test]

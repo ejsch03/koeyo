@@ -1,9 +1,12 @@
 //! Who's in the voice channels, and how they show.
 
-use crate::{MemberRow, RoomRow, log};
+use crate::{
+    MemberRow, RoomRow, log,
+    pictures::{MEMBER, Pictures},
+};
 use koeyo_common::proto::*;
 use slint::{Model, ModelRc, VecModel};
-use std::{collections::HashSet, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 pub struct Rooms {
     me: SessionId,
@@ -11,15 +14,23 @@ pub struct Rooms {
     /// In the order they came.
     members: Vec<Member>,
     talking: HashSet<SessionId>,
+    /// Those whom the user doesn't want to hear.
+    silenced: HashSet<UserId>,
     /// Whose screen the user watches.
     watched: Option<SessionId>,
     rows: Rc<VecModel<RoomRow>>,
     /// What's in each of `rows`.
     member_rows: Vec<Rc<VecModel<MemberRow>>>,
+    pictures: Rc<RefCell<Pictures>>,
 }
 
 impl Rooms {
-    pub fn new(me: SessionId, channels: Vec<Channel>, members: Vec<Member>) -> Self {
+    pub fn new(
+        me: SessionId,
+        channels: Vec<Channel>,
+        members: Vec<Member>,
+        pictures: Rc<RefCell<Pictures>>,
+    ) -> Self {
         let member_rows: Vec<Rc<VecModel<_>>> = channels.iter().map(|_| Rc::default()).collect();
         let row = |(channel, members): (&Channel, &Rc<VecModel<_>>)| RoomRow {
             name: channel.name.as_str().into(),
@@ -32,9 +43,11 @@ impl Rooms {
             channels,
             members,
             talking: HashSet::new(),
+            silenced: HashSet::new(),
             watched: None,
             rows: Rc::new(rows),
             member_rows,
+            pictures,
         };
         rooms.show();
         rooms
@@ -91,6 +104,31 @@ impl Rooms {
         self.show();
     }
 
+    /// The user doesn't want to hear someone, or does again.
+    pub fn silence(&mut self, who: UserId, silenced: bool) {
+        match silenced {
+            true => self.silenced.insert(who),
+            false => self.silenced.remove(&who),
+        };
+        self.show();
+    }
+
+    /// Someone else in the channel that the user is in.
+    pub fn other(&self, who: SessionId) -> Option<&Member> {
+        let here = self.here()?.id;
+        self.member(who)
+            .filter(|member| member.channel == here && who != self.me)
+    }
+
+    /// Someone's name or picture changed.
+    pub fn changed(&mut self, user: &User) {
+        let theirs = self.members.iter_mut().filter(|m| m.user.id == user.id);
+        for member in theirs {
+            member.user = user.clone();
+        }
+        self.show();
+    }
+
     /// The user watches this one's screen, or nobody's.
     pub fn watches(&mut self, who: Option<SessionId>) {
         if self.watched != who {
@@ -100,7 +138,7 @@ impl Rooms {
     }
 
     /// Brings the rows up to date, and touches only those that change.
-    fn show(&self) {
+    pub fn show(&self) {
         let here = self.here().map(|c| c.id);
         for (i, (channel, shown)) in self.channels.iter().zip(&self.member_rows).enumerate() {
             let there = self.members.iter().filter(|m| m.channel == channel.id);
@@ -127,17 +165,25 @@ impl Rooms {
 
     fn row(&self, member: &Member) -> MemberRow {
         let (initial, color) = log::looks(&member.user);
+        let picture = self.pictures.borrow_mut().image(member.user.picture, MEMBER);
+        // The bot hears nothing, and needs no reminder of it.
+        let bot = member.user.bot;
         MemberRow {
             session: member.session.0.into(),
+            me: member.session == self.me,
+            silenced: self.silenced.contains(&member.user.id),
             name: member.user.name.as_str().into(),
             initial,
             color,
+            picture,
             // Those who are muted may have said something just before.
             talks: self.talking.contains(&member.session) && !member.state.muted,
-            muted: member.state.muted,
-            deafened: member.state.deafened,
+            muted: member.state.muted && !bot,
+            deafened: member.state.deafened && !bot,
             live: member.sharing.is_some(),
             watched: self.watched == Some(member.session),
+            bot,
+            playing: member.playing.as_deref().unwrap_or_default().into(),
         }
     }
 }
@@ -152,10 +198,13 @@ mod tests {
             user: User {
                 id: UserId(session.into()),
                 name: format!("user {session}"),
+                picture: None,
+                bot: false,
             },
             channel: ChannelId(channel),
             state: VoiceState::default(),
             sharing: None,
+            playing: None,
         }
     }
 
@@ -174,7 +223,9 @@ mod tests {
             kind: ChannelKind::Voice,
         };
         let channels = vec![channel(3, "Lounge"), channel(4, "Games")];
-        let mut rooms = Rooms::new(SessionId(1), channels, vec![member(2, 3), member(3, 4)]);
+        let pictures = Rc::new(RefCell::new(Pictures::new(None)));
+        let members = vec![member(2, 3), member(3, 4)];
+        let mut rooms = Rooms::new(SessionId(1), channels, members, pictures);
         assert!(rooms.here().is_none());
         rooms.entered(member(1, 3));
         rooms.talks(SessionId(2), true);
@@ -205,6 +256,15 @@ mod tests {
         };
         assert_eq!(row(&rooms, 0), (2, true, true));
         assert_eq!(row(&rooms, 1), (1, false, false));
+
+        // The user doesn't want to hear them.
+        rooms.silence(UserId(2), true);
+        let members = rooms.rows().row_data(0).unwrap().members;
+        let silenced: Vec<_> = members.iter().map(|m| (m.me, m.silenced)).collect();
+        assert_eq!(silenced, [(false, true), (true, false)]);
+        assert!(rooms.other(SessionId(2)).is_some());
+        assert!(rooms.other(SessionId(1)).is_none(), "that's the user");
+        assert!(rooms.other(SessionId(3)).is_none(), "they're elsewhere");
 
         // Moving on, they don't talk anymore.
         rooms.entered(member(2, 4));

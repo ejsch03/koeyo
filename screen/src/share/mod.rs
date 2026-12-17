@@ -4,6 +4,7 @@
 mod audience;
 mod broadcast;
 mod detail;
+mod head_start;
 mod pace;
 mod picture;
 mod renditions;
@@ -18,6 +19,7 @@ use crate::{
 use anyhow::{Context as _, Result};
 use audience::Audience;
 use broadcast::Wire;
+use head_start::HeadStart;
 use koeyo_common::{
     datagram::{self, Kind},
     proto::{SessionId, Wishes},
@@ -44,6 +46,9 @@ const IDLE: Duration = Duration::from_secs(1);
 /// [`pace`] which are sent: Windows would leave out those that an app showed too early.
 const EVERY: Duration = Duration::from_millis(1);
 
+/// In game mode, every picture that the screen shows is sent, up to this many a second.
+const GAME_FPS: u32 = 240;
+
 /// What fails is tried again, unless it just was: the GPU may have been reset.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
 
@@ -54,6 +59,9 @@ pub struct Settings {
     pub fps: u32,
     /// Bits per second, at most.
     pub bitrate: u32,
+    /// For games: every picture that the screen shows, whatever `fps` says, and the GPU's
+    /// time before the game's (see [`head_start`]).
+    pub game: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,7 +234,12 @@ impl Sharer {
         let _timer = FineTimer::start();
         let _awake = Awake::start();
         let gpu = settings.target.gpu().context("can't use the GPU")?;
-        let fps = rhythm(settings.fps, settings.target.refresh_rate());
+        let refresh = settings.target.refresh_rate();
+        let fps = match settings.game {
+            true => rhythm(refresh.unwrap_or(GAME_FPS).min(GAME_FPS), refresh),
+            false => rhythm(settings.fps, refresh),
+        };
+        let _head_start = settings.game.then(HeadStart::take);
         let waker = self.audience.waker();
         let mut capture = Capture::new(settings.target, &gpu, EVERY, waker)?;
         let cfg = EncoderConfig {
@@ -241,7 +254,7 @@ impl Sharer {
             self.audience.clone(),
             self.wire.clone(),
         );
-        tracing::info!(gpu = gpu.name, fps, "sharing");
+        tracing::info!(gpu = gpu.name, fps, game = settings.game, "sharing");
         let mut told = Instant::now();
         loop {
             if self.is_over() || self.audience.len() == 0 || self.settings() != settings {

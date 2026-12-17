@@ -11,7 +11,10 @@ use koeyo_common::{
     voice::Packet,
     wire::{self, MAX_TO_CLIENT, Reader},
 };
-use koeyo_server::{Db, Server};
+use koeyo_server::{
+    Bot, Db, Options, Server,
+    music::{Finding, Found, Library, RATE, Sample, Song, Sorry, Tape},
+};
 use quinn::{Connection, ConnectionError, Endpoint, SendStream};
 use sqlx::PgPool;
 use std::{
@@ -31,7 +34,11 @@ async fn start_with(pool: PgPool, sign_up_password: Option<&str>) -> SocketAddr 
     let identity = Identity::generate().unwrap();
     let endpoint = net::listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
     let addr = endpoint.local_addr().unwrap();
-    let server = Server::new(endpoint, Db::from(pool), sign_up_password.map(Into::into));
+    let options = Options {
+        sign_up_password: sign_up_password.map(Into::into),
+        ..Options::default()
+    };
+    let server = Server::new(endpoint, Db::from(pool), options).await.unwrap();
     tokio::spawn(async move { server.run().await });
     addr
 }
@@ -399,6 +406,7 @@ async fn those_in_a_voice_channel_hear_each_other(pool: PgPool) {
                 channel: lounge,
                 state: open,
                 sharing: None,
+                playing: None,
             };
             assert_eq!(in_voice, [expected]);
         }
@@ -592,4 +600,246 @@ async fn channels_are_for_text_or_for_voice(pool: PgPool) {
         ToClient::NotPosted { why, .. } => assert_eq!(why, Refusal::NoSuchChannel),
         other => panic!("{other:?}"),
     }
+}
+
+/// A picture as far as the server can tell: it starts like a PNG.
+fn png(fill: u8, len: usize) -> Vec<u8> {
+    let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
+    picture.resize(len, fill);
+    picture
+}
+
+#[sqlx::test]
+async fn everyone_sees_who_has_which_picture(pool: PgPool) {
+    let identity = Identity::generate().unwrap();
+    let endpoint = net::listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
+    let addr = endpoint.local_addr().unwrap();
+    let icon = png(1, 1000);
+    let options = Options {
+        sign_up_password: Some(SIGN_UP_PASSWORD.into()),
+        icon: Some(icon.clone()),
+        ..Options::default()
+    };
+    let server = Server::new(endpoint, Db::from(pool), options).await.unwrap();
+    tokio::spawn(async move { server.run().await });
+
+    let (mut zoe, me, channels) = Client::join(addr, "zoe").await;
+    assert_eq!(me.picture, None);
+    let mut max = Client::connect(addr).await;
+    let icon_id = match max.ask(register("max", PASSWORD)).await {
+        ToClient::Welcome { icon, commands, .. } => {
+            assert!(commands.is_empty(), "there's no bot");
+            icon.unwrap()
+        }
+        other => panic!("{other:?}"),
+    };
+    let content = Some(icon.clone());
+    assert_eq!(
+        max.ask(ToServer::GetPicture(icon_id)).await,
+        ToClient::Picture { id: icon_id, content }
+    );
+
+    // Pictures that can't be one, or that are too large, are refused.
+    for nonsense in [b"<svg>".to_vec(), png(2, MAX_PICTURE + 1)] {
+        assert_eq!(
+            zoe.ask(ToServer::SetPicture(Some(nonsense))).await,
+            ToClient::PictureRefused(Refusal::BadPicture)
+        );
+    }
+    let picture = png(3, MAX_PICTURE);
+    let id = PictureId::of(&picture);
+    zoe.tell(ToServer::SetPicture(Some(picture.clone()))).await;
+    let changed = User {
+        picture: Some(id),
+        ..me.clone()
+    };
+    for client in [&mut zoe, &mut max] {
+        assert_eq!(client.hear().await, ToClient::Changed(changed.clone()));
+    }
+    let content = Some(picture);
+    assert_eq!(
+        max.ask(ToServer::GetPicture(id)).await,
+        ToClient::Picture { id, content }
+    );
+
+    // It's theirs from now on, wherever they are.
+    let lounge = channels[2].id;
+    zoe.enter(lounge, VoiceState::default()).await;
+    max.sees(zoe.session, Some((lounge, VoiceState::default()))).await;
+    zoe.ask(post(channels[0].id, "hi")).await;
+    assert!(matches!(max.hear().await, ToClient::Posted(_)));
+    let (messages, _) = max.history(channels[0].id, None).await;
+    assert_eq!(messages[0].author.picture, Some(id));
+    let mut again = Client::connect(addr).await;
+    match again.ask(ToServer::LogIn(login("zoe", PASSWORD))).await {
+        ToClient::Welcome { you, in_voice, .. } => {
+            assert_eq!(you.picture, Some(id));
+            assert_eq!(in_voice[0].user.picture, Some(id));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Until it's taken away.
+    zoe.tell(ToServer::SetPicture(None)).await;
+    loop {
+        if let ToClient::Changed(user) = max.hear().await {
+            assert_eq!(user, me);
+            break;
+        }
+    }
+    let content = None;
+    assert_eq!(
+        max.ask(ToServer::GetPicture(id)).await,
+        ToClient::Picture { id, content }
+    );
+}
+
+/// Songs that are a tone, a second long for each letter of their names. "broken" isn't
+/// available.
+struct Tones;
+
+impl Library for Tones {
+    fn find<'a>(&'a self, what: &'a str) -> Finding<'a> {
+        Box::pin(async move {
+            if what == "nothing" {
+                return Err(Sorry("I found nothing like that.".into()));
+            }
+            let song = |title: &str| Song {
+                id: title.into(),
+                title: title.into(),
+                artist: Some("Tones".into()),
+                length: Duration::from_secs(title.len() as u64),
+                link: None,
+            };
+            Ok(Found {
+                songs: what.split(',').map(song).collect(),
+                title: what.contains(',').then(|| "Mix".into()),
+            })
+        })
+    }
+
+    fn load(&self, song: &Song) -> Tape {
+        let tape = Tape::new();
+        if song.title == "broken" {
+            tape.end();
+        } else {
+            let seconds = song.title.len();
+            let tone = (0..seconds * RATE).map(|i| {
+                let value = (i as f32 * 440.0 / RATE as f32 * std::f32::consts::TAU).sin();
+                [value * 0.5; 2]
+            });
+            let writer = tape.clone();
+            let samples: Vec<Sample> = tone.collect();
+            std::thread::spawn(move || {
+                writer.write(&samples);
+                writer.end();
+            });
+        }
+        tape
+    }
+}
+
+/// The next message that the bot posts.
+async fn bot_says(client: &mut Client) -> String {
+    loop {
+        if let ToClient::Posted(message) = client.hear().await
+            && message.author.bot
+        {
+            return message.body;
+        }
+    }
+}
+
+#[sqlx::test]
+async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
+    let identity = Identity::generate().unwrap();
+    let endpoint = net::listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
+    let addr = endpoint.local_addr().unwrap();
+    let options = Options {
+        sign_up_password: Some(SIGN_UP_PASSWORD.into()),
+        bot: Some(Bot {
+            name: "kun-bot".into(),
+            library: std::sync::Arc::new(Tones),
+        }),
+        ..Options::default()
+    };
+    let server = Server::new(endpoint, Db::from(pool), options).await.unwrap();
+    tokio::spawn(async move { server.run().await });
+
+    let mut zoe = Client::connect(addr).await;
+    let channels = match zoe.ask(register("zoe", PASSWORD)).await {
+        ToClient::Welcome {
+            session,
+            channels,
+            commands,
+            ..
+        } => {
+            zoe.session = session;
+            let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
+            assert!(names.contains(&"play") && names.contains(&"skip"), "{names:?}");
+            channels
+        }
+        other => panic!("{other:?}"),
+    };
+    let (general, lounge) = (channels[0].id, channels[2].id);
+    // Nobody can be the bot.
+    let mut eve = Client::connect(addr).await;
+    for asked in [register("kun-bot", PASSWORD), ToServer::LogIn(login("kun-bot", ""))] {
+        assert!(matches!(eve.ask(asked).await, ToClient::Refused(_)));
+    }
+
+    zoe.tell(post(general, "/play abc")).await;
+    let said = bot_says(&mut zoe).await;
+    assert!(said.starts_with("Join a voice channel first"), "{said}");
+    zoe.enter(lounge, VoiceState::default()).await;
+    zoe.tell(post(general, "s.PLAY abc")).await;
+    // It comes, and says so.
+    let (mut bot, mut said) = (None, None);
+    while bot.is_none() || said.is_none() {
+        match zoe.hear().await {
+            ToClient::InVoice(member) if member.user.bot => bot = Some(member),
+            ToClient::Posted(message) if message.author.bot => said = Some(message.body),
+            _ => {}
+        }
+    }
+    let bot = bot.unwrap();
+    assert_eq!(said.unwrap(), "Playing **abc** by Tones (0:03).");
+    assert_eq!(bot.channel, lounge);
+    assert_eq!(bot.playing.as_deref(), Some("abc · Tones"));
+    // There's music, in stereo, every 10 ms.
+    let started = std::time::Instant::now();
+    let mut decoder = ropus::Decoder::new(48_000, ropus::Channels::Stereo).unwrap();
+    let mut loudest = 0.0f32;
+    for _ in 0..100 {
+        let (kind, from, content) = zoe.datagram().await;
+        assert_eq!((kind, from), (Kind::Music, bot.session));
+        let packet = koeyo_common::sound::Packet::decode(&content).unwrap();
+        let mut out = [0.0; 960];
+        let decoded = decoder.decode_float(&packet.opus, &mut out, ropus::DecodeMode::Normal);
+        assert_eq!(decoded, Ok(480));
+        loudest = out.iter().fold(loudest, |m, s| m.max(s.abs()));
+    }
+    let took = started.elapsed();
+    assert!(took > Duration::from_millis(900) && took < Duration::from_millis(1500), "{took:?}");
+    // (It fades in over 1.5 s, to half as loud as a song is.)
+    assert!(loudest > 0.08, "{loudest}");
+
+    zoe.tell(post(general, "/play nothing")).await;
+    assert_eq!(bot_says(&mut zoe).await, "I found nothing like that.");
+    zoe.tell(post(general, "/playnext x,broken")).await;
+    assert_eq!(bot_says(&mut zoe).await, "Up next: 2 songs of **Mix**.");
+    zoe.tell(post(general, "/q")).await;
+    let queue = bot_says(&mut zoe).await;
+    assert_eq!(queue, "Now: **abc** by Tones (0:03)\n\n1. **x** by Tones (0:01)\n2. **broken** by Tones (0:06)");
+    zoe.tell(post(general, "/skip")).await;
+    assert_eq!(bot_says(&mut zoe).await, "Skipped **abc** by Tones (0:03).");
+    // "x" plays, and then "broken" doesn't.
+    let said = bot_says(&mut zoe).await;
+    assert_eq!(said, "I couldn't play **broken** by Tones (0:06).");
+
+    // It leaves when told, and once it's alone.
+    zoe.tell(post(general, "/leave")).await;
+    zoe.sees(bot.session, None).await;
+    zoe.tell(post(general, "/join")).await;
+    zoe.sees(bot.session, Some((lounge, bot.state))).await;
 }

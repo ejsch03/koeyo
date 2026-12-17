@@ -50,6 +50,8 @@ pub enum Command {
     Tell(ToServer),
     /// Uses other devices.
     Audio(Audio),
+    /// What to multiply someone's voice with.
+    Level(UserId, f32),
     /// Shares something, or another thing than before, or in another way.
     Share(Wanted),
     StopSharing,
@@ -216,6 +218,13 @@ async fn dial_any(
     Err(failed)
 }
 
+/// A server's address as it was typed, without what only belongs in a browser.
+pub fn bare(typed: &str) -> &str {
+    let typed = typed.trim();
+    let typed = typed.strip_prefix("https://").unwrap_or(typed);
+    typed.trim_end_matches('/')
+}
+
 /// The addresses that `address` stands for: a host's name or an IP address, and a port if it
 /// isn't the usual one.
 async fn resolve(address: &str) -> io::Result<Vec<SocketAddr>> {
@@ -317,6 +326,7 @@ async fn stay(
                 Some(Command::Volume(volume)) => screens.set_volume(volume),
                 Some(Command::Repaint) => screens.repaint(),
                 Some(Command::Audio(audio)) => voice.set_audio(audio),
+                Some(Command::Level(who, level)) => voice.set_level(who, level),
                 Some(Command::Leave) | None => return Ok(()),
                 Some(_) => {}
             },
@@ -327,6 +337,7 @@ async fn stay(
             }
             datagram = read_datagram(connection) => match datagram::open(&datagram) {
                 Some((Kind::Voice, from, content)) => voice.say(from, &content),
+                Some((Kind::Music, from, content)) => voice.play_music(from, &content),
                 Some((kind, from, content)) => screens.take(kind, from, content),
                 None => {}
             },
@@ -379,6 +390,19 @@ mod tests {
         let start = Instant::now();
         dial_any(&endpoint, "both", addrs).await.unwrap();
         assert!(start.elapsed() < CONNECT_TIMEOUT / 2);
+    }
+
+    #[test]
+    fn addresses_may_be_links() {
+        for (typed, expected) in [
+            (" chat.example.com ", "chat.example.com"),
+            ("https://chat.example.com", "chat.example.com"),
+            ("https://chat.example.com:99/", "chat.example.com:99"),
+            ("[::1]:99", "[::1]:99"),
+            ("https://", ""),
+        ] {
+            assert_eq!(bare(typed), expected, "{typed}");
+        }
     }
 
     #[tokio::test]

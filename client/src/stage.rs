@@ -41,6 +41,16 @@ const JOINED: Duration = Duration::from_secs(5);
 /// and a half.
 const SILENT: u32 = 3;
 
+/// Windows' name for the window.
+pub fn handle(window: &AppWindow) -> Result<HWND> {
+    let handle = window.window().window_handle();
+    let handle = handle.window_handle().context("there's no window")?;
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        bail!("this isn't one of Windows' windows");
+    };
+    Ok(HWND(handle.hwnd.get() as _))
+}
+
 pub struct Stage {
     window: Weak<AppWindow>,
     commands: UnboundedSender<Command>,
@@ -124,6 +134,7 @@ impl Stage {
         window.set_share_fps(nearest(&SHARED_FPS, settings.fps));
         window.set_share_bitrate(nearest(&SHARED_MBPS, settings.mbps));
         window.set_share_sound(settings.sound);
+        window.set_share_game(settings.game);
         window.set_volume(settings.volume);
     }
 
@@ -247,12 +258,7 @@ impl Stage {
     /// Where pictures show.
     fn surface(&mut self) -> Result<&Surface> {
         if self.surface.is_none() {
-            let handle = self.window().window().window_handle();
-            let handle = handle.window_handle().context("there's no window")?;
-            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                bail!("this isn't one of Windows' windows");
-            };
-            self.surface = Some(Surface::new(HWND(handle.hwnd.get() as _))?);
+            self.surface = Some(Surface::new(handle(&self.window())?)?);
         }
         Ok(self.surface.as_ref().expect("it was just made"))
     }
@@ -312,6 +318,13 @@ impl Stage {
         if surface.place(seen, picture) {
             self.command(Command::Repaint);
         }
+        let hole = window.get_person_shown().then(|| Area {
+            x: pixels(window.get_person_x()),
+            y: pixels(window.get_person_y()),
+            width: pixels(window.get_person_width()),
+            height: pixels(window.get_person_height()),
+        });
+        surface.cut_out(seen, hole, pixels(window.get_person_corner()));
     }
 
     pub fn toggle_full(&self) {
@@ -471,6 +484,7 @@ impl Stage {
             sound: self.settings.sound,
             fps: self.settings.fps,
             bitrate: self.settings.mbps * 1_000_000,
+            game: self.settings.game,
         };
         self.command(Command::Share(what.clone()));
         match &mut self.shared {
@@ -500,6 +514,11 @@ impl Stage {
 
     pub fn set_share_sound(&mut self, with: bool) {
         self.settings.sound = with;
+        self.show_settings();
+    }
+
+    pub fn set_share_game(&mut self, game: bool) {
+        self.settings.game = game;
         self.show_settings();
     }
 

@@ -1,0 +1,70 @@
+// How someone else sounds, to the user alone.
+
+import { CheckBox, Slider } from "std-widgets.slint";
+import { Theme } from "parts.slint";
+
+export struct PersonRow {
+    name: string,
+    // In percent.
+    volume: int,
+    muted: bool,
+}
+
+export component PersonPanel inherits Rectangle {
+    in property <PersonRow> person;
+    callback set-volume(int);
+    callback set-muted(bool);
+    callback close;
+
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.panel;
+    init => { keys.focus(); }
+
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+        // What's behind it isn't to be clicked.
+        TouchArea { }
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.person.name;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.person.volume + " %";
+                    color: root.person.muted ? Theme.faint : Theme.dim;
+                    vertical-alignment: center;
+                }
+            }
+            Slider {
+                minimum: 0;
+                maximum: 200;
+                value: root.person.volume;
+                enabled: !root.person.muted;
+                accessible-label: "How loud " + root.person.name + " is";
+                changed(value) => { root.set-volume(round(value / 5) * 5); }
+            }
+            CheckBox {
+                text: "Mute for me";
+                checked: root.person.muted;
+                toggled => { root.set-muted(self.checked); }
+            }
+        }
+    }
+}

@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use koeyo_common::proto::*;
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{FromRow, PgPool, postgres::PgPoolOptions};
 use std::time::Duration;
 
 /// How long to wait for the database.
@@ -16,6 +16,30 @@ impl From<PgPool> for Db {
     fn from(pool: PgPool) -> Self {
         Self(pool)
     }
+}
+
+/// A user's row, without the picture itself.
+#[derive(FromRow)]
+struct UserRow {
+    id: i64,
+    name: String,
+    picture_id: Option<Vec<u8>>,
+    bot: bool,
+}
+
+impl From<UserRow> for User {
+    fn from(row: UserRow) -> Self {
+        Self {
+            id: UserId(row.id),
+            name: row.name,
+            picture: row.picture_id.and_then(picture_id),
+            bot: row.bot,
+        }
+    }
+}
+
+fn picture_id(id: Vec<u8>) -> Option<PictureId> {
+    id.try_into().ok().map(PictureId)
 }
 
 /// A user, as logging in needs it.
@@ -53,21 +77,67 @@ impl Db {
         Ok(id.map(|id| User {
             id: UserId(id),
             name: name.to_owned(),
+            picture: None,
+            bot: false,
         }))
     }
 
+    /// The server's own user, by this name from now on.
+    pub async fn bot(&self, name: &str) -> Result<User> {
+        let renamed = "UPDATE users SET name = $1 WHERE bot RETURNING id, name, picture_id, bot";
+        let renamed: Option<UserRow> = sqlx::query_as(renamed)
+            .bind(name)
+            .fetch_optional(&self.0)
+            .await?;
+        if let Some(bot) = renamed {
+            return Ok(bot.into());
+        }
+        // (No password has this hash.)
+        let new = "INSERT INTO users (name, password, bot) VALUES ($1, '', true)
+             RETURNING id, name, picture_id, bot";
+        let new: UserRow = sqlx::query_as(new).bind(name).fetch_one(&self.0).await?;
+        Ok(new.into())
+    }
+
+    /// Changes a user's picture. Returns what it's known by.
+    pub async fn set_picture(
+        &self,
+        user: UserId,
+        picture: Option<&[u8]>,
+    ) -> Result<Option<PictureId>> {
+        let set = "UPDATE users SET picture = $2 WHERE id = $1 RETURNING picture_id";
+        let id: Option<Vec<u8>> = sqlx::query_scalar(set)
+            .bind(user.0)
+            .bind(picture)
+            .fetch_one(&self.0)
+            .await?;
+        Ok(id.and_then(picture_id))
+    }
+
+    /// The picture that someone has.
+    pub async fn picture(&self, id: PictureId) -> Result<Option<Vec<u8>>> {
+        let picture = "SELECT picture FROM users WHERE picture_id = $1 LIMIT 1";
+        let picture = sqlx::query_scalar(picture).bind(&id.0[..]);
+        Ok(picture.fetch_optional(&self.0).await?.flatten())
+    }
+
     pub async fn account(&self, name: &str) -> Result<Option<Account>> {
-        let row: Option<(i64, String, String)> =
-            sqlx::query_as("SELECT id, name, password FROM users WHERE lower(name) = lower($1)")
-                .bind(name)
-                .fetch_optional(&self.0)
-                .await?;
-        Ok(row.map(|(id, name, password)| Account {
-            user: User {
-                id: UserId(id),
-                name,
-            },
-            password,
+        #[derive(FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            user: UserRow,
+            password: String,
+        }
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT id, name, picture_id, bot, password FROM users
+             WHERE lower(name) = lower($1) AND NOT bot",
+        )
+        .bind(name)
+        .fetch_optional(&self.0)
+        .await?;
+        Ok(row.map(|row| Account {
+            user: row.user.into(),
+            password: row.password,
         }))
     }
 
@@ -127,8 +197,17 @@ impl Db {
         before: Option<MessageId>,
     ) -> Result<(Vec<Message>, bool)> {
         // One more than a page tells whether there are more.
-        let rows: Vec<(i64, i64, String, i64, String)> = sqlx::query_as(
-            "SELECT m.id, u.id, u.name, (extract(epoch FROM m.sent) * 1000)::bigint, m.body
+        #[derive(FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            author: UserRow,
+            message: i64,
+            sent_ms: i64,
+            body: String,
+        }
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT u.id, u.name, u.picture_id, u.bot, m.id AS message, m.body,
+                (extract(epoch FROM m.sent) * 1000)::bigint AS sent_ms
              FROM messages m JOIN users u ON u.id = m.author
              WHERE m.channel = $1 AND m.id < $2
              ORDER BY m.id DESC LIMIT $3",
@@ -139,15 +218,12 @@ impl Db {
         .fetch_all(&self.0)
         .await?;
         let more = rows.len() > HISTORY_PAGE;
-        let message = |(id, author, name, sent_ms, body)| Message {
-            id: MessageId(id),
+        let message = |row: Row| Message {
+            id: MessageId(row.message),
             channel,
-            author: User {
-                id: UserId(author),
-                name,
-            },
-            sent_ms,
-            body,
+            author: row.author.into(),
+            sent_ms: row.sent_ms,
+            body: row.body,
         };
         let mut messages: Vec<_> = rows.into_iter().take(HISTORY_PAGE).map(message).collect();
         messages.reverse();

@@ -1,14 +1,17 @@
 # koeyo
 
-Text channels, voice channels and screen sharing. Everything goes through one server.
+Text channels, voice channels, screen sharing, and a bot that plays music from Spotify.
+Everything goes through one server.
 
 - `client`: the app, for Windows so far. Its window is in [Slint](https://slint.dev)
   (`client/ui`).
-- `server`: passes messages on, and keeps them and the accounts in PostgreSQL.
+- `server`: passes messages on, and keeps them and the accounts in PostgreSQL. The music bot
+  is part of it (`server/src/music`).
 - `common`: what both agree on: the messages (`proto.rs`), how they're written (`wire.rs`),
   what's said (`voice.rs`) and shared (`video.rs`, `sound.rs`), and the QUIC connections
   (`net.rs`).
 - `screen`: captures windows and screens, encodes and decodes them on the GPU, and shows them.
+- `website`: the page that others get the client from.
 
 ## Voice
 
@@ -41,6 +44,50 @@ others there choose to watch. Nothing is captured while nobody does.
   (`screen/src/share`).
 - **Sound** is that of the window's app, or all there is except koeyo's (`screen/src/sound.rs`),
   as Opus in stereo at 128 kbit/s.
+- **Game mode**, which the one who shares chooses, sends every picture that the screen shows
+  (up to 240 a second), and has the GPU do koeyo's work before the game's
+  (`screen/src/share/head_start.rs`). A game that keeps the GPU busy otherwise makes each
+  picture wait for the game's frame. Sharing a window that took an RTX 3070 19 ms a frame, 47 of
+  its 53 frames a second went out instead of 39, and 20 ms from screen to screen instead of 28;
+  at 125 frames a second, 110 instead of 92. The game lost 1 to 3 % of its frames.
+
+## Pictures
+
+Everyone may choose a picture, by clicking their own in the corner at the bottom left. The
+client makes it a square of 256 pixels at most, and sends it as a JPEG, or as a WebP if it's
+see-through. The server keeps it in the database, and clients keep each that they get in their
+cache folder, by its hash, so that it's only sent once.
+
+The server's own picture, which shows beside its name, is `icon.webp`, `icon.png` or `icon.jpg`
+in its data folder, if there's one: at most 96 KB, like everyone's.
+
+## The music bot
+
+In any text channel, `/play` and a song's name, or a link to a song, an album or a playlist,
+has the bot join the voice channel that whoever said so is in and play it there. `s.play`
+works too. The others:
+
+| Command | Also | |
+|---|---|---|
+| `/play <song>` | `/piss` | Queue a song, album or playlist: a name, or a Spotify or other music link |
+| `/playnext <song>` | `/playtop` | Queue a song to play next |
+| `/skip` | `/next`, `/nah` | Skip the current song |
+| `/pause`, `/resume` | `/stop`, `/continue` | |
+| `/queue` | `/q` | Show the queue |
+| `/remove <position>` | `/rm` | Remove a song by its number in the queue; 0 skips the current song |
+| `/clear`, `/shuffle` | `/clean`, `/mix` | |
+| `/join`, `/leave` | `/j`, `/hop-in`, `/quit`, `/dip` | |
+| `/help` | `/h`, `/commands` | |
+
+It plays to everyone in its voice channel as Opus in stereo at 192 kbit/s, as loud as each of
+them wants it (right-click it). It leaves once nobody's been with it for ten minutes.
+
+It plays from a Spotify Premium account, with [librespot](https://github.com/librespot-org/librespot).
+The server finds the account in `spotify/credentials.json` in its data folder, as librespot
+keeps it (librespot's `--cache` folder, after logging in once), and there's no bot without it.
+Links to other music services are turned into Spotify's by [MusicLink](https://musiclink.one), with
+the key in `KOEYO_MUSICLINK_KEY`; without one, the bot only takes Spotify's links.
+`KOEYO_BOT_NAME` is what the bot is called (`kun-bot` unless it's set).
 
 ## Running it
 
@@ -103,6 +150,16 @@ has little to do: ten at 20 Mbit/s each took 18 % of one core of an ARM server.
 `sudo cat /etc/koeyo/server.env` shows the sign-up password, for those who may have an account.
 To change it, edit that file and restart the server. Accounts that exist aren't affected.
 
+For the server's picture and the music bot:
+
+```sh
+sudo install -o koeyo -m 600 icon.webp /var/lib/koeyo/
+sudo install -d -o koeyo -m 700 /var/lib/koeyo/spotify
+sudo install -o koeyo -m 600 credentials.json /var/lib/koeyo/spotify/
+echo "KOEYO_MUSICLINK_KEY=…" | sudo tee -a /etc/koeyo/server.env > /dev/null
+sudo systemctl restart koeyo-server
+```
+
 To update it, build and install it again, then `sudo systemctl restart koeyo-server`. When the
 version in `common/src/proto.rs` changed, the clients have to be updated too.
 
@@ -115,4 +172,32 @@ proxies for websites, such as Cloudflare's, don't pass UDP on. Back up the datab
 ```powershell
 $env:DATABASE_URL = "postgres://koeyo:choose-one@localhost/koeyo"
 cargo test --workspace
+```
+
+## The website
+
+<https://koeyo.rustychads.com> is a page with the client to download, how to join, and the
+server's fingerprint. nginx serves it from `/var/www/koeyo`. Clients connect to
+`koeyo-app.rustychads.com`, whose DNS record has to be "DNS only" at Cloudflare: its proxy
+doesn't pass on what they send. The website's may be proxied.
+
+To publish a new version of the page or the client, from Git Bash on Windows (with Node.js):
+
+```sh
+website/publish.sh             # or with --dry-run, to only have it in target/website
+```
+
+When the version in `common/src/proto.rs` changed, update the server along with it. Should
+the server's identity ever change, change the fingerprint in `website/index.html` too.
+
+It was set up once, on the server:
+
+```sh
+for name in koeyo koeyo-app; do
+    sudo certbot certonly --nginx -d $name.rustychads.com --deploy-hook 'systemctl reload nginx'
+done
+sudo install -d -o "$USER" /var/www/koeyo
+sudo install -m 644 website/nginx.conf /etc/nginx/sites-available/koeyo
+sudo ln -s /etc/nginx/sites-available/koeyo /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
 ```

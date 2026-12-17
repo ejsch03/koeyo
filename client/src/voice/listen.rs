@@ -64,6 +64,13 @@ impl Listener {
         speaker.add(packet, self.clock);
     }
 
+    /// What to multiply someone's voice with, who said something before.
+    pub fn set_level(&mut self, who: SessionId, level: f32) {
+        if let Some(speaker) = self.speakers.get_mut(&who) {
+            speaker.set_level(level);
+        }
+    }
+
     pub fn forget(&mut self, who: SessionId) {
         self.speakers.remove(&who);
     }
@@ -136,6 +143,9 @@ struct Speaker {
     delay: i64,
     /// The share of packets that are missing when they're needed.
     loss: f32,
+    /// What it's multiplied with now, and what with soon.
+    level: f32,
+    wanted_level: f32,
 }
 
 impl Speaker {
@@ -152,6 +162,8 @@ impl Speaker {
             early: VecDeque::new(),
             delay: FRAME as i64 * 2,
             loss: 0.0,
+            level: 1.0,
+            wanted_level: 1.0,
         }
     }
 
@@ -222,12 +234,22 @@ impl Speaker {
         self.delay = delay.clamp(FRAME as i64 / 2, LONGEST_DELAY);
     }
 
+    fn set_level(&mut self, level: f32) {
+        self.wanted_level = level;
+        if !matches!(self.phase, Phase::Playing { .. }) && self.ready.is_empty() {
+            self.level = level; // nothing is heard that it could cut
+        }
+    }
+
     /// Adds what this person says to `out`.
     fn play(&mut self, out: &mut [f32], now: i64) {
         while self.ready.len() < out.len() && self.prepare(now) {}
         let count = self.ready.len().min(out.len());
         for (out, sample) in out.iter_mut().zip(self.ready.drain(..count)) {
-            *out += sample;
+            // In steps too small to hear.
+            let step = self.wanted_level - self.level;
+            self.level += step.clamp(-1.0 / SEAM as f32, 1.0 / SEAM as f32);
+            *out += sample * self.level;
         }
     }
 
@@ -638,6 +660,42 @@ mod tests {
             listener.add(ZOE, packet);
         }
         assert_eq!(listener.speakers[&ZOE].waiting.len(), MOST_WAITING);
+    }
+
+    #[test]
+    fn voices_are_as_loud_as_wanted_without_clicks() {
+        let loudest = |level: f32| {
+            let mut listener = Listener::default();
+            let mut heard: Vec<f32> = Vec::new();
+            for (_, packet) in voice(50, 0) {
+                listener.add(ZOE, packet);
+                listener.set_level(ZOE, level);
+                let mut out = [0.0; FRAME];
+                listener.play(&mut out);
+                heard.extend(out);
+            }
+            heard.iter().fold(0.0, |most: f32, s| most.max(s.abs()))
+        };
+        let (full, half) = (loudest(1.0), loudest(0.5));
+        assert!(
+            full > 0.1 && (half / full - 0.5).abs() < 0.01,
+            "{full} {half}"
+        );
+        assert_eq!(loudest(0.0), 0.0, "not even the start is heard");
+
+        // It changes over 5 ms.
+        let mut speaker = Speaker::new();
+        speaker.phase = Phase::Playing {
+            next: 0,
+            missing: 0,
+            awaited: 0,
+        };
+        speaker.ready = vec![1.0; FRAME].into();
+        speaker.set_level(0.0);
+        let mut out = [0.0; FRAME];
+        speaker.play(&mut out, 0);
+        assert!(out.windows(2).all(|w| (w[0] - w[1]).abs() < 0.01));
+        assert!(out[0] > 0.9 && out[SEAM + 1] == 0.0);
     }
 
     #[test]

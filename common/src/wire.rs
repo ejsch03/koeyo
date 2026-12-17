@@ -1,13 +1,14 @@
 //! Messages on a QUIC stream: each is its length (32 bits, little-endian), then itself in
 //! [postcard](https://postcard.jamesmunns.com/wire-format)'s encoding.
 
+use crate::proto::MAX_PICTURE;
 use bytes::{Buf, Bytes, BytesMut};
 use quinn::{ReadError, RecvStream};
 use serde::{Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
 
-/// The longest message a client may send...
-pub const MAX_TO_SERVER: usize = 32 * 1024;
+/// The longest message a client may send: one with a picture...
+pub const MAX_TO_SERVER: usize = MAX_PICTURE + 1024;
 
 /// ...and a server: a page of history with the longest messages fits.
 pub const MAX_TO_CLIENT: usize = 1024 * 1024;
@@ -101,6 +102,8 @@ mod tests {
             author: User {
                 id: UserId(3),
                 name: "zoe".into(),
+                picture: None,
+                bot: false,
             },
             sent_ms: 1_765_843_200_000,
             body: body.into(),

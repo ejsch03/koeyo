@@ -1,5 +1,5 @@
-//! The sound of what's shared: turning what's recorded into packets, and those into what the
-//! speakers play.
+//! The sound of what's shared, and the bot's music: turning their packets into what the speakers
+//! play.
 //!
 //! Packets are held back as those of voices are (see [`super::listen`]). But voices pause, and
 //! can be cut where they repeat themselves, and music doesn't. So when it's held back for longer
@@ -8,92 +8,14 @@
 use super::listen::{SEAM, go_on};
 use bytes::Bytes;
 use koeyo_common::{
-    sound::{CHANNELS, FRAME, MAX_OPUS, Packet},
+    sound::{CHANNELS, FRAME, Packet},
     voice::RATE,
 };
-use ropus::{Application, Bitrate, Channels, DecodeMode, Decoder, Encoder};
+use ropus::{Channels, DecodeMode, Decoder};
 use std::{
     collections::{BTreeMap, VecDeque},
     mem,
 };
-
-/// In bits per second. Music sounds as it did with that, to most people.
-const BITRATE: u32 = 128_000;
-
-/// With more than this share of packets lost, each has the one before it too.
-const LOSSY: f32 = 0.002;
-
-/// After so many silent frames, nothing is sent.
-const SILENT_FRAMES: u32 = 20;
-
-/// Nobody hears what's not louder than this.
-const SILENT: f32 = 1e-5;
-
-/// Turns what's recorded into packets.
-pub struct Recorder {
-    encoder: Encoder,
-    /// Left and right in turn.
-    frame: Vec<f32>,
-    time: u16,
-    before: Bytes,
-    /// How many silent ones there were in a row.
-    silent: u32,
-}
-
-impl Recorder {
-    pub fn new() -> Self {
-        let encoder = Encoder::builder(RATE as u32, Channels::Stereo, Application::Audio)
-            .bitrate(Bitrate::try_bits(BITRATE).expect("Opus has this bitrate"))
-            .build()
-            .expect("these settings go together");
-        Self {
-            encoder,
-            frame: Vec::with_capacity(FRAME * CHANNELS),
-            time: 0,
-            before: Bytes::new(),
-            silent: SILENT_FRAMES,
-        }
-    }
-
-    /// Takes samples, left and right in turn, and passes the packets that they fill to `send`.
-    /// This share of packets gets `lost`.
-    pub fn hear(&mut self, mut samples: &[f32], lost: f32, mut send: impl FnMut(Packet)) {
-        while !samples.is_empty() {
-            let room = FRAME * CHANNELS - self.frame.len();
-            let (some, rest) = samples.split_at(room.min(samples.len()));
-            self.frame.extend(some);
-            samples = rest;
-            if self.frame.len() < FRAME * CHANNELS {
-                return;
-            }
-            let packet = self.encode(lost);
-            self.frame.clear();
-            packet.map(&mut send);
-        }
-    }
-
-    /// Encodes the frame, unless it has been silent for a while.
-    fn encode(&mut self, lost: f32) -> Option<Packet> {
-        let time = self.time;
-        self.time = time.wrapping_add(1);
-        let is_silent = self.frame.iter().all(|sample| sample.abs() <= SILENT);
-        self.silent = if is_silent { self.silent + 1 } else { 0 };
-        if self.silent > SILENT_FRAMES {
-            self.before = Bytes::new();
-            return None;
-        }
-        let mut opus = [0; MAX_OPUS];
-        let length = self.encoder.encode_float(&self.frame, &mut opus);
-        debug_assert!(length.is_ok(), "{length:?}");
-        let opus = Bytes::copy_from_slice(&opus[..length.unwrap_or(0)]);
-        let before = mem::replace(&mut self.before, opus.clone());
-        Some(Packet {
-            time,
-            opus,
-            before: if lost > LOSSY { before } else { Bytes::new() },
-        })
-    }
-}
 
 /// The packets that tell what the connection is like: the last 5 seconds.
 const REMEMBERED: usize = 500;
@@ -388,6 +310,7 @@ fn between([a, b, c, d]: [f32; 4], at: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use koeyo_common::sound::{BITRATE, Recorder, SILENT_FRAMES};
 
     /// 440 Hz on the left, 660 on the right, for so many frames.
     fn tones(frames: usize) -> Vec<f32> {
@@ -403,7 +326,7 @@ mod tests {
     fn packets(samples: &[f32], lost: f32) -> Vec<Packet> {
         let mut packets = Vec::new();
         // In pieces as they may come.
-        let mut recorder = Recorder::new();
+        let mut recorder = Recorder::new(BITRATE);
         for piece in samples.chunks(334) {
             recorder.hear(piece, lost, |packet| packets.push(packet));
         }

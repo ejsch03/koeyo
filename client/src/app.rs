@@ -2,16 +2,22 @@
 //! the window's thread.
 
 use crate::{
-    AppWindow, ChannelRow, Devices, MessageRow, Page,
-    log::{Change, Log},
-    net::{Command, Event, Login},
+    AppWindow, ChannelRow, CommandRow, Devices, MessageRow, Page, PersonRow,
+    log::{self, Change, Log},
+    net::{self, Command, Event, Login},
+    pictures::{self, BADGE, LARGE, Pictures},
     rooms::Rooms,
-    settings::Settings,
+    settings::{LOUDEST, Person, Settings},
     stage::Stage,
     voice,
 };
-use koeyo_common::{net::Fingerprint, proto::*};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
+use koeyo_common::{
+    net::Fingerprint,
+    proto::{self, *},
+};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
+};
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc, thread, time::Duration};
 use tokio::sync::{
     mpsc::{UnboundedReceiver, UnboundedSender},
@@ -32,6 +38,9 @@ struct App {
     entry: Option<Entry>,
     chat: Option<Chat>,
     stage: Stage,
+    pictures: Rc<RefCell<Pictures>>,
+    /// Whose volume the user adjusts.
+    person: Option<SessionId>,
     /// Whether the user wants to be heard and to hear, in whatever voice channel.
     muted: bool,
     deafened: bool,
@@ -49,6 +58,16 @@ struct Entry {
 
 /// What the server told.
 struct Chat {
+    /// Its fingerprint.
+    server: String,
+    me: User,
+    /// Its picture.
+    icon: Option<PictureId>,
+    /// What may be typed for the bot to do something, and which of those are suggested for
+    /// what's typed, after what it starts with.
+    commands: Vec<proto::Command>,
+    suggested: (String, Vec<usize>),
+    pictures: Rc<RefCell<Pictures>>,
     rooms: Rooms,
     /// Those for text.
     channels: Vec<Channel>,
@@ -79,11 +98,13 @@ pub fn start(
     let app = Rc::new(RefCell::new(App {
         window: window.as_weak(),
         stage: Stage::new(window.as_weak(), commands.clone(), settings.screen),
+        pictures: Rc::new(RefCell::new(Pictures::new(pictures_folder()))),
         commands,
         settings,
         path,
         entry: None,
         chat: None,
+        person: None,
         muted: false,
         deafened: false,
         microphones: Vec::new(),
@@ -143,14 +164,34 @@ pub fn start(
     window.on_stream_moved(move || on.borrow().stage.place());
     let on = app.clone();
     window.on_toggle_full(move || on.borrow().stage.toggle_full());
-    let (on, saving) = (app.clone(), Timer::default());
-    window.on_set_volume(move |volume| {
-        on.borrow_mut().stage.set_volume(volume);
-        // Once the slider stays where it is.
+    // Once a slider stays where it is.
+    let (on, saving) = (app.clone(), Rc::new(Timer::default()));
+    let save_soon = move || {
         let on = on.clone();
         saving.start(TimerMode::SingleShot, SAVE_AFTER, move || {
             on.borrow_mut().change(|_| {});
         });
+    };
+    let (on, save) = (app.clone(), save_soon.clone());
+    window.on_set_volume(move |volume| {
+        on.borrow_mut().stage.set_volume(volume);
+        save();
+    });
+    let on = app.clone();
+    window.on_show_person(move |session| on.borrow_mut().show_person(session));
+    let on = app.clone();
+    window.on_close_person(move || on.borrow_mut().close_person());
+    let (on, save) = (app.clone(), save_soon.clone());
+    window.on_set_person_volume(move |volume| {
+        let volume = u32::try_from(volume).unwrap_or(0).min(LOUDEST);
+        on.borrow_mut()
+            .change_person(|person| person.volume = volume);
+        save();
+    });
+    let on = app.clone();
+    window.on_set_person_muted(move |muted| {
+        on.borrow_mut().change_person(|person| person.muted = muted);
+        save_soon();
     });
     let (on, weak) = (app.clone(), window.as_weak());
     window.on_set_stream_quality(move |lines| {
@@ -180,6 +221,20 @@ pub fn start(
     window.on_set_share_sound(move |with| {
         on.borrow_mut().change(|stage| stage.set_share_sound(with));
     });
+    let on = app.clone();
+    window.on_set_share_game(move |game| {
+        on.borrow_mut().change(|stage| stage.set_share_game(game));
+    });
+    let on = app.clone();
+    window.on_choose_picture(move || choose_picture(on.clone()));
+    let on = app.clone();
+    window.on_remove_picture(move || {
+        on.borrow().command(Command::Tell(ToServer::SetPicture(None)));
+    });
+    let on = app.clone();
+    window.on_edited(move |typed| on.borrow_mut().suggest(&typed));
+    let on = app.clone();
+    window.on_complete(move |index| on.borrow_mut().complete(index).into());
     // Others open files, or who knows what programs.
     window.on_is_web_link(|link| {
         let link = link.to_lowercase();
@@ -190,6 +245,41 @@ pub fn start(
     slint::spawn_local(async move {
         while let Some(event) = events.recv().await {
             app.borrow_mut().hear(event);
+        }
+    })
+    .expect("this is the window's thread");
+}
+
+/// Where pictures are kept.
+fn pictures_folder() -> Option<PathBuf> {
+    Some(dirs::cache_dir()?.join("koeyo").join("pictures"))
+}
+
+/// Lets the user choose their picture, and sends it once it's made into one.
+fn choose_picture(app: Rc<RefCell<App>>) {
+    let window = app.borrow().window();
+    if window.get_picture_busy() {
+        return;
+    }
+    window.set_picture_busy(true);
+    let dialog = rfd::FileDialog::new()
+        .set_title("Choose your picture")
+        .add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "gif"])
+        .set_parent(&window.window().window_handle());
+    let (tell, told) = oneshot::channel();
+    thread::spawn(move || {
+        let chosen = dialog.pick_file().map(|path| pictures::prepare(&path));
+        let _ = tell.send(chosen);
+    });
+    slint::spawn_local(async move {
+        let chosen = told.await.ok().flatten();
+        let mut app = app.borrow_mut();
+        app.window().set_picture_busy(false);
+        match chosen {
+            Some(Ok(picture)) => app.set_picture(picture),
+            // (What's under that is for developers.)
+            Some(Err(e)) => app.window().set_notice(e.to_string().into()),
+            None => {}
         }
     })
     .expect("this is the window's thread");
@@ -296,6 +386,59 @@ impl App {
         }
     }
 
+    /// The user wants someone else louder or quieter, or not at all.
+    fn show_person(&mut self, session: i32) {
+        let (Some(chat), Ok(session)) = (&self.chat, u16::try_from(session)) else {
+            return;
+        };
+        let Some(member) = chat.rooms.other(SessionId(session)) else {
+            return;
+        };
+        let Person { volume, muted } = self.settings.person(&chat.server, member.user.id);
+        let window = self.window();
+        window.set_person(PersonRow {
+            name: member.user.name.as_str().into(),
+            volume: volume.min(LOUDEST) as i32,
+            muted,
+        });
+        window.set_person_shown(true);
+        self.person = Some(member.session);
+    }
+
+    fn close_person(&mut self) {
+        if self.person.take().is_some() {
+            self.window().set_person_shown(false);
+        }
+    }
+
+    /// Changes how the one sounds whom the window shows.
+    fn change_person(&mut self, change: impl FnOnce(&mut Person)) {
+        let window = self.window();
+        let Some(chat) = &mut self.chat else { return };
+        let Some(member) = self.person.and_then(|who| chat.rooms.other(who)) else {
+            return;
+        };
+        let who = member.user.id;
+        let mut person = self.settings.person(&chat.server, who);
+        change(&mut person);
+        self.settings.set_person(&chat.server, who, person);
+        chat.rooms.silence(who, person.muted);
+        window.set_person(PersonRow {
+            volume: person.volume as i32,
+            muted: person.muted,
+            ..window.get_person()
+        });
+        self.command(Command::Level(who, person.level()));
+    }
+
+    /// Whoever the window shows may have left.
+    fn check_person(&mut self) {
+        let there = |who| self.chat.as_ref()?.rooms.other(who);
+        if self.person.is_some_and(|who| there(who).is_none()) {
+            self.close_person();
+        }
+    }
+
     /// Who's where changed, or who shares something, or whether the user hears.
     fn update_stage(&mut self) {
         if let Some(chat) = &mut self.chat {
@@ -306,6 +449,7 @@ impl App {
     /// Goes back to the form, with `error` if it isn't empty.
     fn back(&mut self, error: &str) {
         self.stage.end();
+        self.close_person();
         (self.entry, self.chat) = (None, None);
         let window = self.window();
         window.set_page(Page::Form);
@@ -316,12 +460,15 @@ impl App {
         window.set_room("".into());
         window.set_trouble("".into());
         window.set_audio_shown(false);
+        window.set_picture_shown(false);
+        window.set_suggestions(ModelRc::default());
+        window.set_server_icon(Image::default());
         window.set_error(error.into());
     }
 
     fn log_in(&mut self, register: bool) {
         let window = self.window();
-        let address = window.get_address().trim().to_owned();
+        let address = net::bare(&window.get_address()).to_owned();
         let credentials = Credentials {
             name: window.get_name().trim().to_owned(),
             password: window.get_password().into(),
@@ -407,10 +554,17 @@ impl App {
                 session,
                 channels,
                 in_voice,
+                icon,
+                commands,
             }) => {
+                let mut pictures = self.pictures.borrow_mut();
+                pictures.scale = self.window().window().scale_factor();
+                pictures.start_over();
+                drop(pictures);
                 let voice = |c: &Channel| c.kind == ChannelKind::Voice;
                 let (voice, text) = channels.into_iter().partition(voice);
-                self.welcome(&you, text, Rooms::new(session, voice, in_voice));
+                let rooms = Rooms::new(session, voice, in_voice, self.pictures.clone());
+                self.welcome(you, text, rooms, icon, commands);
             }
             Event::Talks(who, talks) => {
                 if let Some(chat) = &mut self.chat {
@@ -427,9 +581,79 @@ impl App {
             Event::Watches(sharer, event) => self.stage.see(sharer, event),
             Event::Heard(message) => self.hear_chat(message),
         }
+        for id in self.pictures.borrow_mut().wanted() {
+            self.command(Command::Tell(ToServer::GetPicture(id)));
+        }
     }
 
-    fn welcome(&mut self, you: &User, channels: Vec<Channel>, rooms: Rooms) {
+    /// Shows the user's own picture, and the server's.
+    fn show_pictures(&self) {
+        let Some(chat) = &self.chat else { return };
+        let window = self.window();
+        let mut pictures = self.pictures.borrow_mut();
+        let (initial, color) = log::looks(&chat.me);
+        window.set_my_initial(initial);
+        window.set_my_color(color);
+        window.set_my_picture(pictures.image(chat.me.picture, BADGE));
+        window.set_my_large_picture(pictures.image(chat.me.picture, LARGE));
+        window.set_server_icon(pictures.image(chat.icon, BADGE));
+    }
+
+    /// The user chose a picture, which is ready to be sent.
+    fn set_picture(&mut self, picture: Vec<u8>) {
+        if self.chat.is_none() {
+            return;
+        }
+        // It shows as soon as the server says it's theirs.
+        let id = PictureId::of(&picture);
+        self.pictures.borrow_mut().arrived(id, Some(picture.clone()));
+        self.command(Command::Tell(ToServer::SetPicture(Some(picture))));
+    }
+
+    /// Suggests the commands that what's typed may become.
+    fn suggest(&mut self, typed: &str) {
+        let window = self.window();
+        let Some(chat) = &mut self.chat else { return };
+        let suggested = suggestions(&chat.commands, typed);
+        if suggested == chat.suggested {
+            return;
+        }
+        let row = |&i: &usize| {
+            let command: &proto::Command = &chat.commands[i];
+            CommandRow {
+                name: command.name.as_str().into(),
+                takes: command.takes.as_deref().unwrap_or_default().into(),
+                about: command.about.as_str().into(),
+            }
+        };
+        let rows: Vec<_> = suggested.1.iter().map(row).collect();
+        window.set_suggestions(ModelRc::new(VecModel::from(rows)));
+        chat.suggested = suggested;
+    }
+
+    /// What's typed once it's one of the suggested commands.
+    fn complete(&mut self, index: i32) -> String {
+        let window = self.window();
+        let Some(chat) = &mut self.chat else {
+            return String::new();
+        };
+        let (start, suggested) = std::mem::take(&mut chat.suggested);
+        window.set_suggestions(ModelRc::default());
+        let command = usize::try_from(index).ok().and_then(|i| suggested.get(i));
+        match command {
+            Some(&i) => format!("{start}{} ", chat.commands[i].name),
+            None => start,
+        }
+    }
+
+    fn welcome(
+        &mut self,
+        you: User,
+        channels: Vec<Channel>,
+        mut rooms: Rooms,
+        icon: Option<PictureId>,
+        commands: Vec<proto::Command>,
+    ) {
         let Some(entry) = self.entry.take() else {
             return;
         };
@@ -439,8 +663,15 @@ impl App {
         window.set_password("".into());
         window.set_sign_up_password("".into());
         window.set_busy(false);
+        // (It's known since before the password was sent.)
+        let server = self.settings.server(&entry.address).ok().flatten();
+        let server = server.map_or_else(String::new, |fingerprint| fingerprint.to_string());
         (self.settings.address, self.settings.name) = (entry.address, entry.name);
         self.save();
+        for (who, person) in self.settings.people(&server) {
+            rooms.silence(who, person.muted);
+            self.command(Command::Level(who, person.level()));
+        }
 
         let row = |channel: &Channel| ChannelRow {
             name: channel.name.as_str().into(),
@@ -452,6 +683,12 @@ impl App {
         window.set_channels(ModelRc::from(channel_rows.clone()));
         window.set_messages(ModelRc::from(message_rows.clone()));
         self.chat = Some(Chat {
+            server,
+            me: you,
+            icon,
+            commands,
+            suggested: Default::default(),
+            pictures: self.pictures.clone(),
             rooms,
             channels,
             logs: HashMap::new(),
@@ -460,6 +697,7 @@ impl App {
             message_rows,
         });
         window.set_page(Page::Chat);
+        self.show_pictures();
         self.pick(0);
     }
 
@@ -504,6 +742,7 @@ impl App {
         self.window().set_notice(notice.into());
         let Ok(body) = posted else { return false };
         self.command(Command::Tell(ToServer::Post { channel, body }));
+        self.suggest("");
         true
     }
 
@@ -570,7 +809,10 @@ impl App {
                 }
                 match change {
                     Change::None => {}
-                    Change::Added => chat.message_rows.extend(log.last_row()),
+                    Change::Added => {
+                        let row = log.last_row(&mut chat.pictures.borrow_mut());
+                        chat.message_rows.extend(row);
+                    }
                     Change::Changed => chat.show_all(&window),
                 }
                 window.invoke_follow();
@@ -603,15 +845,42 @@ impl App {
             ToClient::InVoice(member) => {
                 chat.rooms.entered(member);
                 chat.show_room(&window);
+                self.check_person();
                 self.update_stage();
             }
             ToClient::OutOfVoice(who) => {
                 chat.rooms.left(who);
                 chat.show_room(&window);
+                self.check_person();
                 self.update_stage();
             }
             ToClient::NotJoined(why) => {
                 window.set_notice(format!("You can't join. {why}").into());
+            }
+            ToClient::Changed(user) => {
+                chat.rooms.changed(&user);
+                let current = chat.shown();
+                let mut shown = false;
+                for (channel, log) in &mut chat.logs {
+                    shown |= log.changed(&user) && Some(*channel) == current;
+                }
+                if shown {
+                    chat.refresh();
+                }
+                if user.id == chat.me.id {
+                    chat.me = user;
+                    self.show_pictures();
+                }
+            }
+            ToClient::Picture { id, content } => {
+                if chat.pictures.borrow_mut().arrived(id, content) {
+                    chat.rooms.show();
+                    chat.refresh();
+                    self.show_pictures();
+                }
+            }
+            ToClient::PictureRefused(why) => {
+                window.set_notice(format!("Your picture wasn't changed. {why}").into());
             }
             // (The network's thread sees to who watches.)
             ToClient::Welcome { .. }
@@ -657,18 +926,33 @@ impl Chat {
 
     /// Shows the channel's messages anew.
     fn show_all(&mut self, window: &AppWindow) {
+        let pictures = self.pictures.clone();
         let log = self.log();
-        let rows: Vec<_> = log.rows().collect();
+        let rows = log.rows(&mut pictures.borrow_mut());
         window.set_loaded(log.is_loaded());
         window.set_more(log.has_more());
         self.message_rows.set_vec(rows);
     }
 
+    /// Brings the messages that show up to date, where they changed.
+    fn refresh(&mut self) {
+        let (shown, pictures) = (self.message_rows.clone(), self.pictures.clone());
+        let rows = self.log().rows(&mut pictures.borrow_mut());
+        for (i, row) in rows.into_iter().enumerate() {
+            match shown.row_data(i) {
+                Some(before) if before == row => {}
+                Some(_) => shown.set_row_data(i, row),
+                None => shown.push(row),
+            }
+        }
+    }
+
     /// Shows that many messages before the others, which stay where they are.
     fn show_older(&mut self, window: &AppWindow, added: usize) {
-        let shown = self.message_rows.clone();
+        let (shown, pictures) = (self.message_rows.clone(), self.pictures.clone());
         let log = self.log();
-        for (i, row) in log.rows().take(added + 1).enumerate() {
+        let rows = log.rows(&mut pictures.borrow_mut());
+        for (i, row) in rows.into_iter().take(added + 1).enumerate() {
             match i < added {
                 true => shown.insert(i, row),
                 // What was the first isn't anymore, so it may show differently.
@@ -680,9 +964,50 @@ impl Chat {
     }
 }
 
+/// The commands that what's typed may become, and what they start with: `/` or the prefix.
+fn suggestions(commands: &[proto::Command], typed: &str) -> (String, Vec<usize>) {
+    let prefixed = || {
+        let (start, rest) = typed.split_at_checked(PREFIX.len())?;
+        start.eq_ignore_ascii_case(PREFIX).then_some((PREFIX, rest))
+    };
+    let started = typed.strip_prefix('/').map(|rest| ("/", rest));
+    let Some((start, word)) = started.or_else(prefixed) else {
+        return Default::default();
+    };
+    // Once there's more than the command, it's known.
+    if word.chars().any(char::is_whitespace) {
+        return Default::default();
+    }
+    let word = word.to_lowercase();
+    let commands = commands.iter().enumerate();
+    let found = commands.filter(|(_, command)| command.name.starts_with(&word));
+    let found: Vec<_> = found.map(|(i, _)| i).collect();
+    match found.is_empty() {
+        true => Default::default(),
+        false => (start.to_owned(), found),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_are_suggested_while_they_are_typed() {
+        let command = |name: &str| proto::Command {
+            name: name.into(),
+            takes: None,
+            about: String::new(),
+        };
+        let commands = [command("play"), command("playnext"), command("pause"), command("skip")];
+        let suggested = |typed| suggestions(&commands, typed);
+        assert_eq!(suggested("/"), ("/".into(), vec![0, 1, 2, 3]));
+        assert_eq!(suggested("/PL"), ("/".into(), vec![0, 1]));
+        assert_eq!(suggested("S.pa"), ("s.".into(), vec![2]));
+        for nothing in ["", "hi", "/play song", "/x", "s", "so. what"] {
+            assert_eq!(suggested(nothing), Default::default(), "{nothing}");
+        }
+    }
 
     #[test]
     fn chosen_devices_stay_chosen() {

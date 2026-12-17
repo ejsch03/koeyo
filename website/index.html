@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>koeyo: voice, text and screen sharing</title>
+<meta name="description" content="A small, fast Windows app to talk, write and share your screen with friends.">
+<meta name="theme-color" content="#15161c">
+<meta property="og:type" content="website">
+<meta property="og:title" content="koeyo">
+<meta property="og:description" content="Talk, write and share your screen with friends.">
+<meta property="og:url" content="https://koeyo.rustychads.com/">
+<meta property="og:image" content="https://koeyo.rustychads.com/preview.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://koeyo.rustychads.com/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css?v={{V}}">
+<script src="copy.js?v={{V}}" defer></script>
+</head>
+<body>
+<header class="wrap top">
+  <a class="name" href="/"><img src="icon.svg" alt="" width="28" height="28">koeyo</a>
+  <a class="quiet" href="#start">Getting started</a>
+</header>
+
+<main>
+  <section class="wrap hero">
+    <h1>Talk, write and share your screen with friends</h1>
+    <p>koeyo is a small, fast Windows app with voice channels, text channels and smooth screen sharing. It runs on a private server, so you need an invitation.</p>
+    <a class="download" href="koeyo.exe?v={{V}}" download="koeyo.exe">Download for Windows</a>
+    <p class="note">Version {{VERSION}}, {{DATE}}. {{MB}} MB, for Windows 10 or 11 (64-bit).</p>
+  </section>
+
+  <section class="wrap">
+    <img class="shot" src="koeyo.webp?v={{V}}" width="1922" height="1034" alt="koeyo's window: text and voice channels on the left, a shared screen in the middle, and the chat on the right.">
+  </section>
+
+  <section class="wrap parts">
+    <div>
+      <h2>Voice</h2>
+      <p>Clear sound with little delay. Echo and background noise are taken out, and everyone comes through equally loud.</p>
+    </div>
+    <div>
+      <h2>Screen sharing</h2>
+      <p>Share a window or a whole screen, with its sound, at up to 120 frames per second. The graphics card does the work, and each viewer gets the quality that their connection takes.</p>
+    </div>
+    <div>
+      <h2>Text</h2>
+      <p>Channels that keep everything that was written, next to whatever you're watching.</p>
+    </div>
+  </section>
+
+  <section class="wrap start" id="start">
+    <h2>Getting started</h2>
+    <ol>
+      <li>
+        <h3>Start koeyo.exe</h3>
+        <p>There's nothing to install. The file isn't signed, so Windows may say that it protected your PC: choose <b>More info</b>, then <b>Run anyway</b>.</p>
+      </li>
+      <li>
+        <h3>Make an account</h3>
+        <p>Choose <b>I'm new here</b>, and enter this server:</p>
+        <p class="copy"><code id="server">koeyo-app.rustychads.com</code><button type="button" data-copy="server" hidden>Copy</button></p>
+        <p>You get the sign-up password from whoever invited you. Your own password is up to you.</p>
+      </li>
+      <li>
+        <h3>Compare the fingerprint</h3>
+        <p>The first time, koeyo shows the server's fingerprint before it sends your password. It has to be this one:</p>
+        <p class="copy"><code>9a48-09ad-4134-9a4e-b2b0-1aa1-cde5-0c38-<wbr>bf7d-cb94-38e5-8ac0-ea11-83cc-2693-0dfb</code></p>
+      </li>
+    </ol>
+  </section>
+</main>
+
+<footer class="wrap">
+  <div>
+    <p>SHA-256 of koeyo.exe:<br><code>{{SHA256}}</code></p>
+    <p><a href="licenses.txt?v={{V}}">Licenses of what koeyo is made with</a></p>
+  </div>
+  <a class="slint" href="https://slint.dev"><img src="made-with-slint.svg" alt="Made with Slint" width="140" height="64"></a>
+</footer>
+</body>
+</html>

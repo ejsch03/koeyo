@@ -14,7 +14,7 @@ use cpal::{
 use koeyo_common::{
     net::send_soon,
     proto::*,
-    sound::CHANNELS,
+    sound::{self, CHANNELS},
     voice::{Packet, RATE},
 };
 use listen::{Listener, limit};
@@ -71,6 +71,8 @@ pub struct Voice {
     devices: Option<Devices>,
     /// Those who talk, and when they were last heard.
     talking: HashMap<SessionId, Instant>,
+    /// How loud the user wants someone, if not as they come.
+    levels: HashMap<UserId, f32>,
 }
 
 impl Voice {
@@ -84,6 +86,7 @@ impl Voice {
             audio,
             devices: None,
             talking: HashMap::new(),
+            levels: HashMap::new(),
         }
     }
 
@@ -131,6 +134,10 @@ impl Voice {
             self.fell_silent(who);
             if let Some(devices) = &self.devices {
                 devices.shared.listener.lock().unwrap().forget(who);
+                let mut music = devices.shared.music.lock().unwrap();
+                if music.as_ref().is_some_and(|(playing, _)| *playing == who) {
+                    *music = None;
+                }
             }
             return;
         }
@@ -141,6 +148,7 @@ impl Voice {
         match &self.devices {
             Some(devices) if self.here().is_some() => {
                 devices.shared.listener.lock().unwrap().forget_all();
+                *devices.shared.music.lock().unwrap() = None;
             }
             None if self.here().is_some() => {
                 let started = Devices::start(
@@ -175,24 +183,59 @@ impl Voice {
         self.audio = audio;
     }
 
+    /// What to multiply someone's voice with, from their next packet on.
+    pub fn set_level(&mut self, who: UserId, level: f32) {
+        self.levels.insert(who, level);
+    }
+
     /// Takes what someone says, as it came in a datagram.
     pub fn say(&mut self, from: SessionId, content: &Bytes) {
         let Some(packet) = Packet::decode(content) else {
             return;
         };
         // It may be from just before someone moved.
-        let theirs = self.members.get(&from).map(|m| m.channel);
-        let Some(devices) = &self.devices else { return };
-        if theirs.is_none() || theirs != self.here() || self.state.deafened {
+        let there = self.members.get(&from);
+        let there = there.filter(|member| Some(member.channel) == self.here());
+        let (Some(devices), Some(member)) = (&self.devices, there) else {
+            return;
+        };
+        if self.state.deafened {
             return;
         }
+        let level = self.levels.get(&member.user.id).copied().unwrap_or(1.0);
         let last = packet.last;
-        devices.shared.listener.lock().unwrap().add(from, packet);
+        let mut listener = devices.shared.listener.lock().unwrap();
+        listener.add(from, packet);
+        listener.set_level(from, level);
+        drop(listener);
         if last {
             self.fell_silent(from);
         } else if self.talking.insert(from, Instant::now()).is_none() {
             let _ = self.events.send(Event::Talks(from, true));
         }
+    }
+
+    /// Takes the bot's music, as it came in a datagram.
+    pub fn play_music(&mut self, from: SessionId, content: &Bytes) {
+        let Some(packet) = sound::Packet::decode(content) else {
+            return;
+        };
+        let there = self.members.get(&from);
+        let there = there.filter(|member| Some(member.channel) == self.here());
+        let (Some(devices), Some(bot)) = (&self.devices, there) else {
+            return;
+        };
+        if self.state.deafened {
+            return;
+        }
+        let level = self.levels.get(&bot.user.id).copied().unwrap_or(1.0);
+        let mut music = devices.shared.music.lock().unwrap();
+        if music.as_ref().is_none_or(|(playing, _)| *playing != from) {
+            *music = Some((from, Player::new()));
+        }
+        let (_, player) = music.as_mut().expect("it's there");
+        player.volume = level;
+        player.add(packet);
     }
 
     /// Plays the sound of what's watched as well.
@@ -232,6 +275,8 @@ struct Shared {
     listener: Mutex<Listener>,
     /// Who plays the sound of what's watched, if anything is.
     stream: Mutex<Option<Arc<Mutex<Player>>>>,
+    /// The bot's music, if it plays where the user is, and the bot's session.
+    music: Mutex<Option<(SessionId, Player)>>,
     /// Whether anyone else hears the user. If not, nothing is sent.
     audience: AtomicBool,
     /// What was played, for the echo canceller.
@@ -274,6 +319,7 @@ impl Devices {
             events,
             listener: Mutex::default(),
             stream: Mutex::default(),
+            music: Mutex::default(),
             audience: AtomicBool::default(),
             played: Mutex::default(),
             talker: Mutex::default(),
@@ -438,6 +484,10 @@ impl Keeper {
                 let mut stream = stream.lock().unwrap();
                 stream.play(&mut stereo);
                 stream.played(stereo.len());
+            }
+            if let Some((_, music)) = &mut *shared.music.lock().unwrap() {
+                music.play(&mut stereo);
+                music.played(stereo.len());
             }
             let frames = out.chunks_exact_mut(channels.into());
             for ((frame, mono), stereo) in frames.zip(&mut mono).zip(&stereo) {

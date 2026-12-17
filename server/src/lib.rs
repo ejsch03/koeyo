@@ -2,19 +2,22 @@
 
 mod auth;
 mod db;
+pub mod music;
 mod session;
 mod stream;
 mod voice;
 
 pub use db::Db;
 
+use anyhow::Result;
 use auth::Auth;
 use bytes::Bytes;
-use koeyo_common::{proto::ToClient, wire};
+use koeyo_common::{proto::*, wire};
+use music::{Library, Music};
 use quinn::{Endpoint, VarInt};
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::broadcast, time::timeout};
-use tracing::debug;
+use tracing::{debug, error};
 use voice::Voice;
 
 /// Messages kept for clients that don't keep up, before they're cut off. (They can connect
@@ -29,11 +32,29 @@ pub struct Server {
     shared: Arc<Shared>,
 }
 
+/// How the server is to be.
+#[derive(Default)]
+pub struct Options {
+    /// Accounts can only be made with this, and not at all if there's none.
+    pub sign_up_password: Option<String>,
+    /// The server's own picture.
+    pub icon: Option<Vec<u8>>,
+    /// A bot that plays music.
+    pub bot: Option<Bot>,
+}
+
+pub struct Bot {
+    pub name: String,
+    pub library: Arc<dyn Library>,
+}
+
 /// What all sessions have in common.
 struct Shared {
     db: Db,
     auth: Auth,
     voice: Voice,
+    icon: Option<Vec<u8>>,
+    music: Option<Music>,
     /// What goes to everyone who's logged in, encoded once for all of them.
     live: broadcast::Sender<Bytes>,
 }
@@ -43,18 +64,49 @@ impl Shared {
         // It's fine if nobody's there.
         let _ = self.live.send(wire::encode(message));
     }
+
+    /// Keeps a message, and tells everyone.
+    async fn post(&self, author: &User, channel: ChannelId, body: &str) -> Result<Message, Refusal> {
+        let body = clean_body(body)?;
+        let posted = self.db.post(author, channel, &body).await;
+        let message = posted
+            .map_err(|e| {
+                error!("a message wasn't kept: {e:#}");
+                Refusal::ServerError
+            })?
+            .ok_or(Refusal::NoSuchChannel)?;
+        self.tell_everyone(&ToClient::Posted(message.clone()));
+        Ok(message)
+    }
+
+    /// Has the bot do what a message says, if it's for it.
+    fn obey(&self, from: SessionId, message: &Message) {
+        if let Some(music) = &self.music {
+            music.obey(from, message);
+        }
+    }
+
+    /// What messages may tell the server to do.
+    fn commands(&self) -> Vec<Command> {
+        self.music.as_ref().map(Music::commands).unwrap_or_default()
+    }
 }
 
 impl Server {
-    /// Accounts can only be made with `sign_up_password`, and not at all if there's none.
-    pub fn new(endpoint: Endpoint, db: Db, sign_up_password: Option<String>) -> Self {
-        let shared = Arc::new(Shared {
+    pub async fn new(endpoint: Endpoint, db: Db, options: Options) -> Result<Self> {
+        let bot = match &options.bot {
+            Some(bot) => Some(db.bot(&bot.name).await?),
+            None => None,
+        };
+        let shared = Arc::new_cyclic(|shared| Shared {
             db,
-            auth: Auth::new(sign_up_password),
+            auth: Auth::new(options.sign_up_password),
             voice: Voice::default(),
+            icon: options.icon,
+            music: bot.zip(options.bot).map(|(me, bot)| Music::start(shared.clone(), me, bot.library)),
             live: broadcast::Sender::new(BACKLOG),
         });
-        Self { endpoint, shared }
+        Ok(Self { endpoint, shared })
     }
 
     /// Whether accounts can be made.

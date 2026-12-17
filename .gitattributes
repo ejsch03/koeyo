@@ -1,0 +1,2 @@
+# Windows checks files out with CRLF, which bash takes for part of the commands.
+*.sh text eol=lf

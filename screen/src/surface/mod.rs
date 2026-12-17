@@ -9,6 +9,7 @@ use crate::{
 };
 use anyhow::{Context as _, Result};
 use std::{
+    cell::Cell,
     sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
@@ -20,7 +21,10 @@ use windows::{
             Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D,
             Direct3D11::*,
             Dxgi::{Common::*, *},
-            Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow},
+            Gdi::{
+                CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject,
+                MONITOR_DEFAULTTONEAREST, MonitorFromWindow, RGN_DIFF, SetWindowRgn,
+            },
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::*,
@@ -78,6 +82,8 @@ struct Place {
 /// The window, for the thread that the app's window belongs to.
 pub struct Surface {
     window: HWND,
+    /// What's cut out of it, from its own corner.
+    hole: Cell<Option<Area>>,
     place: Arc<Mutex<Place>>,
 }
 
@@ -131,6 +137,7 @@ impl Surface {
         };
         Ok(Self {
             window,
+            hole: Cell::default(),
             place: Arc::default(),
         })
     }
@@ -164,6 +171,31 @@ impl Surface {
             );
         }
         changed
+    }
+
+    /// Cuts `hole` out of it, with round corners, for what the window has there to show. Both
+    /// that and `seen`, which is what [`Surface::place`] got, are in the window.
+    pub fn cut_out(&self, seen: Area, hole: Option<Area>, corner: i32) {
+        let hole = hole.map(|hole| Area {
+            x: hole.x - seen.x,
+            y: hole.y - seen.y,
+            ..hole
+        });
+        if self.hole.replace(hole) == hole {
+            return;
+        }
+        // More than any screen has, as it stays when the size changes.
+        const ALL: i32 = 1 << 15;
+        let region = hole.map(|hole| unsafe {
+            let (right, bottom) = (hole.x + hole.width + 1, hole.y + hole.height + 1);
+            let region = CreateRectRgn(0, 0, ALL, ALL);
+            let hole = CreateRoundRectRgn(hole.x, hole.y, right, bottom, 2 * corner, 2 * corner);
+            CombineRgn(Some(region), Some(region), Some(hole), RGN_DIFF);
+            let _ = DeleteObject(hole.into());
+            region
+        });
+        // (The region is Windows' from here on.)
+        unsafe { SetWindowRgn(self.window, region, true) };
     }
 
     pub fn hide(&self) {

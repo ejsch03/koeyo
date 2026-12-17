@@ -2,7 +2,7 @@
 
 use crate::voice::Audio;
 use anyhow::{Context, Result};
-use koeyo_common::net::Fingerprint;
+use koeyo_common::{net::Fingerprint, proto::UserId};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -19,6 +19,8 @@ pub struct ScreenSettings {
     pub mbps: u32,
     /// With the sound of what's shared.
     pub sound: bool,
+    /// In game mode (see `koeyo_screen::share::Settings::game`).
+    pub game: bool,
     /// How loud what others share is, from 0 to 1.
     pub volume: f32,
 }
@@ -29,7 +31,45 @@ impl Default for ScreenSettings {
             fps: 60,
             mbps: 20,
             sound: true,
+            game: false,
             volume: 1.0,
+        }
+    }
+}
+
+/// The loudest that someone can be, in percent.
+pub const LOUDEST: u32 = 200;
+
+/// How someone sounds to the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Person {
+    /// In percent, up to [`LOUDEST`].
+    pub volume: u32,
+    pub muted: bool,
+}
+
+impl Default for Person {
+    fn default() -> Self {
+        Self {
+            volume: 100,
+            muted: false,
+        }
+    }
+}
+
+impl Person {
+    /// What to multiply their voice with.
+    pub fn level(self) -> f32 {
+        if self.muted {
+            return 0.0;
+        }
+        let volume = self.volume.min(LOUDEST) as f32 / 100.0;
+        // Half of it sounds half as loud like this.
+        if volume < 1.0 {
+            volume * volume
+        } else {
+            volume
         }
     }
 }
@@ -44,6 +84,8 @@ pub struct Settings {
     pub screen: ScreenSettings,
     /// The servers the user trusts: the fingerprint each had, by address.
     servers: BTreeMap<String, String>,
+    /// Those who don't sound as they come, by the server's fingerprint and their number there.
+    people: BTreeMap<String, BTreeMap<String, Person>>,
 }
 
 /// Where they're kept; `None` if the system has no place for settings.
@@ -93,6 +135,28 @@ impl Settings {
     pub fn trust(&mut self, address: &str, fingerprint: Fingerprint) {
         self.servers.insert(key(address), fingerprint.to_string());
     }
+
+    /// How someone on a server sounds.
+    pub fn person(&self, server: &str, who: UserId) -> Person {
+        let people = self.people.get(server);
+        let person = people.and_then(|people| people.get(&who.0.to_string()));
+        person.copied().unwrap_or_default()
+    }
+
+    pub fn set_person(&mut self, server: &str, who: UserId, person: Person) {
+        let people = self.people.entry(server.to_owned()).or_default();
+        match person == Person::default() {
+            true => people.remove(&who.0.to_string()),
+            false => people.insert(who.0.to_string(), person),
+        };
+    }
+
+    /// All on a server who don't sound as they come.
+    pub fn people(&self, server: &str) -> Vec<(UserId, Person)> {
+        let people = self.people.get(server).into_iter().flatten();
+        let person = |(who, person): (&String, &Person)| Some((UserId(who.parse().ok()?), *person));
+        people.filter_map(person).collect()
+    }
 }
 
 fn key(address: &str) -> String {
@@ -127,6 +191,24 @@ mod tests {
         assert_eq!(loaded.server(" example.COM:1").unwrap(), Some(fingerprint));
         assert_eq!(loaded.server("example.com").unwrap(), None);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn people_stay_as_loud_as_they_were_made() {
+        let (zoe, max) = (UserId(7), UserId(8));
+        let loud = |volume, muted| Person { volume, muted };
+        let mut settings = Settings::default();
+        settings.set_person("a", zoe, loud(150, false));
+        settings.set_person("a", max, loud(50, true));
+        let text = toml::to_string(&settings).unwrap();
+        let mut settings: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(settings.person("a", zoe).level(), 1.5);
+        assert_eq!(settings.person("a", max).level(), 0.0);
+        assert_eq!(settings.person("b", zoe).level(), 1.0);
+        settings.set_person("a", max, loud(100, false));
+        assert_eq!(settings.people("a"), [(zoe, loud(150, false))]);
+        assert_eq!(loud(50, false).level(), 0.25);
+        assert_eq!(loud(9999, false).level(), 2.0);
     }
 
     #[test]

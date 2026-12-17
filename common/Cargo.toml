@@ -12,6 +12,7 @@ quinn-proto = { version = "0.11.19", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Makes up for lost packets (Reed-Solomon codes).
 reed-solomon-simd = "3.1.0"
+ropus = "0.12.18"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { workspace = true }
 sha2 = "0.11.3"

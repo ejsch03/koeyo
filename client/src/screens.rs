@@ -3,7 +3,7 @@
 
 use crate::{
     net::Event,
-    voice::stream::{Player, Recorder},
+    voice::stream::Player,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -11,7 +11,7 @@ use koeyo_common::{
     datagram::{self, Kind},
     net::{send_soon, set_video},
     proto::*,
-    sound,
+    sound::{self, BITRATE, Recorder},
 };
 use koeyo_screen::{
     Network,
@@ -39,6 +39,8 @@ pub struct Wanted {
     /// The most pictures per second, and bits.
     pub fps: u32,
     pub bitrate: u32,
+    /// See [`share::Settings::game`].
+    pub game: bool,
 }
 
 /// The way to the server, for the threads that share and watch.
@@ -118,6 +120,7 @@ impl Screens {
             target: wanted.target,
             fps: wanted.fps,
             bitrate: wanted.bitrate,
+            game: wanted.game,
         };
         let shared = match &mut self.shared {
             Some(shared) => {
@@ -238,7 +241,7 @@ impl Screens {
                     share.report(from, &report);
                 }
             }
-            Kind::Voice => {}
+            Kind::Voice | Kind::Music => {}
         }
     }
 }
@@ -251,14 +254,14 @@ fn record(
     me: SessionId,
 ) -> Result<Recording> {
     let (share, connection) = (Arc::downgrade(share), connection.clone());
-    let mut recorder = Recorder::new();
+    let mut recorder = Recorder::new(BITRATE);
     Recording::start(target, move |samples| {
         // (Without it, this is about to end.)
         let Some(share) = share.upgrade().filter(|share| share.is_heard()) else {
             return;
         };
         recorder.hear(samples, share.sound_loss(), |packet| {
-            send_soon(&connection, packet.encode(me));
+            send_soon(&connection, packet.encode(Kind::Sound, me));
         });
     })
 }

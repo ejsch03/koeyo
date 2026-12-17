@@ -1,0 +1,18 @@
+// The icon beside the clock, for as long as koeyo runs.
+export component Tray inherits SystemTrayIcon {
+    in property <image> logo;
+    // The voice channel that the user is in, if any: they may be heard there while the window is
+    // hidden.
+    in property <string> room;
+    callback open;
+    callback quit;
+
+    icon: logo;
+    tooltip: room == "" ? "koeyo" : "koeyo · in " + room;
+    clicked => { root.open(); }
+    Menu {
+        MenuItem { title: "Open koeyo"; activated => { root.open(); } }
+        MenuSeparator { }
+        MenuItem { title: "Quit koeyo"; activated => { root.quit(); } }
+    }
+}

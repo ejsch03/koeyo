@@ -1,6 +1,9 @@
 //! The messages of a channel, and how they show.
 
-use crate::MessageRow;
+use crate::{
+    MessageRow,
+    pictures::{AUTHOR, Pictures},
+};
 use jiff::{Timestamp, tz::TimeZone};
 use koeyo_common::proto::{Message, MessageId, User};
 use slint::{Color, SharedString, StyledText};
@@ -78,32 +81,42 @@ impl Log {
         }
     }
 
-    pub fn rows(&self) -> impl Iterator<Item = MessageRow> {
+    pub fn rows(&self, pictures: &mut Pictures) -> Vec<MessageRow> {
         let before = [None].into_iter().chain(self.messages.values().map(Some));
-        self.messages
-            .values()
-            .zip(before)
-            .map(|(m, before)| row(m, before))
+        let messages = self.messages.values().zip(before);
+        messages.map(|(m, before)| row(m, before, pictures)).collect()
     }
 
     /// The last of [`Log::rows`].
-    pub fn last_row(&self) -> Option<MessageRow> {
+    pub fn last_row(&self, pictures: &mut Pictures) -> Option<MessageRow> {
         let mut newest = self.messages.values().rev();
-        Some(row(newest.next()?, newest.next()))
+        Some(row(newest.next()?, newest.next(), pictures))
+    }
+
+    /// Someone's name or picture changed. Whether they posted any of these.
+    pub fn changed(&mut self, user: &User) -> bool {
+        let theirs = self.messages.values_mut().filter(|m| m.author.id == user.id);
+        theirs.map(|message| message.author = user.clone()).count() > 0
     }
 }
 
-fn row(message: &Message, before: Option<&Message>) -> MessageRow {
+fn row(message: &Message, before: Option<&Message>, pictures: &mut Pictures) -> MessageRow {
     let (day, time) = day_and_time(message.sent_ms);
     let new_day = before.is_none_or(|b| day_and_time(b.sent_ms).0 != day);
     let goes_on = before.is_some_and(|before| {
         before.author.id == message.author.id && message.sent_ms - before.sent_ms < GROUP_MS
     });
     let (initial, color) = looks(&message.author);
+    let picture = match new_day || !goes_on {
+        true => pictures.image(message.author.picture, AUTHOR),
+        false => Default::default(),
+    };
     MessageRow {
         author: message.author.name.as_str().into(),
         initial,
         color,
+        picture,
+        bot: message.author.bot,
         time: time.into(),
         day: if new_day { day.into() } else { "".into() },
         first: new_day || !goes_on,
@@ -148,6 +161,8 @@ mod tests {
             author: User {
                 id: UserId(author),
                 name: "zoë".into(),
+                picture: None,
+                bot: false,
             },
             sent_ms,
             body: id.to_string(),
@@ -196,7 +211,8 @@ mod tests {
         ] {
             log.posted(message(id, author, sent));
         }
-        let rows: Vec<_> = log.rows().collect();
+        let mut pictures = Pictures::new(None);
+        let rows = log.rows(&mut pictures);
         let first: Vec<_> = rows.iter().map(|r| r.first).collect();
         assert_eq!(first, [true, false, true, true, true]);
         let days: Vec<_> = rows.iter().map(|r| !r.day.is_empty()).collect();
@@ -205,6 +221,6 @@ mod tests {
             (rows[0].initial.as_str(), rows[0].time.as_str()),
             ("Z", "12:00")
         );
-        assert_eq!(rows.last(), log.last_row().as_ref());
+        assert_eq!(rows.last(), log.last_row(&mut pictures).as_ref());
     }
 }

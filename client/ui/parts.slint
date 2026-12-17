@@ -217,3 +217,51 @@ export component Field inherits VerticalLayout {
         }
     }
 }
+
+// Someone's picture, or their initial on their color until there is one.
+export component Avatar inherits Rectangle {
+    in property <image> picture;
+    in property <string> initial;
+    in property <color> tint;
+    in property <length> size;
+    in property <length> corner;
+    // Around it, as when they talk.
+    in property <color> ring: transparent;
+
+    width: size;
+    height: size;
+    border-radius: corner;
+    background: picture.width > 0 ? transparent : tint.with-alpha(22%);
+    if root.picture.width > 0: Image {
+        width: root.size;
+        height: root.size;
+        source: root.picture;
+        image-fit: fill;
+    }
+    if root.picture.width == 0: Text {
+        text: root.initial;
+        color: root.tint;
+        font-size: root.size * 0.45;
+        font-weight: 600;
+    }
+    Rectangle {
+        border-radius: root.corner;
+        border-width: 2px;
+        border-color: root.ring;
+        animate border-color { duration: 80ms; }
+    }
+}
+
+// Beside the bot's name.
+export component BotBadge inherits Rectangle {
+    width: label.preferred-width + 8px;
+    height: 15px;
+    border-radius: 4px;
+    background: Theme.accent;
+    label := Text {
+        text: "BOT";
+        color: #10121a;
+        font-size: 9px;
+        font-weight: 700;
+    }
+}
