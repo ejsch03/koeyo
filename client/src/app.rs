@@ -1311,7 +1311,10 @@ impl App {
 
     /// Makes the rows that show messages: all of them, or the last.
     fn shown_rows(&mut self, all: bool) -> Option<(Vec<MessageRow>, bool, bool)> {
-        let light = self.window().global::<crate::Theme>().get_light();
+        let window = self.window();
+        let theme = window.global::<crate::Theme>();
+        let (light, accent) = (theme.get_light(), theme.get_accent());
+        let accent = format!("#{:02x}{:02x}{:02x}", accent.red(), accent.green(), accent.blue());
         let chat = self.chat.as_mut()?;
         let channel = chat.current?;
         let names = chat.people.names();
@@ -1325,6 +1328,8 @@ impl App {
             scale,
             light,
             admin: chat.me.role >= Role::Admin,
+            accent,
+            today: jiff::ZonedDateTime::now().date(),
         };
         let log = chat.logs.entry(channel).or_default();
         let rows = match all {

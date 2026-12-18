@@ -848,20 +848,21 @@ fn asked(order: &Order) -> Option<Asked> {
     Some(Asked { by, command: commands::name(order.verb).into() })
 }
 
-/// A song, as a card shows it: "[Afterlife](link) ◦ Alex G · 3m 30s".
+/// A song, as a card shows it: "[Afterlife ◦ Alex G · 3m 30s](link)", all of it a link like
+/// Discord's bots have it. Without one, the title stands out.
 fn line(song: &Song) -> String {
-    let title = plain(&song.title);
-    let mut text = match &song.link {
-        Some(link) => format!("[{title}]({link})"),
-        None => format!("**{title}**"),
-    };
+    let mut about = String::new();
     if let Some(artist) = &song.artist {
-        text.push_str(&format!(" ◦ {}", plain(artist)));
+        about.push_str(&format!(" ◦ {}", plain(artist)));
     }
     if !song.length.is_zero() {
-        text.push_str(&format!(" · {}", short(song.length)));
+        about.push_str(&format!(" · {}", short(song.length)));
     }
-    text
+    let title = plain(&song.title);
+    match &song.link {
+        Some(link) => format!("[{title}{about}]({link})"),
+        None => format!("**{title}**{about}"),
+    }
 }
 
 /// "3m 30s".

@@ -33,7 +33,10 @@ export struct MessageRow {
     color: color,
     picture: image,
     bot: bool,
+    // Beside the author: "Today at 7:15 PM".
     time: string,
+    // Beside a message that goes on from the one before: "7:15 PM".
+    clock: string,
     // Not empty on the first message of a day.
     day: string,
     // Whether it starts a group, so the author shows.
@@ -114,6 +117,9 @@ export global Talk {
 
 // The emoji that are offered first.
 export global Emoji {
+    // How large all of them show, to pick from.
+    out property <length> grid-width: 8 * 34px + 16px;
+    out property <length> grid-height: 12 * 34px / 2 + 16px;
     out property <[string]> quick: ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👀"];
     out property <[string]> all: [
         "👍", "👎", "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💯", "🔥",
@@ -245,7 +251,7 @@ component Card inherits Rectangle {
                 if root.picture.width > 0: Rectangle {
                     width: 24px;
                     height: 24px;
-                    border-radius: 5px;
+                    border-radius: 12px;
                     clip: true;
                     Image { width: 24px; height: 24px; source: root.picture; image-fit: cover; }
                 }
@@ -261,15 +267,15 @@ component Card inherits Rectangle {
             if root.has-lines: StyledText {
                 text: root.lines;
                 default-color: Theme.text;
-                default-font-size: 14px;
+                default-font-size: 15px;
                 link-color: Theme.accent;
                 link-clicked(link) => { root.link-clicked(link); }
             }
             if root.footer != "": Text {
                 text: root.footer;
-                color: Theme.dim;
-                font-size: 11px;
-                font-weight: 600;
+                color: Theme.text.mix(Theme.dim, 60%);
+                font-size: 12px;
+                font-weight: 700;
             }
         }
     }
@@ -367,6 +373,24 @@ component ReactionPill inherits Rectangle {
     }
 }
 
+// After the reactions, while the message is hovered.
+component AddReaction inherits Rectangle {
+    callback clicked;
+
+    height: 26px;
+    width: 34px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.line.brighter(30%) : transparent;
+    background: Theme.raised.with-alpha(touch.has-hover ? 100% : 70%);
+    touch := Tip {
+        tip: "Add a reaction";
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Icon { width: 16px; height: 16px; icon: Icons.smile; tint: touch.has-hover ? Theme.text : Theme.dim; }
+}
+
 // A small square button on a message.
 component ToolButton inherits Rectangle {
     in property <string> icon;
@@ -395,8 +419,8 @@ component ToolButton inherits Rectangle {
 component EmojiGrid inherits Rectangle {
     callback picked(string);
 
-    width: 8 * 34px + 16px;
-    height: 12 * 34px / 2 + 16px;
+    width: Emoji.grid-width;
+    height: Emoji.grid-height;
     border-radius: 10px;
     background: Theme.panel;
     border-width: 1px;
@@ -433,6 +457,14 @@ export component MessageItem inherits Rectangle {
     private property <bool> menu-open;
     private property <length> emojis-x;
     private property <length> emojis-y;
+
+    // All emoji, by what opened them: above it, unless the window has no room there.
+    function pick-emoji(x: length, top: length, bottom: length) {
+        root.emojis-x = x;
+        root.emojis-y = root.absolute-position.y + top - Emoji.grid-height - 4px >= 0 ? top - Emoji.grid-height - 4px : bottom + 4px;
+        root.menu-open = true;
+        emojis.show();
+    }
 
     VerticalLayout {
         if root.message.day != "": DayLine { day: root.message.day; }
@@ -497,13 +529,18 @@ export component MessageItem inherits Rectangle {
                                     initial: root.message.initial;
                                     tint: root.message.color;
                                 }
-                                if !root.message.first && !root.message.reply && root.message.asked == "": Text {
+                                if !root.message.first && !root.message.reply && root.message.asked == "": Rectangle {
                                     height: 22px;
-                                    text: root.hovered ? root.message.time : "";
-                                    color: Theme.faint;
-                                    font-size: 11px;
-                                    horizontal-alignment: right;
-                                    vertical-alignment: center;
+                                    // Wider than the avatar above it, into the margin.
+                                    Text {
+                                        x: -16px;
+                                        width: parent.width + 18px;
+                                        text: root.hovered ? root.message.clock : "";
+                                        color: Theme.faint;
+                                        font-size: 10px;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                             VerticalLayout {
@@ -566,6 +603,14 @@ export component MessageItem inherits Rectangle {
                                         reaction: reaction;
                                         toggled => { Talk.react(root.message.id, reaction.emoji); }
                                     }
+                                    if root.hovered: AddReaction {
+                                        clicked => {
+                                            root.pick-emoji(
+                                                self.absolute-position.x - root.absolute-position.x,
+                                                self.absolute-position.y - root.absolute-position.y,
+                                                self.absolute-position.y - root.absolute-position.y + self.height);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -598,10 +643,7 @@ export component MessageItem inherits Rectangle {
                         icon: Icons.smile;
                         tip: "Add a reaction";
                         clicked => {
-                            root.emojis-x = root.width - 340px;
-                            root.emojis-y = 20px;
-                            root.menu-open = true;
-                            emojis.show();
+                            root.pick-emoji(root.width - 20px - Emoji.grid-width, -14px, 20px);
                         }
                     }
                     ToolButton {
@@ -623,6 +665,9 @@ export component MessageItem inherits Rectangle {
     emojis := PopupWindow {
         x: root.emojis-x;
         y: root.emojis-y;
+        // (Its size, for the window to keep it inside.)
+        width: Emoji.grid-width;
+        height: Emoji.grid-height;
         close-policy: close-on-click-outside;
         changed visible => { if (!self.visible) { root.menu-open = false; } }
         EmojiGrid {
