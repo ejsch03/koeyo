@@ -152,7 +152,7 @@ impl Stage {
         }
         let there = member.channel;
         self.wanted = Some((sharer, Instant::now()));
-        if rooms.here().is_none_or(|here| here.id != there) {
+        if rooms.here() != Some(there) {
             return Some(there);
         }
         self.update(rooms, deafened);
@@ -161,7 +161,7 @@ impl Stage {
 
     /// Goes by who's where, and who shares something, as it is now.
     pub fn update(&mut self, rooms: &mut Rooms, deafened: bool) {
-        let here = rooms.here().map(|channel| channel.id);
+        let here = rooms.here();
         // What someone shares where the user is.
         let shown = |who| {
             let member = rooms.member(who).filter(|m| Some(m.channel) == here)?;

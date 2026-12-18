@@ -11,7 +11,7 @@ use std::marker::PhantomData;
 pub const MAX_TO_SERVER: usize = MAX_PICTURE + 1024;
 
 /// ...and a server: a page of history with the longest messages fits.
-pub const MAX_TO_CLIENT: usize = 1024 * 1024;
+pub const MAX_TO_CLIENT: usize = 4 * 1024 * 1024;
 
 const LEN: usize = size_of::<u32>();
 
@@ -88,6 +88,20 @@ impl<T: DeserializeOwned> Reader<T> {
             }
         }
     }
+
+    /// Reads up to `most` bytes more, as they come after the messages read so far, to the
+    /// end of the stream. `None` if there are more.
+    pub async fn rest(mut self, most: usize) -> Result<Option<Vec<u8>>, ReadError> {
+        let mut rest = self.buf.to_vec();
+        while rest.len() <= most {
+            match self.stream.read_chunk(most + 1 - rest.len(), true).await? {
+                Some(chunk) => rest.extend_from_slice(&chunk.bytes),
+                None => return Ok(Some(rest)),
+            }
+        }
+        let _ = self.stream.stop(0u32.into());
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
@@ -104,9 +118,15 @@ mod tests {
                 name: "zoe".into(),
                 picture: None,
                 bot: false,
+                role: Role::Member,
             },
             sent_ms: 1_765_843_200_000,
             body: body.into(),
+            reply: None,
+            files: Vec::new(),
+            reactions: Vec::new(),
+            card: None,
+            asked: None,
         })
     }
 
@@ -150,6 +170,29 @@ mod tests {
             unreachable!()
         };
         message.author.name = "\u{10FFFF}".repeat(MAX_NAME);
+        message.reply = Some(Reply {
+            id: MessageId(i64::MIN),
+            author: Some(message.author.clone()),
+            snippet: "\u{10FFFF}".repeat(SNIPPET),
+        });
+        let file = File {
+            id: FileId(i64::MIN),
+            name: "\u{10FFFF}".repeat(MAX_FILE_NAME),
+            size: u64::MAX,
+            image: Some((u32::MAX, u32::MAX)),
+        };
+        message.files = vec![file; MAX_FILES];
+        let reaction = Reaction {
+            emoji: "\u{10FFFF}".repeat(MAX_EMOJI / 4),
+            by: vec![UserId(i64::MIN); 50],
+        };
+        message.reactions = vec![reaction; MAX_REACTIONS];
+        message.card = Some(Card {
+            title: "\u{10FFFF}".repeat(200),
+            lines: vec!["\u{10FFFF}".repeat(300); 12],
+            footer: "\u{10FFFF}".repeat(100),
+            ..Card::default()
+        });
         let history = ToClient::History {
             channel: ChannelId(i64::MIN),
             messages: vec![message; HISTORY_PAGE],
@@ -159,6 +202,8 @@ mod tests {
         let post = ToServer::Post {
             channel: ChannelId(i64::MIN),
             body,
+            reply: Some(MessageId(i64::MIN)),
+            files: vec![FileId(i64::MIN); MAX_FILES],
         };
         assert!(encode(&post).len() - LEN <= MAX_TO_SERVER);
     }

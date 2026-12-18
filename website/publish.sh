@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Builds the client for others to download, and puts it on the website with everything else there.
-# For Git Bash on Windows. `publish.sh --dry-run` leaves the result in target/website.
+# Builds the client and its installer for others to download, and puts them on the website with
+# everything else there. For Git Bash on Windows, with NSIS installed. `publish.sh --dry-run`
+# leaves the result in target/website.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host=gronk
 target=x86_64-pc-windows-msvc
 out=target/website
+makensis="${MAKENSIS:-/c/Program Files (x86)/NSIS/makensis.exe}"
 
 # The client mustn't need a runtime that not everyone has installed, nor tell where it was built.
 home=$(cygpath -w "$HOME")
@@ -21,17 +23,23 @@ fi
 rm -rf $out
 mkdir -p $out
 cp website/*.{html,css,js,svg,webp,jpg} $out
-cp $client $out/koeyo.exe
 node website/licenses.mjs $target > $out/licenses.txt
 
+# The installer, with the icon that the build drew.
+icon=$(find target/$target/release/build -path '*koeyo-client*' -name koeyo.ico -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
+number=$(sed -n 's/^version = "\(.*\)"/\1/p' client/Cargo.toml)
+w() { cygpath -aw "$1"; }  # makensis reads paths from its script's folder
+"$makensis" -V2 -DVERSION="$number" -DEXE="$(w $client)" -DICON="$(w "$icon")" \
+    -DLICENSES="$(w $out/licenses.txt)" -DOUT="$(w $out/koeyo-setup.exe)" "$(w website/installer.nsi)"
+
 # What changes has its version in its link, for nobody to get an old one from a cache.
-version=$(cd $out && cat koeyo.exe *.css *.js *.webp *.txt | sha256sum | cut -c1-12)
+version=$(cd $out && cat koeyo-setup.exe *.css *.js *.svg *.webp *.txt | sha256sum | cut -c1-12)
 sed -i \
     -e "s/{{V}}/$version/g" \
-    -e "s/{{VERSION}}/$(sed -n 's/^version = "\(.*\)"/\1/p' client/Cargo.toml)/" \
+    -e "s/{{VERSION}}/$number/" \
     -e "s/{{DATE}}/$(LC_ALL=C date '+%B %-d, %Y')/" \
-    -e "s/{{MB}}/$(($(stat -c %s $out/koeyo.exe) / 1000000))/" \
-    -e "s/{{SHA256}}/$(sha256sum $out/koeyo.exe | cut -d' ' -f1)/" \
+    -e "s/{{MB}}/$(($(stat -c %s $out/koeyo-setup.exe) / 1000000))/" \
+    -e "s/{{SHA256}}/$(sha256sum $out/koeyo-setup.exe | cut -d' ' -f1)/" \
     $out/index.html
 if grep -F '{{' $out/index.html; then exit 1; fi
 

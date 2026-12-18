@@ -41,6 +41,9 @@ const LEAVE_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long that may keep the app from quitting.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How often the server is pinged while the user is in a voice channel.
+const PING_EVERY: Duration = Duration::from_secs(1);
+
 pub enum Command {
     /// Connects and logs in. One [`Event::Ended`] follows sooner or later, unless
     /// [`Command::Leave`] does.
@@ -48,6 +51,10 @@ pub enum Command {
     /// The answer to [`Event::Unknown`]: it's the right server.
     Trust,
     Tell(ToServer),
+    /// Sends a file, which the server answers with [`ToClient::Uploaded`].
+    Upload { tag: u32, name: String, content: Vec<u8> },
+    /// Gets a file, which comes in [`Event::Fetched`].
+    Fetch(Fetch),
     /// Uses other devices.
     Audio(Audio),
     /// What to multiply someone's voice with.
@@ -79,10 +86,14 @@ pub struct Login {
     pub audio: Audio,
 }
 
+// Nearly every event is something heard, which a box would only make slower.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
 pub enum Event {
     /// The server isn't known yet. It's told nothing until the user trusts it.
     Unknown(Fingerprint),
+    /// The server didn't let the user in, which ends the connection.
+    Refused(Refusal),
     /// From [`ToClient::Welcome`] on, whatever the server says.
     Heard(ToClient),
     /// Someone starts or stops talking: this client too.
@@ -95,6 +106,10 @@ pub enum Event {
     Viewers(usize),
     /// How it goes with what's watched, and whose that is.
     Watches(SessionId, watch::Event),
+    /// What was fetched, or `None` if it couldn't be.
+    Fetched(Fetch, Option<Vec<u8>>),
+    /// How long a ping took to come back, while the user is in a voice channel.
+    Latency(Duration),
     /// There's no connection (anymore), for this reason.
     Ended(String),
 }
@@ -276,10 +291,17 @@ async fn stay(
     let mut screens = Screens::new(connection.clone(), events.clone(), messages.clone());
     let written = outbox.write_chunk(wire::encode(&login.hello)).await;
     written.map_err(|_| why_gone(connection))?;
+    let mut transfers = JoinSet::new();
+    let started = Instant::now();
+    let mut pings = tokio::time::interval(PING_EVERY);
+    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             heard = inbox.next() => match heard {
-                Ok(Some(ToClient::Refused(why))) => bail!("{why}"),
+                Ok(Some(ToClient::Refused(why))) => {
+                    events.send(Event::Refused(why))?;
+                    return Ok(());
+                }
                 Ok(Some(message)) => {
                     voice.heard(&message);
                     screens.heard(&message);
@@ -325,9 +347,38 @@ async fn stay(
                 }
                 Some(Command::Volume(volume)) => screens.set_volume(volume),
                 Some(Command::Repaint) => screens.repaint(),
+                Some(Command::Upload { tag, name, content }) => {
+                    let (connection, events) = (connection.clone(), events.clone());
+                    transfers.spawn(async move {
+                        if upload(&connection, tag, name, content).await.is_err() {
+                            let file = Err(Refusal::NotSent);
+                            let _ = events.send(Event::Heard(ToClient::Uploaded { tag, file }));
+                        }
+                    });
+                }
+                Some(Command::Fetch(what)) => {
+                    let (connection, events) = (connection.clone(), events.clone());
+                    transfers.spawn(async move {
+                        let fetched = fetch(&connection, &what).await.ok().filter(|c| !c.is_empty());
+                        let _ = events.send(Event::Fetched(what, fetched));
+                    });
+                }
                 Some(Command::Audio(audio)) => voice.set_audio(audio),
                 Some(Command::Level(who, level)) => voice.set_level(who, level),
-                Some(Command::Leave) | None => return Ok(()),
+                Some(Command::Leave) | None => {
+                    // What the user said last, such as that they log out, goes first.
+                    let mut told = false;
+                    while let Ok(message) = to_tell.try_recv() {
+                        let written = outbox.write_chunk(wire::encode(&message)).await;
+                        written.map_err(|_| why_gone(connection))?;
+                        told = true;
+                    }
+                    // Closing the connection would drop what wasn't sent yet.
+                    if told && outbox.finish().is_ok() {
+                        let _ = timeout(LEAVE_TIMEOUT, outbox.stopped()).await;
+                    }
+                    return Ok(());
+                }
                 Some(_) => {}
             },
             // (There's always one who may send more: this function.)
@@ -338,12 +389,44 @@ async fn stay(
             datagram = read_datagram(connection) => match datagram::open(&datagram) {
                 Some((Kind::Voice, from, content)) => voice.say(from, &content),
                 Some((Kind::Music, from, content)) => voice.play_music(from, &content),
+                Some((Kind::Ping, _, content)) => {
+                    if let Some(sent) = datagram::decode::<u64>(&content) {
+                        let now = started.elapsed().as_micros() as u64;
+                        let took = Duration::from_micros(now.saturating_sub(sent));
+                        events.send(Event::Latency(took))?;
+                    }
+                }
                 Some((kind, from, content)) => screens.take(kind, from, content),
                 None => {}
             },
             () = voice.wait() => voice.look(),
+            _ = pings.tick() => if let Some(me) = voice.in_channel() {
+                let now = started.elapsed().as_micros() as u64;
+                net::send_soon(connection, datagram::encode(Kind::Ping, me, &now));
+            },
+            Some(_) = transfers.join_next() => {}
         }
     }
+}
+
+/// Sends a file on a stream of its own: what it is, then what's in it.
+async fn upload(connection: &Connection, tag: u32, name: String, content: Vec<u8>) -> Result<()> {
+    let mut stream = connection.open_uni().await?;
+    let size = content.len() as u64;
+    stream.write_chunk(wire::encode(&Upload { tag, name, size })).await?;
+    stream.write_chunk(content.into()).await?;
+    stream.finish()?;
+    stream.stopped().await?;
+    Ok(())
+}
+
+/// Asks for a file on a stream of its own, which the server answers with all of it, or
+/// nothing.
+async fn fetch(connection: &Connection, what: &Fetch) -> Result<Vec<u8>> {
+    let (mut ask, mut answer) = connection.open_bi().await?;
+    ask.write_chunk(wire::encode(what)).await?;
+    ask.finish()?;
+    Ok(answer.read_to_end(MAX_FILE as usize + 1024).await?)
 }
 
 /// What's said or shown next, if there's anything. When the connection ends, it's the stream

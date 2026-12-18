@@ -115,41 +115,10 @@ fn bring_up(window: &AppWindow) {
     }
 }
 
-/// koeyo's logo, this many pixels wide: the same as `website/icon.svg`.
+/// koeyo's logo, this many pixels wide.
 fn logo(size: u32) -> Image {
-    const BACK: [f32; 3] = [124.0, 140.0, 255.0];
-    const LINES: [f32; 3] = [21.0, 22.0, 28.0];
-    /// In a square of 32, as the corner is.
-    const LETTER: [[(f32, f32); 2]; 3] = [
-        [(11.5, 7.0), (11.5, 25.0)],
-        [(21.5, 12.0), (11.5, 20.0)],
-        [(15.0, 17.5), (21.5, 25.0)],
-    ];
-    const CORNER: f32 = 9.0;
-    const THICK: f32 = 3.6;
-
-    let scale = size as f32 / 32.0;
-    // How much of a pixel is inside of something whose edge is this far away.
-    let inside = |away: f32| (0.5 - away * scale).clamp(0.0, 1.0);
-    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(size, size);
-    for (i, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
-        let at = |i: u32| (i as f32 + 0.5) / scale;
-        let (x, y) = (at(i as u32 % size), at(i as u32 / size));
-        let over = |v: f32| (v - 16.0).abs() - 16.0 + CORNER;
-        let (dx, dy) = (over(x), over(y));
-        let square = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - CORNER;
-        let line = |[(ax, ay), (bx, by)]: [(f32, f32); 2]| {
-            let (dx, dy) = (bx - ax, by - ay);
-            let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
-            let along = along.clamp(0.0, 1.0);
-            (x - ax - dx * along).hypot(y - ay - dy * along) - THICK / 2.0
-        };
-        let letter = inside(LETTER.map(line).into_iter().fold(f32::MAX, f32::min));
-        let [r, g, b] = [0, 1, 2].map(|i| (BACK[i] + (LINES[i] - BACK[i]) * letter) as u8);
-        let a = (inside(square) * 255.0) as u8;
-        *pixel = Rgba8Pixel { r, g, b, a };
-    }
-    Image::from_rgba8(pixels)
+    let bytes: Vec<u8> = crate::logo::draw(size).into_iter().flatten().collect();
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&bytes, size, size))
 }
 
 #[cfg(test)]
@@ -157,17 +126,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_logo_is_a_letter_on_a_round_square() {
-        for size in [16, 24, 64] {
+    fn the_logo_is_a_face_on_a_round_square() {
+        for size in [16, 32, 64, 256] {
             let logo = logo(size).to_rgba8().unwrap();
+            // Where in the square of 32 that the SVG is drawn in.
             let at = |x: f32, y: f32| {
                 let pixel = |v: f32| (v / 32.0 * size as f32) as usize;
-                let pixel = logo.as_slice()[pixel(y) * size as usize + pixel(x)];
-                (pixel.a, pixel.b > 128)
+                let p = logo.as_slice()[pixel(y) * size as usize + pixel(x)];
+                (p.r, p.g, p.b, p.a)
             };
-            assert_eq!(at(0.1, 0.1).0, 0, "outside of the corner");
-            assert_eq!(at(16.0, 2.0), (255, true), "above the letter");
-            assert_eq!(at(11.5, 16.0), (255, false), "in the letter");
+            assert_eq!(at(0.1, 0.1).3, 0, "outside of the corner");
+            let (r, g, b, a) = at(16.0, 2.0);
+            assert!(a == 255 && b > 240 && r < 160 && g < 170, "the square: {:?}", (r, g, b, a));
+            assert_eq!(at(16.0, 9.5), (255, 255, 255, 255), "the bubble");
+            assert_eq!(at(10.6, 23.0).0, 255, "its tail");
+            assert!(at(12.4, 14.2).0 < 60, "an eye");
+            assert!(at(16.0, 17.9).0 < 140, "the smile");
+            let cheek = at(9.9, 17.6);
+            assert!(cheek.0 == 255 && cheek.1 < 230, "a cheek, pink: {cheek:?}");
         }
     }
 

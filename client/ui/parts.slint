@@ -1,19 +1,96 @@
+// The colors, which the chosen theme sets.
 export global Theme {
-    out property <color> base: #15161c;
-    out property <color> panel: #1b1d25;
-    out property <color> raised: #282b37;
-    out property <color> line: #2a2d39;
-    out property <color> text: #e7e9f0;
-    out property <color> dim: #a2a8ba;
-    out property <color> faint: #7b8196;
-    out property <color> accent: #7c8cff;
-    out property <color> danger: #ff7b7b;
+    in-out property <color> base: #15161c;
+    in-out property <color> panel: #1b1d25;
+    in-out property <color> raised: #282b37;
+    in-out property <color> line: #2a2d39;
+    in-out property <color> text: #e7e9f0;
+    in-out property <color> dim: #a2a8ba;
+    in-out property <color> faint: #7b8196;
+    in-out property <color> accent: #7c8cff;
+    // What's written on the accent.
+    in-out property <color> on-accent: #10121a;
+    in-out property <color> danger: #ff7b7b;
     // Who talks.
-    out property <color> live: #4fd18b;
+    in-out property <color> live: #4fd18b;
+    // Messages that are for the user.
+    in-out property <color> mention: #f0b232;
+    in-out property <bool> light: false;
+    // Shadows, darker on dark themes.
+    out property <color> shadow: light ? #00000030 : #00000070;
+}
+
+// The hint that shows under what the pointer rests on, a moment after.
+export global Tips {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> width;
+    in-out property <length> height;
+    in-out property <bool> shown;
+    public function show(text: string, x: length, y: length, width: length, height: length) {
+        self.text = text;
+        self.x = x;
+        self.y = y;
+        self.width = width;
+        self.height = height;
+        self.shown = false;
+    }
+    public function hide(text: string) {
+        if (self.text == text) {
+            self.text = "";
+            self.shown = false;
+        }
+    }
+}
+
+// Shows a hint for what's under the pointer: put it where it's hovered.
+export component Tip inherits TouchArea {
+    in property <string> tip;
+    changed has-hover => {
+        if (self.has-hover && root.tip != "") {
+            Tips.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+        } else {
+            Tips.hide(root.tip);
+        }
+    }
+    changed pressed => { if (self.pressed) { Tips.hide(root.tip); } }
+}
+
+// The hint itself, above all else.
+export component TipBubble inherits Rectangle {
+    in property <length> room-width;
+    in property <length> room-height;
+    private property <bool> below: Tips.y + Tips.height + 40px < room-height;
+
+    visible: Tips.shown && Tips.text != "";
+    x: clamp(Tips.x + Tips.width / 2 - self.width / 2, 6px, room-width - self.width - 6px);
+    y: below ? Tips.y + Tips.height + 6px : Tips.y - self.height - 6px;
+    width: min(label.preferred-width + 20px, 280px);
+    height: label.preferred-height + 12px;
+    border-radius: 7px;
+    background: Theme.light ? #1f2328 : #0b0c10;
+    drop-shadow-blur: 10px;
+    drop-shadow-color: Theme.shadow;
+    Timer {
+        interval: 450ms;
+        running: Tips.text != "" && !Tips.shown;
+        triggered => { Tips.shown = true; }
+    }
+    label := Text {
+        width: min(self.preferred-width, 260px);
+        text: Tips.text;
+        color: #f2f3f5;
+        font-size: 12px;
+        font-weight: 500;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
 }
 
 export component PrimaryButton inherits Rectangle {
     in property <string> text;
+    in property <string> tip;
     in property <bool> enabled: true;
     callback clicked;
 
@@ -38,14 +115,15 @@ export component PrimaryButton inherits Rectangle {
             reject
         }
     }
-    touch := TouchArea {
+    touch := Tip {
+        tip: root.tip;
         enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
     Text {
         text: root.text;
-        color: root.enabled ? #10121a : Theme.faint;
+        color: root.enabled ? Theme.on-accent : Theme.faint;
         font-weight: 600;
         font-size: 15px;
     }
@@ -53,6 +131,7 @@ export component PrimaryButton inherits Rectangle {
 
 export component LinkButton inherits Rectangle {
     in property <string> text;
+    in property <string> tip;
     callback clicked;
 
     min-width: label.preferred-width + 16px;
@@ -73,7 +152,8 @@ export component LinkButton inherits Rectangle {
             reject
         }
     }
-    touch := TouchArea {
+    touch := Tip {
+        tip: root.tip;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -97,7 +177,8 @@ export component IconButton inherits Rectangle {
     accessible-label: label;
     accessible-action-default => { root.clicked(); }
 
-    touch := TouchArea {
+    touch := Tip {
+        tip: root.label;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -116,6 +197,35 @@ export global Icons {
     out property <string> small: "M9 4 v5 h-5 M20 9 h-5 v-5 M15 20 v-5 h5 M4 15 h5 v5";
     out property <string> cross: "M6 6 l12 12 M18 6 l-12 12";
     out property <string> leave: "M14 4 h4 a2 2 0 0 1 2 2 v12 a2 2 0 0 1 -2 2 h-4 M8 8 l-4 4 l4 4 M4 12 h11";
+    out property <string> download: "M12 4 v11 M7 10 l5 5 l5 -5 M5 19 h14";
+    out property <string> smile: "M12 3 a9 9 0 1 0 0.01 0 z M8.5 14 a4 4 0 0 0 7 0 M9 9.5 h0.01 M15 9.5 h0.01";
+    out property <string> reply: "M10 7 l-5 4.5 l5 4.5 M5 11.5 h9 a5 5 0 0 1 5 5 v2";
+    out property <string> trash: "M4 7 h16 M9 7 v-3 h6 v3 M6 7 l1 13 h10 l1 -13 M10 11 v6 M14 11 v6";
+    out property <string> copy: "M8 8 h12 v12 h-12 z M4 16 v-12 h12";
+    out property <string> plus: "M12 5 v14 M5 12 h14";
+    out property <string> people: "M9 4.5 a3.5 3.5 0 1 0 0.01 0 z M2.5 20 a6.5 6.5 0 0 1 13 0 M15.5 4.8 a3.3 3.3 0 0 1 0 6.4 M17.5 14.2 a6.5 6.5 0 0 1 4 5.8";
+    out property <string> music: "M9 18 v-13 l11 -2 v13 M9 18 a3 3 0 1 1 -6 0 a3 3 0 1 1 6 0 M20 16 a3 3 0 1 1 -6 0 a3 3 0 1 1 6 0";
+    out property <string> play: "M7 4.5 l12 7.5 l-12 7.5 z";
+    out property <string> pause: "M8 5 v14 M16 5 v14";
+    out property <string> skip: "M5 5 l10 7 l-10 7 z M19 5 v14";
+    out property <string> shuffle: "M3 7 h3 c5 0 7 10 12 10 h3 M18 14 l3 3 l-3 3 M3 17 h3 c2 0 3.5 -2 4.5 -4 M13.5 9 c1 -1.5 2.5 -2 4.5 -2 h3 M18 4 l3 3 l-3 3";
+    out property <string> back: "M15 5 l-7 7 l7 7";
+    out property <string> forward: "M9 5 l7 7 l-7 7";
+    out property <string> search: "M10.5 4 a6.5 6.5 0 1 0 0.01 0 z M15.5 15.5 l5 5";
+    out property <string> palette: "M12 3 a9 9 0 0 0 0 18 c1.5 0 2 -1 2 -2 c0 -1.5 -1 -1.5 -1 -3 c0 -1 1 -2 2 -2 h2 c2 0 4 -1.5 4 -4 c0 -4 -4 -7 -9 -7 z M7.5 11.5 h0.01 M10 7.5 h0.01 M15 7.5 h0.01";
+    out property <string> crown: "M4 18 l-1 -10 l5 4 l4 -7 l4 7 l5 -4 l-1 10 z";
+    out property <string> shield: "M12 3 l8 3 v6 c0 5 -3.5 8 -8 9 c-4.5 -1 -8 -4 -8 -9 v-6 z";
+    out property <string> hash: "M5 9 h15 M4 15 h15 M10 4 l-2 16 M16 4 l-2 16";
+    out property <string> down: "M6 9 l6 6 l6 -6";
+    out property <string> up: "M6 15 l6 -6 l6 6";
+    out property <string> pencil: "M4 20 l1 -5 l11 -11 l4 4 l-11 11 z M14 6 l4 4";
+    out property <string> queue: "M4 6 h11 M4 12 h11 M4 18 h7 M17 14 v6 M14 17 h6";
+    out property <string> next: "M4 6 h16 M4 12 h9 M4 18 h9 M16 12 l4 3 l-4 3 z";
+    out property <string> power: "M12 3 v8 M6.5 6.5 a8 8 0 1 0 11 0";
+    out property <string> eye: "M2 12 c3 -6 17 -6 20 0 c-3 6 -17 6 -20 0 z M12 9.5 a2.5 2.5 0 1 0 0.01 0 z";
+    out property <string> signal: "M4 20 v-3 M9 20 v-7 M14 20 v-11 M19 20 v-15";
+    out property <string> image: "M4 5 h16 v14 h-16 z M4 16 l5 -5 l4 4 l2 -2 l5 5 M15 9 h0.01";
+    out property <string> folder: "M3 6 h6 l2 2 h10 v11 h-18 z";
 }
 
 export component Icon inherits Rectangle {
@@ -123,6 +233,8 @@ export component Icon inherits Rectangle {
     in property <color> tint: Theme.dim;
     // Turned off.
     in property <bool> crossed;
+    // Filled in, not only drawn around.
+    in property <bool> filled;
 
     width: 18px;
     height: 18px;
@@ -133,6 +245,7 @@ export component Icon inherits Rectangle {
         viewbox-height: 24;
         commands: root.icon + (root.crossed ? " M4 4 L20 20" : "");
         stroke: root.tint;
+        fill: root.filled ? root.tint : transparent;
         stroke-width: root.width / 11;
         stroke-line-cap: round;
         stroke-line-join: round;
@@ -166,7 +279,8 @@ export component IconToggle inherits Rectangle {
             reject
         }
     }
-    touch := TouchArea {
+    touch := Tip {
+        tip: root.label;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -188,7 +302,7 @@ export component Field inherits VerticalLayout {
     public function focus-text() { input.focus(); }
 
     spacing: 6px;
-    Text { text: root.label; color: Theme.dim; font-size: 12px; font-weight: 600; }
+    if root.label != "": Text { text: root.label; color: Theme.dim; font-size: 12px; font-weight: 600; }
     Rectangle {
         height: 42px;
         border-radius: 9px;
@@ -260,8 +374,95 @@ export component BotBadge inherits Rectangle {
     background: Theme.accent;
     label := Text {
         text: "BOT";
-        color: #10121a;
+        color: Theme.on-accent;
         font-size: 9px;
         font-weight: 700;
+    }
+}
+
+// A line of a menu.
+export component MenuLine inherits Rectangle {
+    in property <string> text;
+    in property <string> icon;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    height: 34px;
+    border-radius: 6px;
+    background: touch.has-hover && root.enabled ? (root.danger ? Theme.danger.with-alpha(16%) : Theme.raised) : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        Text {
+            text: root.text;
+            color: !root.enabled ? Theme.faint : root.danger ? Theme.danger : Theme.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        if root.icon != "": VerticalLayout {
+            alignment: center;
+            Icon { icon: root.icon; tint: root.danger ? Theme.danger : Theme.dim; width: 16px; height: 16px; }
+        }
+    }
+}
+
+// A line between parts of a menu.
+export component MenuGap inherits Rectangle {
+    height: 9px;
+    Rectangle { height: 1px; x: 6px; width: parent.width - 12px; background: Theme.line; }
+}
+
+// What menus and panels are drawn on.
+export component Sheet inherits Rectangle {
+    border-radius: 10px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: Theme.shadow;
+}
+
+// A small button with an icon on it, and a hint.
+export component SmallButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> tip;
+    in property <bool> danger;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <bool> filled;
+    in property <length> size: 18px;
+    callback clicked;
+
+    width: 30px;
+    height: 30px;
+    border-radius: 7px;
+    background: !root.enabled ? transparent : touch.has-hover || root.active ? Theme.raised : transparent;
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+    touch := Tip {
+        tip: root.tip;
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Icon {
+        width: root.size;
+        height: root.size;
+        icon: root.icon;
+        filled: root.filled;
+        tint: !root.enabled ? Theme.faint.with-alpha(50%) : root.danger ? Theme.danger : touch.has-hover || root.active ? Theme.text : Theme.dim;
     }
 }

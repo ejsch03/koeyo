@@ -2,7 +2,10 @@
 
 use crate::voice::Audio;
 use anyhow::{Context, Result};
-use koeyo_common::{net::Fingerprint, proto::UserId};
+use koeyo_common::{
+    net::Fingerprint,
+    proto::{Token, UserId},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -58,6 +61,9 @@ impl Default for Person {
     }
 }
 
+/// How loud bots are until the user says otherwise: music is louder than voices.
+pub const BOT_VOLUME: u32 = 25;
+
 impl Person {
     /// What to multiply their voice with.
     pub fn level(self) -> f32 {
@@ -82,6 +88,11 @@ pub struct Settings {
     pub name: String,
     pub audio: Audio,
     pub screen: ScreenSettings,
+    /// How the app looks (see [`crate::theme`]).
+    pub theme: String,
+    /// What logs the user in again on each server, as long as they don't log out: protected so
+    /// only they can read it, on this computer.
+    tokens: BTreeMap<String, String>,
     /// The servers the user trusts: the fingerprint each had, by address.
     servers: BTreeMap<String, String>,
     /// Those who don't sound as they come, by the server's fingerprint and their number there.
@@ -136,16 +147,33 @@ impl Settings {
         self.servers.insert(key(address), fingerprint.to_string());
     }
 
-    /// How someone on a server sounds.
-    pub fn person(&self, server: &str, who: UserId) -> Person {
-        let people = self.people.get(server);
-        let person = people.and_then(|people| people.get(&who.0.to_string()));
-        person.copied().unwrap_or_default()
+    /// What logs the user in again at `address`, if they didn't log out.
+    pub fn token(&self, address: &str) -> Option<Token> {
+        let kept = self.tokens.get(&key(address))?;
+        crate::secret::reveal(kept).map(Token)
     }
 
-    pub fn set_person(&mut self, server: &str, who: UserId, person: Person) {
+    pub fn keep_token(&mut self, address: &str, token: &Token) {
+        match crate::secret::hide(&token.0) {
+            Some(hidden) => self.tokens.insert(key(address), hidden),
+            None => self.tokens.remove(&key(address)),
+        };
+    }
+
+    pub fn forget_token(&mut self, address: &str) {
+        self.tokens.remove(&key(address));
+    }
+
+    /// How someone on a server sounds.
+    pub fn person(&self, server: &str, who: UserId, bot: bool) -> Person {
+        let people = self.people.get(server);
+        let person = people.and_then(|people| people.get(&who.0.to_string()));
+        person.copied().unwrap_or_else(|| usual(bot))
+    }
+
+    pub fn set_person(&mut self, server: &str, who: UserId, bot: bool, person: Person) {
         let people = self.people.entry(server.to_owned()).or_default();
-        match person == Person::default() {
+        match person == usual(bot) {
             true => people.remove(&who.0.to_string()),
             false => people.insert(who.0.to_string(), person),
         };
@@ -156,6 +184,17 @@ impl Settings {
         let people = self.people.get(server).into_iter().flatten();
         let person = |(who, person): (&String, &Person)| Some((UserId(who.parse().ok()?), *person));
         people.filter_map(person).collect()
+    }
+}
+
+/// How someone sounds until the user changes it.
+fn usual(bot: bool) -> Person {
+    match bot {
+        true => Person {
+            volume: BOT_VOLUME,
+            muted: false,
+        },
+        false => Person::default(),
     }
 }
 
@@ -195,17 +234,23 @@ mod tests {
 
     #[test]
     fn people_stay_as_loud_as_they_were_made() {
-        let (zoe, max) = (UserId(7), UserId(8));
+        let (zoe, max, bot) = (UserId(7), UserId(8), UserId(9));
         let loud = |volume, muted| Person { volume, muted };
         let mut settings = Settings::default();
-        settings.set_person("a", zoe, loud(150, false));
-        settings.set_person("a", max, loud(50, true));
+        settings.set_person("a", zoe, false, loud(150, false));
+        settings.set_person("a", max, false, loud(50, true));
         let text = toml::to_string(&settings).unwrap();
         let mut settings: Settings = toml::from_str(&text).unwrap();
-        assert_eq!(settings.person("a", zoe).level(), 1.5);
-        assert_eq!(settings.person("a", max).level(), 0.0);
-        assert_eq!(settings.person("b", zoe).level(), 1.0);
-        settings.set_person("a", max, loud(100, false));
+        assert_eq!(settings.person("a", zoe, false).level(), 1.5);
+        assert_eq!(settings.person("a", max, false).level(), 0.0);
+        assert_eq!(settings.person("b", zoe, false).level(), 1.0);
+        settings.set_person("a", max, false, loud(100, false));
+        assert_eq!(settings.people("a"), [(zoe, loud(150, false))]);
+        // Bots are quieter, until they're made louder.
+        assert_eq!(settings.person("a", bot, true), loud(BOT_VOLUME, false));
+        settings.set_person("a", bot, true, loud(100, false));
+        assert_eq!(settings.person("a", bot, true), loud(100, false));
+        settings.set_person("a", bot, true, loud(BOT_VOLUME, false));
         assert_eq!(settings.people("a"), [(zoe, loud(150, false))]);
         assert_eq!(loud(50, false).level(), 0.25);
         assert_eq!(loud(9999, false).level(), 2.0);

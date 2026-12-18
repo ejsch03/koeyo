@@ -1,7 +1,8 @@
 //! One client's connection, from logging in to leaving.
 
 use crate::{
-    Shared,
+    Arrange, Shared,
+    music::Music,
     voice::{Ears, Seat},
 };
 use anyhow::{Context, Result, bail};
@@ -10,8 +11,9 @@ use koeyo_common::{
     proto::*,
     wire::{self, MAX_TO_SERVER, Reader},
 };
-use quinn::{Connection, Incoming, SendStream, VarInt};
-use std::time::Duration;
+use futures_util::{StreamExt, stream::FuturesUnordered};
+use quinn::{Connection, Incoming, RecvStream, SendStream, VarInt};
+use std::{future::Future, pin::Pin, time::Duration};
 use tokio::{
     sync::broadcast::error::RecvError,
     time::{Instant, timeout, timeout_at},
@@ -23,6 +25,9 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 
 /// How long a client may leave what it's sent unread.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long sending or fetching a file may take.
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// What the client sends makes no sense.
 const CONFUSED: VarInt = VarInt::from_u32(1);
@@ -62,7 +67,12 @@ struct Session<'a> {
     outbox: Outbox,
     inbox: Reader<ToServer>,
     ears: Ears,
+    /// What logs in as this client's user, which it may forget.
+    token: [u8; 32],
 }
+
+/// A file that's sent or fetched, and what the client hears of it then.
+type Transfer<'a> = Pin<Box<dyn Future<Output = Option<ToClient>> + Send + 'a>>;
 
 /// Where the client reads.
 struct Outbox(SendStream);
@@ -94,9 +104,21 @@ async fn log_in<'a>(
     let mut outbox = Outbox(stream);
     let mut inbox = Reader::new(inbox, MAX_TO_SERVER);
     loop {
+        let mut resumed = None;
         let asked = match read(connection, &mut inbox).await? {
-            Some(ToServer::Register(new)) => shared.auth.register(&shared.db, from, new).await,
+            Some(ToServer::Register(new)) => {
+                let made = shared.auth.register(&shared.db, from, new).await;
+                // Everyone else knows of them from now on.
+                if let Ok(Ok(user)) = &made {
+                    shared.tell_everyone(&ToClient::Changed(user.clone()));
+                }
+                made
+            }
             Some(ToServer::LogIn(old)) => shared.auth.log_in(&shared.db, from, old).await,
+            Some(ToServer::Resume(token)) => {
+                let user = shared.auth.resume(&shared.db, from, &token).await;
+                user.map(|user| user.inspect(|_| resumed = Some(token)))
+            }
             Some(_) => {
                 connection.close(CONFUSED, b"log in first");
                 bail!("asked for something before it logged in");
@@ -118,17 +140,36 @@ async fn log_in<'a>(
             }
         };
         // Before anything is read from the database: what's posted from here on comes live.
-        let Some((seat, ears, in_voice)) = Seat::take(shared, connection, user) else {
+        let Some((seat, ears, now)) = Seat::take(shared, connection, user) else {
             connection.close(BROKEN, Refusal::Full.to_string().as_bytes());
             bail!("there are too many clients");
         };
+        let person = |user: User| Person {
+            online: user.bot || now.online.contains(&user.id),
+            user,
+        };
+        // Logging in with a token keeps it; with a password, gives a new one.
+        let token = match resumed {
+            Some(token) => token,
+            None => {
+                let token = Token(hex(&rand::random::<[u8; 32]>()));
+                shared.db.keep_token(seat.user().id, &token.hash()).await?;
+                token
+            }
+        };
+        let (categories, channels) = shared.layout().await?;
         let welcome = ToClient::Welcome {
             you: seat.user(),
             session: seat.id,
-            channels: shared.db.channels().await?,
-            in_voice,
-            icon: shared.icon.as_ref().map(|icon| PictureId::of(icon)),
+            categories,
+            channels,
+            in_voice: now.in_voice,
+            server: shared.db.server().await?,
             commands: shared.commands(),
+            people: shared.db.users().await?.into_iter().map(person).collect(),
+            active: now.active,
+            queue: shared.music.as_ref().map(Music::queue),
+            token: token.clone(),
         };
         outbox.tell(&welcome).await?;
         let session = Session {
@@ -136,6 +177,7 @@ async fn log_in<'a>(
             outbox,
             inbox,
             ears,
+            token: token.hash(),
         };
         return Ok(Some((seat, session)));
     }
@@ -161,8 +203,20 @@ async fn read(connection: &Connection, inbox: &mut Reader<ToServer>) -> Result<O
 impl Session<'_> {
     /// Serves the client until it leaves.
     async fn run(&mut self, seat: &Seat<'_>, shared: &Shared) -> Result<()> {
+        let mut transfers: FuturesUnordered<Transfer> = FuturesUnordered::new();
         loop {
             tokio::select! {
+                Some(told) = transfers.next() => if let Some(told) = told {
+                    self.outbox.tell(&told).await?;
+                },
+                sent = self.connection.accept_uni() => match sent {
+                    Ok(stream) => transfers.push(Box::pin(receive(stream, seat.user(), shared))),
+                    Err(_) => return Ok(()),
+                },
+                asked = self.connection.accept_bi() => match asked {
+                    Ok((send, asked)) => transfers.push(Box::pin(fetch(send, asked, seat.user(), shared))),
+                    Err(_) => return Ok(()),
+                },
                 message = read(self.connection, &mut self.inbox) => match message? {
                     Some(message) => self.answer(message, seat, shared).await?,
                     None => return Ok(()),
@@ -182,13 +236,39 @@ impl Session<'_> {
 
     async fn answer(&mut self, message: ToServer, seat: &Seat<'_>, shared: &Shared) -> Result<()> {
         match message {
-            ToServer::Post { channel, body } => {
-                match shared.post(&seat.user(), channel, &body).await {
-                    Ok(posted) => shared.obey(seat.id, &posted),
-                    Err(why) => {
-                        let sorry = ToClient::NotPosted { channel, body, why };
-                        self.outbox.tell(&sorry).await?;
-                    }
+            ToServer::Post { channel, body, reply, files } => {
+                // Commands aren't posted: the bot answers them.
+                let user = seat.user();
+                if files.is_empty() && shared.music.as_ref().is_some_and(|m| m.command(seat.id, &user, channel, &body)) {
+                    return Ok(());
+                }
+                if let Err(why) = shared.post(&user, channel, &body, reply, &files).await {
+                    let sorry = ToClient::NotPosted { channel, body, why };
+                    self.outbox.tell(&sorry).await?;
+                }
+            }
+            ToServer::PostGif { channel, gif, reply } => {
+                if let Err(why) = shared.post_gif(&seat.user(), channel, &gif, reply).await {
+                    let sorry = ToClient::NotPosted { channel, body: String::new(), why };
+                    self.outbox.tell(&sorry).await?;
+                }
+            }
+            ToServer::React { message, emoji, on } => {
+                self.settle(shared.react(&seat.user(), message, &emoji, on).await).await?;
+            }
+            ToServer::Delete(message) => self.settle(shared.delete(&seat.user(), message).await).await?,
+            ToServer::FindGifs(words) => {
+                let Some(gifs) = &shared.gifs else {
+                    let found = Err(Refusal::NoGifs.to_string());
+                    return self.outbox.tell(&ToClient::Gifs { words, found }).await;
+                };
+                let words = one_line(&words, MAX_SEARCH);
+                let found = gifs.find(&words, seat.user().id).await;
+                self.outbox.tell(&ToClient::Gifs { words, found }).await?;
+            }
+            ToServer::LogOut => {
+                if let Err(e) = shared.db.forget_token(&self.token).await {
+                    error!("can't forget a token: {e:#}");
                 }
             }
             ToServer::History { channel, before } => {
@@ -225,41 +305,148 @@ impl Session<'_> {
             ToServer::Unwatch => seat.unwatch(),
             ToServer::Give { viewer, rendition } => seat.give(viewer, rendition),
             ToServer::SetPicture(picture) => {
-                if let Err(why) = set_picture(seat, picture, shared).await {
+                if let Err(why) = shared.set_picture(seat.user().id, picture).await {
                     self.outbox.tell(&ToClient::PictureRefused(why)).await?;
                 }
             }
             ToServer::GetPicture(id) => {
-                let content = match shared.icon.as_ref().filter(|i| PictureId::of(i) == id) {
-                    Some(icon) => Some(icon.clone()),
-                    None => shared.db.picture(id).await.unwrap_or_else(|e| {
-                        error!("can't read a picture: {e:#}");
-                        None
-                    }),
-                };
+                let content = shared.picture(id).await;
                 self.outbox.tell(&ToClient::Picture { id, content }).await?;
             }
-            ToServer::Register(_) | ToServer::LogIn(_) => {
+            ToServer::RenameServer(name) => {
+                let done = shared.rename_server(&seat.user(), &name).await;
+                self.settle(done).await?;
+            }
+            ToServer::SetServerIcon(icon) => {
+                let done = shared.set_server_icon(&seat.user(), icon).await;
+                self.settle(done).await?;
+            }
+            ToServer::SetBotPicture(picture) => {
+                let done = shared.set_bot_picture(&seat.user(), picture).await;
+                self.settle(done).await?;
+            }
+            ToServer::SetAdmin { user, admin } => {
+                let done = shared.set_admin(&seat.user(), user, admin).await;
+                self.settle(done).await?;
+            }
+            ToServer::Disconnect(who) => self.settle(seat.disconnect(who)).await?,
+            ToServer::AddCategory(name) => self.arrange(seat, shared, Arrange::AddCategory(name)).await?,
+            ToServer::AddChannel { name, kind, category } => {
+                let voice = match kind {
+                    ChannelKind::Text => false,
+                    ChannelKind::Voice => true,
+                    // There's only one.
+                    ChannelKind::Music => return self.settle(Err(Refusal::NotAllowed)).await,
+                };
+                let add = Arrange::AddChannel { name, voice, category };
+                self.arrange(seat, shared, add).await?;
+            }
+            ToServer::RenameCategory(id, name) => {
+                self.arrange(seat, shared, Arrange::RenameCategory(id, name)).await?;
+            }
+            ToServer::RenameChannel(id, name) => {
+                self.arrange(seat, shared, Arrange::RenameChannel(id, name)).await?;
+            }
+            ToServer::RemoveCategory(id) => self.arrange(seat, shared, Arrange::RemoveCategory(id)).await?,
+            ToServer::RemoveChannel(id) => self.arrange(seat, shared, Arrange::RemoveChannel(id)).await?,
+            ToServer::ArrangeCategories(order) => {
+                self.arrange(seat, shared, Arrange::Categories(order)).await?;
+            }
+            ToServer::ArrangeChannels(order) => self.arrange(seat, shared, Arrange::Channels(order)).await?,
+            ToServer::Search(words) => {
+                let (Some(music), Some(words)) = (&shared.music, clean_search(&words)) else {
+                    return Ok(());
+                };
+                let (searching, mailbox) = (music.search(words.clone()), seat.mailbox());
+                tokio::spawn(async move {
+                    let found = searching.await;
+                    let _ = mailbox.send(ToClient::Found { words, found });
+                });
+            }
+            ToServer::Browse(uri) => {
+                let Some(music) = &shared.music else {
+                    return Ok(());
+                };
+                let (browsing, mailbox) = (music.browse(uri.clone()), seat.mailbox());
+                tokio::spawn(async move {
+                    let found = browsing.await;
+                    let _ = mailbox.send(ToClient::Browsed { uri, found });
+                });
+            }
+            ToServer::Enqueue { uri, next } => {
+                if let Some(music) = &shared.music {
+                    music.enqueue(seat.id, seat.user(), &uri, next);
+                }
+            }
+            ToServer::Control(control) => {
+                if let Some(music) = &shared.music {
+                    music.control(seat.id, seat.user(), control);
+                }
+            }
+            ToServer::Register(_) | ToServer::LogIn(_) | ToServer::Resume(_) => {
                 self.connection.close(CONFUSED, b"already logged in");
                 bail!("logged in twice");
             }
         }
         Ok(())
     }
+
+    /// An admin changes the channels.
+    async fn arrange(&mut self, seat: &Seat<'_>, shared: &Shared, change: Arrange) -> Result<()> {
+        let done = shared.arrange(&seat.user(), change).await;
+        self.settle(done).await
+    }
+
+    /// Tells the client if what it asked for wasn't done.
+    async fn settle(&mut self, done: Result<(), Refusal>) -> Result<()> {
+        match done {
+            Ok(()) => Ok(()),
+            Err(why) => self.outbox.tell(&ToClient::NotDone(why)).await,
+        }
+    }
 }
 
-async fn set_picture(
-    seat: &Seat<'_>,
-    picture: Option<Vec<u8>>,
-    shared: &Shared,
-) -> Result<(), Refusal> {
-    let picture = picture.as_deref();
-    picture.map_or(Ok(()), check_picture)?;
-    let who = seat.user().id;
-    let id = shared.db.set_picture(who, picture).await.map_err(|e| {
-        error!("a picture wasn't kept: {e:#}");
-        Refusal::ServerError
-    })?;
-    shared.voice.set_picture(shared, who, id);
-    Ok(())
+/// Keeps a file that the client sends on a stream of its own.
+async fn receive(stream: RecvStream, by: User, shared: &Shared) -> Option<ToClient> {
+    let mut stream = Reader::<Upload>::new(stream, 1024);
+    let upload = timeout(TRANSFER_TIMEOUT, stream.next()).await.ok()?.ok()??;
+    let file = async {
+        if upload.size > MAX_FILE {
+            return Err(Refusal::TooBig);
+        }
+        let content = timeout(TRANSFER_TIMEOUT, stream.rest(upload.size as usize)).await;
+        let content = content.map_err(|_| Refusal::NotSent)?.map_err(|_| Refusal::NotSent)?;
+        let content = content.filter(|content| content.len() as u64 == upload.size).ok_or(Refusal::NotSent)?;
+        shared.keep_file(&by, &upload.name, &content).await
+    };
+    let file = file.await;
+    Some(ToClient::Uploaded { tag: upload.tag, file })
+}
+
+/// Sends what the client asks for on a stream of its own: a file, or a GIF's preview.
+async fn fetch(mut send: SendStream, asked: RecvStream, by: User, shared: &Shared) -> Option<ToClient> {
+    let mut asked = Reader::<Fetch>::new(asked, 1024);
+    let what = timeout(WRITE_TIMEOUT, asked.next()).await.ok()?.ok()??;
+    let content = match what {
+        Fetch::File(id) => shared.db.file(id, by.id).await.unwrap_or_else(|e| {
+            error!("can't read a file: {e:#}");
+            None
+        }),
+        Fetch::GifPreview(id) => match &shared.gifs {
+            Some(gifs) => gifs.preview(&id).await,
+            None => None,
+        },
+    };
+    if let Some(content) = content {
+        let _ = timeout(TRANSFER_TIMEOUT, send.write_all(&content)).await;
+    }
+    let _ = send.finish();
+    // Until it's all there, or it's given up.
+    let _ = timeout(TRANSFER_TIMEOUT, send.stopped()).await;
+    None
+}
+
+/// Bytes, as hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }

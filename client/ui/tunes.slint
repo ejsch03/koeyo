@@ -1,0 +1,557 @@
+// Beside the music channel: what the bot plays, what's next, and Spotify to find more.
+
+import { ListView } from "std-widgets.slint";
+import { Theme, Icon, Icons, SmallButton, Tip } from "parts.slint";
+
+export struct TuneRow {
+    // A heading when it isn't empty.
+    heading: string,
+    uri: string,
+    // 0: a song, 1: an album, 2: a playlist, 3: an artist.
+    kind: int,
+    title: string,
+    about: string,
+    length: string,
+    picture: image,
+    // Where it is in the queue, or -1.
+    index: int,
+}
+
+export global Tunes {
+    // What plays, if anything.
+    in property <bool> has-playing;
+    in property <TuneRow> playing;
+    in property <bool> paused;
+    in property <float> progress;
+    in property <string> played;
+    in property <string> length;
+    // Whether the bot is in a voice channel, and where.
+    in property <string> channel;
+    // What's next, as a sentence.
+    in property <string> summary;
+    in property <[TuneRow]> rows;
+    // 0: the queue, 1: what was found, 2: an album, a playlist or an artist.
+    in property <int> page;
+    in property <TuneRow> opened;
+    in property <bool> busy;
+    in property <string> note;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in-out property <string> words;
+    callback search(string);
+    callback open(string);
+    callback back();
+    callback forward();
+    callback home();
+    callback enqueue(string, bool);
+    // 0: pause, 1: resume, 2: skip, 3: shuffle, 4: clear, 5: remove the one at that index, 6: leave.
+    callback control(int, int);
+}
+
+// A song, an album, a playlist or an artist.
+component TuneItem inherits Rectangle {
+    in property <TuneRow> tune;
+
+    height: tune.heading != "" ? 34px : 54px;
+    border-radius: 8px;
+    background: tune.heading == "" && touch.has-hover ? Theme.raised.with-alpha(70%) : transparent;
+    accessible-role: list-item;
+    accessible-label: tune.heading != "" ? tune.heading : tune.title + ", " + tune.about;
+
+    if root.tune.heading != "": Text {
+        x: 8px;
+        y: parent.height - self.height - 6px;
+        text: root.tune.heading;
+        color: Theme.faint;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+    }
+    touch := Tip {
+        enabled: root.tune.heading == "";
+        tip: root.tune.kind == 3 ? "See " + root.tune.title + "'s albums" : root.tune.kind == 0 ? "" : "See what's on it";
+        mouse-cursor: root.tune.kind != 0 ? pointer : default;
+        clicked => { if (root.tune.kind != 0) { Tunes.open(root.tune.uri); } }
+    }
+    if root.tune.heading == "": HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 10px;
+        if root.tune.index >= 0: Text {
+            width: 18px;
+            text: root.tune.index + 1;
+            color: Theme.faint;
+            font-size: 12px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 42px;
+                height: 42px;
+                border-radius: root.tune.kind == 3 ? 21px : 6px;
+                background: Theme.raised;
+                clip: true;
+                if root.tune.picture.width > 0: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.tune.picture;
+                    image-fit: cover;
+                }
+                if root.tune.picture.width == 0: Icon {
+                    icon: root.tune.kind == 3 ? Icons.people : Icons.music;
+                    tint: Theme.faint;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text {
+                text: root.tune.title;
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 500;
+                overflow: elide;
+            }
+            Text {
+                text: root.tune.about;
+                color: Theme.dim;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        if root.tune.length != "" && !touch.has-hover: Text {
+            text: root.tune.length;
+            color: Theme.faint;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        if root.tune.index < 0 && root.tune.kind != 3: VerticalLayout {
+            alignment: center;
+            SmallButton {
+                icon: Icons.next;
+                tip: "Play next";
+                clicked => { Tunes.enqueue(root.tune.uri, true); }
+            }
+        }
+        if root.tune.index < 0 && root.tune.kind != 3: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 16px;
+                background: add.has-hover ? Theme.accent : Theme.accent.with-alpha(18%);
+                add := Tip {
+                    tip: root.tune.kind == 0 ? "Add to the queue" : "Add all of it to the queue";
+                    mouse-cursor: pointer;
+                    clicked => { Tunes.enqueue(root.tune.uri, false); }
+                }
+                Icon {
+                    width: 16px;
+                    height: 16px;
+                    icon: Icons.plus;
+                    tint: add.has-hover ? Theme.on-accent : Theme.accent;
+                }
+            }
+        }
+        if root.tune.kind == 3: VerticalLayout {
+            alignment: center;
+            Icon { width: 16px; height: 16px; icon: Icons.forward; tint: Theme.faint; }
+        }
+        if root.tune.index >= 0: VerticalLayout {
+            alignment: center;
+            SmallButton {
+                icon: Icons.cross;
+                tip: "Take it out of the queue";
+                clicked => { Tunes.control(5, root.tune.index); }
+            }
+        }
+    }
+}
+
+// What the bot plays.
+component NowPlaying inherits Rectangle {
+    height: content.preferred-height;
+    border-radius: 12px;
+    background: @linear-gradient(135deg, Theme.accent.with-alpha(28%) 0%, Theme.raised.with-alpha(60%) 100%);
+    content := VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 64px;
+                height: 64px;
+                border-radius: 8px;
+                background: Theme.raised;
+                clip: true;
+                drop-shadow-blur: 10px;
+                drop-shadow-color: Theme.shadow;
+                if Tunes.playing.picture.width > 0: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Tunes.playing.picture;
+                    image-fit: cover;
+                }
+                if Tunes.playing.picture.width == 0: Icon { icon: Icons.music; tint: Theme.faint; }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text {
+                    text: Tunes.paused ? "PAUSED" : "NOW PLAYING";
+                    color: Tunes.paused ? Theme.faint : Theme.accent;
+                    font-size: 10px;
+                    font-weight: 800;
+                    letter-spacing: 0.8px;
+                }
+                Text {
+                    text: Tunes.playing.title;
+                    color: Theme.text;
+                    font-size: 15px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Text {
+                    text: Tunes.playing.about;
+                    color: Theme.dim;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 4px;
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.text.with-alpha(15%);
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(Tunes.progress, 0, 1);
+                    border-radius: 2px;
+                    background: Theme.accent;
+                    animate width { duration: 900ms; }
+                }
+            }
+            HorizontalLayout {
+                Text { text: Tunes.played; color: Theme.faint; font-size: 11px; horizontal-stretch: 1; }
+                Text { text: Tunes.length; color: Theme.faint; font-size: 11px; }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            SmallButton {
+                icon: Icons.shuffle;
+                tip: "Shuffle what's next";
+                clicked => { Tunes.control(3, 0); }
+            }
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 20px;
+                background: toggle.has-hover ? Theme.text : Theme.text.with-alpha(90%);
+                toggle := Tip {
+                    tip: Tunes.paused ? "Play" : "Pause";
+                    mouse-cursor: pointer;
+                    clicked => { Tunes.control(Tunes.paused ? 1 : 0, 0); }
+                }
+                Icon {
+                    x: Tunes.paused ? 12px : 11px;
+                    width: 18px;
+                    height: 18px;
+                    icon: Tunes.paused ? Icons.play : Icons.pause;
+                    filled: Tunes.paused;
+                    tint: Theme.base;
+                }
+            }
+            SmallButton {
+                icon: Icons.skip;
+                tip: "Skip this song";
+                filled: true;
+                clicked => { Tunes.control(2, 0); }
+            }
+            SmallButton {
+                icon: Icons.trash;
+                tip: "Clear what's next";
+                clicked => { Tunes.control(4, 0); }
+            }
+            SmallButton {
+                icon: Icons.power;
+                tip: "Stop, and send the bot away";
+                danger: true;
+                clicked => { Tunes.control(6, 0); }
+            }
+        }
+    }
+}
+
+export component TunesPanel inherits Rectangle {
+    background: Theme.panel;
+
+    public function focus-search() { search.focus(); }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 10px;
+        if Tunes.has-playing: NowPlaying { }
+        if !Tunes.has-playing: Rectangle {
+            height: 72px;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.line;
+            HorizontalLayout {
+                padding: 14px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon { width: 26px; height: 26px; icon: Icons.music; tint: Theme.accent; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: "Nothing's playing"; color: Theme.text; font-size: 14px; font-weight: 600; }
+                    Text {
+                        text: "Join a voice channel, then add a song here or type /play.";
+                        color: Theme.dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            height: 38px;
+            SmallButton {
+                height: 38px;
+                icon: Icons.back;
+                tip: "Back";
+                enabled: Tunes.can-back;
+                clicked => { Tunes.back(); }
+            }
+            SmallButton {
+                height: 38px;
+                icon: Icons.forward;
+                tip: "Forward";
+                enabled: Tunes.can-forward;
+                clicked => { Tunes.forward(); }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 19px;
+                background: Theme.base;
+                border-width: 1px;
+                border-color: search.has-focus ? Theme.accent : Theme.line;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 6px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { width: 16px; height: 16px; icon: Icons.search; tint: Theme.faint; }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        if search.text == "": Text {
+                            x: 0px;
+                            text: "Songs, albums, artists, playlists";
+                            color: Theme.faint;
+                            font-size: 13px;
+                        }
+                        search := TextInput {
+                            text <=> Tunes.words;
+                            single-line: true;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            font-size: 13px;
+                            accessible-label: "Search Spotify";
+                            edited => { typing.restart(); }
+                            accepted => {
+                                typing.running = false;
+                                Tunes.search(self.text);
+                            }
+                        }
+                        typing := Timer {
+                            interval: 500ms;
+                            running: false;
+                            triggered => {
+                                self.running = false;
+                                if (search.text.character-count >= 2) { Tunes.search(search.text); }
+                            }
+                        }
+                    }
+                    if Tunes.page != 0: VerticalLayout {
+                        alignment: center;
+                        SmallButton {
+                            width: 26px;
+                            height: 26px;
+                            size: 14px;
+                            icon: Icons.cross;
+                            tip: "Back to the queue";
+                            clicked => {
+                                Tunes.words = "";
+                                Tunes.home();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if Tunes.page == 2: HorizontalLayout {
+            spacing: 14px;
+            padding-left: 4px;
+            Rectangle {
+                width: 84px;
+                height: 84px;
+                border-radius: Tunes.opened.kind == 3 ? 42px : 8px;
+                background: Theme.raised;
+                clip: true;
+                drop-shadow-blur: 12px;
+                drop-shadow-color: Theme.shadow;
+                if Tunes.opened.picture.width > 0: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Tunes.opened.picture;
+                    image-fit: cover;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Text {
+                    text: Tunes.opened.kind == 1 ? "ALBUM" : Tunes.opened.kind == 2 ? "PLAYLIST" : "ARTIST";
+                    color: Theme.faint;
+                    font-size: 10px;
+                    font-weight: 800;
+                    letter-spacing: 0.8px;
+                }
+                Text {
+                    text: Tunes.opened.title;
+                    color: Theme.text;
+                    font-size: 18px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                    max-height: 48px;
+                    overflow: elide;
+                }
+                Text { text: Tunes.opened.about; color: Theme.dim; font-size: 12px; overflow: elide; }
+                if Tunes.opened.kind != 3: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Rectangle {
+                        height: 30px;
+                        width: queue-all.preferred-width + 24px;
+                        border-radius: 15px;
+                        background: all.has-hover ? Theme.accent.brighter(10%) : Theme.accent;
+                        all := Tip {
+                            tip: "Add every song on it to the queue";
+                            mouse-cursor: pointer;
+                            clicked => { Tunes.enqueue(Tunes.opened.uri, false); }
+                        }
+                        queue-all := Text { text: "Add all"; color: Theme.on-accent; font-size: 13px; font-weight: 700; }
+                    }
+                    Rectangle {
+                        height: 30px;
+                        width: play-next.preferred-width + 24px;
+                        border-radius: 15px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        background: next.has-hover ? Theme.raised : transparent;
+                        next := Tip {
+                            tip: "Play all of it before what's queued";
+                            mouse-cursor: pointer;
+                            clicked => { Tunes.enqueue(Tunes.opened.uri, true); }
+                        }
+                        play-next := Text { text: "Play next"; color: Theme.text; font-size: 13px; font-weight: 600; }
+                    }
+                }
+            }
+        }
+        if Tunes.page == 0: HorizontalLayout {
+            padding-left: 4px;
+            Text {
+                text: "Up next";
+                color: Theme.text;
+                font-size: 14px;
+                font-weight: 700;
+                horizontal-stretch: 1;
+            }
+            Text { text: Tunes.summary; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            ListView {
+                for tune in Tunes.rows: TuneItem { tune: tune; }
+            }
+            if Tunes.rows.length == 0 || Tunes.busy || Tunes.note != "": Text {
+                y: 30px;
+                width: parent.width - 40px;
+                text: Tunes.busy ? "Looking…" : Tunes.note != "" ? Tunes.note : Tunes.page == 0 ? "Nothing's queued. Search for something above." : "Nothing was found.";
+                color: Tunes.note != "" && !Tunes.busy ? Theme.danger : Theme.faint;
+                font-size: 13px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+// What the bot plays, when it's clicked in a voice channel.
+export component NowPlayingCard inherits Rectangle {
+    callback open-music;
+    callback close;
+
+    width: 300px;
+    height: content.preferred-height;
+    border-radius: 12px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: 20px;
+    drop-shadow-color: Theme.shadow;
+    init => { keys.focus(); }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+    }
+    TouchArea { }
+    content := VerticalLayout {
+        padding: 10px;
+        spacing: 10px;
+        if Tunes.has-playing: NowPlaying { }
+        if !Tunes.has-playing: Text {
+            text: "The bot isn't playing anything.";
+            color: Theme.dim;
+            horizontal-alignment: center;
+        }
+        if Tunes.summary != "": Text {
+            text: "Up next: " + Tunes.summary;
+            color: Theme.faint;
+            font-size: 12px;
+            horizontal-alignment: center;
+        }
+        Rectangle {
+            height: 34px;
+            border-radius: 8px;
+            background: open.has-hover ? Theme.raised : Theme.raised.with-alpha(50%);
+            open := Tip {
+                tip: "Search, queue and control the music";
+                mouse-cursor: pointer;
+                clicked => { root.open-music(); }
+            }
+            Text { text: "Open the music channel"; color: Theme.text; font-size: 13px; font-weight: 600; }
+        }
+    }
+}

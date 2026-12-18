@@ -1,16 +1,19 @@
 //! Who's in the voice channels, and how they show.
 
 use crate::{
-    MemberRow, RoomRow, log,
+    MemberRow, log,
     pictures::{MEMBER, Pictures},
 };
 use koeyo_common::proto::*;
 use slint::{Model, ModelRc, VecModel};
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 pub struct Rooms {
     me: SessionId,
-    channels: Vec<Channel>,
     /// In the order they came.
     members: Vec<Member>,
     talking: HashSet<SessionId>,
@@ -18,47 +21,35 @@ pub struct Rooms {
     silenced: HashSet<UserId>,
     /// Whose screen the user watches.
     watched: Option<SessionId>,
-    rows: Rc<VecModel<RoomRow>>,
-    /// What's in each of `rows`.
-    member_rows: Vec<Rc<VecModel<MemberRow>>>,
+    /// Who shows in each voice channel.
+    rows: RefCell<HashMap<ChannelId, Rc<VecModel<MemberRow>>>>,
     pictures: Rc<RefCell<Pictures>>,
 }
 
 impl Rooms {
-    pub fn new(
-        me: SessionId,
-        channels: Vec<Channel>,
-        members: Vec<Member>,
-        pictures: Rc<RefCell<Pictures>>,
-    ) -> Self {
-        let member_rows: Vec<Rc<VecModel<_>>> = channels.iter().map(|_| Rc::default()).collect();
-        let row = |(channel, members): (&Channel, &Rc<VecModel<_>>)| RoomRow {
-            name: channel.name.as_str().into(),
-            here: false,
-            members: ModelRc::from(members.clone()),
-        };
-        let rows = channels.iter().zip(&member_rows).map(row).collect();
-        let rooms = Self {
+    pub fn new(me: SessionId, members: Vec<Member>, pictures: Rc<RefCell<Pictures>>) -> Self {
+        Self {
             me,
-            channels,
             members,
             talking: HashSet::new(),
             silenced: HashSet::new(),
             watched: None,
-            rows: Rc::new(rows),
-            member_rows,
+            rows: RefCell::default(),
             pictures,
-        };
-        rooms.show();
-        rooms
+        }
     }
 
-    pub fn rows(&self) -> ModelRc<RoomRow> {
-        self.rows.clone().into()
-    }
-
-    pub fn channel(&self, index: usize) -> Option<ChannelId> {
-        Some(self.channels.get(index)?.id)
+    /// Who shows in a channel, which stays up to date.
+    pub fn rows(&self, channel: ChannelId) -> ModelRc<MemberRow> {
+        let mut rows = self.rows.borrow_mut();
+        let made = rows.entry(channel).or_insert_with(|| {
+            let made: Rc<VecModel<MemberRow>> = Rc::default();
+            made
+        });
+        let made = made.clone();
+        drop(rows);
+        self.show_in(channel, &made);
+        ModelRc::from(made)
     }
 
     /// The user's own session.
@@ -71,10 +62,19 @@ impl Rooms {
         self.members.iter().find(|m| m.session == who)
     }
 
+    /// Someone's session, if they're in a channel.
+    pub fn session_of(&self, user: UserId) -> Option<&Member> {
+        self.members.iter().find(|m| m.user.id == user)
+    }
+
     /// The channel that the user is in.
-    pub fn here(&self) -> Option<&Channel> {
-        let me = self.member(self.me)?;
-        self.channels.iter().find(|c| c.id == me.channel)
+    pub fn here(&self) -> Option<ChannelId> {
+        Some(self.member(self.me)?.channel)
+    }
+
+    /// Whether anyone is in that channel.
+    pub fn has_people(&self, channel: ChannelId) -> bool {
+        self.members.iter().any(|m| m.channel == channel)
     }
 
     /// Someone entered a channel, or changed there.
@@ -114,8 +114,9 @@ impl Rooms {
     }
 
     /// Someone else in the channel that the user is in.
+    #[cfg(test)]
     pub fn other(&self, who: SessionId) -> Option<&Member> {
-        let here = self.here()?.id;
+        let here = self.here()?;
         self.member(who)
             .filter(|member| member.channel == here && who != self.me)
     }
@@ -139,27 +140,28 @@ impl Rooms {
 
     /// Brings the rows up to date, and touches only those that change.
     pub fn show(&self) {
-        let here = self.here().map(|c| c.id);
-        for (i, (channel, shown)) in self.channels.iter().zip(&self.member_rows).enumerate() {
-            let there = self.members.iter().filter(|m| m.channel == channel.id);
-            let mut count = 0;
-            for member in there {
-                let row = self.row(member);
-                match shown.row_data(count) {
-                    Some(before) if before == row => {}
-                    Some(_) => shown.set_row_data(count, row),
-                    None => shown.push(row),
-                }
-                count += 1;
+        let rows = self.rows.borrow();
+        for (channel, shown) in rows.iter() {
+            self.show_in(*channel, shown);
+        }
+    }
+
+    fn show_in(&self, channel: ChannelId, shown: &VecModel<MemberRow>) {
+        // People first, as they came, and bots below them.
+        let there = self.members.iter().filter(|m| m.channel == channel);
+        let (bots, people): (Vec<_>, Vec<_>) = there.partition(|m| m.user.bot);
+        let mut count = 0;
+        for member in people.into_iter().chain(bots) {
+            let row = self.row(member);
+            match shown.row_data(count) {
+                Some(before) if before == row => {}
+                Some(_) => shown.set_row_data(count, row),
+                None => shown.push(row),
             }
-            while shown.row_count() > count {
-                shown.remove(count);
-            }
-            let row = self.rows.row_data(i).expect("there's one for each");
-            let here = here == Some(channel.id);
-            if row.here != here {
-                self.rows.set_row_data(i, RoomRow { here, ..row });
-            }
+            count += 1;
+        }
+        while shown.row_count() > count {
+            shown.remove(count);
         }
     }
 
@@ -170,6 +172,7 @@ impl Rooms {
         let bot = member.user.bot;
         MemberRow {
             session: member.session.0.into(),
+            user: member.user.id.0 as i32,
             me: member.session == self.me,
             silenced: self.silenced.contains(&member.user.id),
             name: member.user.name.as_str().into(),
@@ -200,6 +203,7 @@ mod tests {
                 name: format!("user {session}"),
                 picture: None,
                 bot: false,
+                role: Role::Member,
             },
             channel: ChannelId(channel),
             state: VoiceState::default(),
@@ -208,36 +212,24 @@ mod tests {
         }
     }
 
-    /// Each channel: whether the user is there, and who is, with a star if they talk.
-    fn shown(rooms: &Rooms) -> Vec<(bool, Vec<String>)> {
+    /// Who shows in a channel, with a star if they talk.
+    fn shown(rooms: &Rooms, channel: i64) -> Vec<String> {
         let star = |m: MemberRow| format!("{}{}", m.name, if m.talks { "*" } else { "" });
-        let room = |r: RoomRow| (r.here, r.members.iter().map(star).collect());
-        rooms.rows().iter().map(room).collect()
+        rooms.rows(ChannelId(channel)).iter().map(star).collect()
     }
 
     #[test]
     fn people_come_go_and_talk() {
-        let channel = |id, name: &str| Channel {
-            id: ChannelId(id),
-            name: name.into(),
-            kind: ChannelKind::Voice,
-        };
-        let channels = vec![channel(3, "Lounge"), channel(4, "Games")];
         let pictures = Rc::new(RefCell::new(Pictures::new(None)));
         let members = vec![member(2, 3), member(3, 4)];
-        let mut rooms = Rooms::new(SessionId(1), channels, members, pictures);
+        let mut rooms = Rooms::new(SessionId(1), members, pictures);
+        let (lounge, games) = (rooms.rows(ChannelId(3)), rooms.rows(ChannelId(4)));
         assert!(rooms.here().is_none());
         rooms.entered(member(1, 3));
         rooms.talks(SessionId(2), true);
-        assert_eq!(rooms.here().unwrap().name, "Lounge");
-        let names = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            shown(&rooms),
-            [
-                (true, names(&["user 2*", "user 1"])),
-                (false, names(&["user 3"]))
-            ]
-        );
+        assert_eq!(rooms.here(), Some(ChannelId(3)));
+        assert_eq!(shown(&rooms, 3), ["user 2*", "user 1"]);
+        assert_eq!(shown(&rooms, 4), ["user 3"]);
 
         // Someone shares their screen, which the user watches.
         let sharing = Some(Sharing {
@@ -249,18 +241,16 @@ mod tests {
             ..member(2, 3)
         });
         rooms.watches(Some(SessionId(2)));
-        let row = |rooms: &Rooms, i| {
-            let members = rooms.rows().row_data(0).unwrap().members;
-            let row: MemberRow = members.row_data(i).unwrap();
+        let row = |i| {
+            let row: MemberRow = lounge.row_data(i).unwrap();
             (row.session, row.live, row.watched)
         };
-        assert_eq!(row(&rooms, 0), (2, true, true));
-        assert_eq!(row(&rooms, 1), (1, false, false));
+        assert_eq!(row(0), (2, true, true));
+        assert_eq!(row(1), (1, false, false));
 
         // The user doesn't want to hear them.
         rooms.silence(UserId(2), true);
-        let members = rooms.rows().row_data(0).unwrap().members;
-        let silenced: Vec<_> = members.iter().map(|m| (m.me, m.silenced)).collect();
+        let silenced: Vec<_> = lounge.iter().map(|m| (m.me, m.silenced)).collect();
         assert_eq!(silenced, [(false, true), (true, false)]);
         assert!(rooms.other(SessionId(2)).is_some());
         assert!(rooms.other(SessionId(1)).is_none(), "that's the user");
@@ -269,9 +259,22 @@ mod tests {
         // Moving on, they don't talk anymore.
         rooms.entered(member(2, 4));
         rooms.left(SessionId(1));
-        assert_eq!(
-            shown(&rooms),
-            [(false, vec![]), (false, names(&["user 3", "user 2"]))]
-        );
+        assert_eq!(lounge.row_count(), 0);
+        assert_eq!(games.iter().map(|m| m.name.to_string()).collect::<Vec<_>>(), ["user 3", "user 2"]);
+        assert!(!rooms.has_people(ChannelId(3)));
+    }
+
+    #[test]
+    fn bots_are_at_the_bottom() {
+        let pictures = Rc::new(RefCell::new(Pictures::new(None)));
+        let bot = Member {
+            user: User {
+                bot: true,
+                ..member(5, 3).user
+            },
+            ..member(5, 3)
+        };
+        let rooms = Rooms::new(SessionId(1), vec![member(2, 3), bot, member(1, 3)], pictures);
+        assert_eq!(shown(&rooms, 3), ["user 2", "user 1", "user 5"]);
     }
 }

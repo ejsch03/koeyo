@@ -13,13 +13,13 @@
 <meta property="og:image" content="https://koeyo.rustychads.com/preview.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://koeyo.rustychads.com/">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="icon" href="icon.svg?v={{V}}" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v={{V}}">
 <script src="copy.js?v={{V}}" defer></script>
 </head>
 <body>
 <header class="wrap top">
-  <a class="name" href="/"><img src="icon.svg" alt="" width="28" height="28">koeyo</a>
+  <a class="name" href="/"><img src="icon.svg?v={{V}}" alt="" width="28" height="28">koeyo</a>
   <a class="quiet" href="#start">Getting started</a>
 </header>
 
@@ -27,8 +27,15 @@
   <section class="wrap hero">
     <h1>Talk, write and share your screen with friends</h1>
     <p>koeyo is a small, fast Windows app with voice channels, text channels and smooth screen sharing. It runs on a private server, so you need an invitation.</p>
-    <a class="download" href="koeyo.exe?v={{V}}" download="koeyo.exe">Download for Windows</a>
+    <div class="get">
+      <a class="download" href="koeyo-setup.exe?v={{V}}" download="koeyo-setup.exe">Download for Windows</a>
+      <span class="download soon" aria-disabled="true" title="Not ready yet">Linux (Flatpak) <small>Soon</small></span>
+    </div>
     <p class="note">Version {{VERSION}}, {{DATE}}. {{MB}} MB, for Windows 10 or 11 (64-bit).</p>
+    <div class="later">
+      <p>On Linux, once it's ready:</p>
+      <pre><code>flatpak install flathub com.rustychads.koeyo</code></pre>
+    </div>
   </section>
 
   <section class="wrap">
@@ -54,8 +61,8 @@
     <h2>Getting started</h2>
     <ol>
       <li>
-        <h3>Start koeyo.exe</h3>
-        <p>There's nothing to install. The file isn't signed, so Windows may say that it protected your PC: choose <b>More info</b>, then <b>Run anyway</b>.</p>
+        <h3>Install koeyo</h3>
+        <p>Run <b>koeyo-setup.exe</b>. It installs koeyo for you alone, without asking for an administrator, puts it in the Start menu and starts it. The installer isn't signed, so Windows may say that it protected your PC: choose <b>More info</b>, then <b>Run anyway</b>.</p>
       </li>
       <li>
         <h3>Make an account</h3>
@@ -74,7 +81,7 @@
 
 <footer class="wrap">
   <div>
-    <p>SHA-256 of koeyo.exe:<br><code>{{SHA256}}</code></p>
+    <p>SHA-256 of koeyo-setup.exe:<br><code>{{SHA256}}</code></p>
     <p><a href="licenses.txt?v={{V}}">Licenses of what koeyo is made with</a></p>
   </div>
   <a class="slint" href="https://slint.dev"><img src="made-with-slint.svg" alt="Made with Slint" width="140" height="64"></a>

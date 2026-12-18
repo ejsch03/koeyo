@@ -1,267 +1,22 @@
-import { CheckBox, ComboBox, ListView } from "std-widgets.slint";
-import { PersonPanel, PersonRow } from "person.slint";
+import { CheckBox, ComboBox, ListView, Palette } from "std-widgets.slint";
+import { PersonPanel, PersonRow, PersonSize } from "person.slint";
 import { LiveBadge, Picker, SharingNote, SourceRow, StreamView } from "screens.slint";
-import { Theme, Avatar, BotBadge, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton } from "parts.slint";
+import { Theme, Tips, TipBubble, Avatar, BotBadge, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, SmallButton, Tip } from "parts.slint";
+import { Talk, Emoji, MessageRow, CommandRow, Composer, MessageItem } from "chat.slint";
+import { Places, PlaceItem, PlaceRow, MemberRow, CategoryChoice } from "places.slint";
+import { Crowd, CrowdList, CrowdRow } from "crowd.slint";
+import { Tunes, TunesPanel, TuneRow, NowPlayingCard } from "tunes.slint";
+import { Hub, Ask, AskDialog, LooksPanel, LookRow, ServerPanel } from "hub.slint";
 
 export { Tray } from "tray.slint";
+export { Theme, Tips, Talk, Emoji, Places, Crowd, Tunes, Hub, Ask }
 
 export enum Page { form, chat }
-
-export struct ChannelRow {
-    name: string,
-    unread: bool,
-}
-
-// Someone in a voice channel.
-export struct MemberRow {
-    session: int,
-    name: string,
-    initial: string,
-    color: color,
-    picture: image,
-    talks: bool,
-    muted: bool,
-    deafened: bool,
-    // Whether they share something, and whether the user watches that.
-    live: bool,
-    watched: bool,
-    // Whether it's the user, or someone whom they don't want to hear.
-    me: bool,
-    silenced: bool,
-    // Whether it's the music bot, and what it plays.
-    bot: bool,
-    playing: string,
-}
-
-// A voice channel.
-export struct RoomRow {
-    name: string,
-    // Whether the user is there.
-    here: bool,
-    members: [MemberRow],
-}
 
 // The microphones or the speakers to choose from. The first is the system's choice.
 export struct Devices {
     names: [string],
     current: int,
-}
-
-export struct MessageRow {
-    author: string,
-    initial: string,
-    color: color,
-    picture: image,
-    bot: bool,
-    time: string,
-    // Not empty on the first message of a day.
-    day: string,
-    // Whether it starts a group, so the author shows.
-    first: bool,
-    text: styled-text,
-}
-
-// What can be typed for the bot to do something.
-export struct CommandRow {
-    name: string,
-    takes: string,
-    about: string,
-}
-
-component ChannelItem inherits Rectangle {
-    in property <string> name;
-    in property <bool> unread;
-    in property <bool> current;
-    callback picked;
-
-    height: 34px;
-    border-radius: 7px;
-    background: current ? Theme.raised : touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
-    animate background { duration: 90ms; }
-    accessible-role: tab;
-    accessible-label: name;
-    accessible-item-selected: current;
-    accessible-action-default => { root.picked(); }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.picked(); }
-    }
-    HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 8px;
-        Text { text: "#"; color: Theme.faint; font-size: 16px; vertical-alignment: center; }
-        Text {
-            text: root.name;
-            color: root.current || root.unread ? Theme.text : Theme.dim;
-            font-weight: root.unread ? 600 : 400;
-            vertical-alignment: center;
-            overflow: elide;
-            horizontal-stretch: 1;
-        }
-        if root.unread: VerticalLayout {
-            alignment: center;
-            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.accent; }
-        }
-    }
-}
-
-component MemberItem inherits Rectangle {
-    in property <MemberRow> member;
-    // Whether the user is in the same channel.
-    in property <bool> here;
-    callback watch;
-    // The user wants someone else louder or quieter. How far down they are goes with it.
-    callback adjust(length);
-
-    private property <bool> adjustable: here && !member.me;
-
-    height: member.playing != "" ? 42px : 30px;
-    border-radius: 7px;
-    background: member.watched ? Theme.raised : (member.live || adjustable) && touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
-    accessible-role: list-item;
-    accessible-label: member.name + (member.bot ? ", the music bot" : "") + (member.playing != "" ? ", playing " + member.playing : "") + (member.deafened ? ", can't hear" : member.muted ? ", muted" : member.talks ? ", talking" : "") + (member.live ? ", shares their screen" : "") + (member.silenced ? ", muted for you" : "");
-    accessible-action-default => {
-        if (root.member.live) {
-            root.watch();
-        } else if (root.adjustable) {
-            root.adjust(touch.absolute-position.y);
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.member.live || root.adjustable;
-        mouse-cursor: root.member.live ? pointer : default;
-        clicked => { if (root.member.live) { root.watch(); } }
-        pointer-event(event) => {
-            if (root.adjustable && event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
-                root.adjust(self.absolute-position.y);
-            }
-        }
-    }
-    HorizontalLayout {
-    padding-left: 26px;
-    padding-right: 10px;
-    spacing: 8px;
-    VerticalLayout {
-        alignment: center;
-        Avatar {
-            size: 24px;
-            corner: 8px;
-            picture: root.member.picture;
-            initial: root.member.initial;
-            tint: root.member.color;
-            ring: root.member.talks ? Theme.live : transparent;
-        }
-    }
-    VerticalLayout {
-        alignment: center;
-        horizontal-stretch: 1;
-        HorizontalLayout {
-            spacing: 6px;
-            Text {
-                text: root.member.name;
-                color: root.member.talks || root.member.playing != "" ? Theme.text : Theme.dim;
-                font-size: 13px;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            if root.member.bot: VerticalLayout {
-                alignment: center;
-                BotBadge { }
-            }
-            Rectangle { horizontal-stretch: 1; }
-        }
-        if root.member.playing != "": Text {
-            text: "♪ " + root.member.playing;
-            color: Theme.faint;
-            font-size: 11px;
-            overflow: elide;
-        }
-    }
-    if root.member.silenced: VerticalLayout {
-        alignment: center;
-        Icon { width: 14px; height: 14px; icon: Icons.speaker; crossed: true; tint: Theme.danger; }
-    }
-    if root.member.muted: VerticalLayout {
-        alignment: center;
-        Icon {
-            width: 14px;
-            height: 14px;
-            icon: root.member.deafened ? Icons.headphones : Icons.microphone;
-            crossed: true;
-            tint: Theme.faint;
-        }
-    }
-    if root.member.live: VerticalLayout {
-        alignment: center;
-        LiveBadge { }
-    }
-    }
-}
-
-component RoomItem inherits VerticalLayout {
-    in property <RoomRow> room;
-    callback picked;
-    callback watch(int);
-    callback adjust(int, length);
-
-    Rectangle {
-        height: 34px;
-        border-radius: 7px;
-        background: touch.has-hover && !root.room.here ? Theme.raised.with-alpha(50%) : transparent;
-        animate background { duration: 90ms; }
-        accessible-role: button;
-        accessible-label: (root.room.here ? "In voice channel " : "Join voice channel ") + root.room.name;
-        accessible-action-default => { root.picked(); }
-
-        touch := TouchArea {
-            mouse-cursor: root.room.here ? default : pointer;
-            clicked => { root.picked(); }
-        }
-        HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 10px;
-            spacing: 6px;
-            VerticalLayout {
-                alignment: center;
-                Icon {
-                    width: 16px;
-                    height: 16px;
-                    icon: Icons.speaker;
-                    tint: root.room.here ? Theme.live : Theme.faint;
-                }
-            }
-            Text {
-                text: root.room.name;
-                color: root.room.here ? Theme.text : Theme.dim;
-                vertical-alignment: center;
-                overflow: elide;
-                horizontal-stretch: 1;
-            }
-        }
-    }
-    for member in root.room.members: MemberItem {
-        member: member;
-        here: root.room.here;
-        watch => { root.watch(member.session); }
-        adjust(y) => { root.adjust(member.session, y); }
-    }
-}
-
-component SectionTitle inherits HorizontalLayout {
-    in property <string> text;
-
-    height: 28px;
-    padding-left: 10px;
-    Text {
-        text: root.text;
-        color: Theme.faint;
-        font-size: 12px;
-        font-weight: 600;
-        vertical-alignment: center;
-    }
 }
 
 component AudioPanel inherits Rectangle {
@@ -279,7 +34,7 @@ component AudioPanel inherits Rectangle {
     border-color: Theme.line;
     background: Theme.panel;
     drop-shadow-blur: 24px;
-    drop-shadow-color: black.with-alpha(45%);
+    drop-shadow-color: Theme.shadow;
 
     // What's behind it isn't to be clicked.
     TouchArea { }
@@ -325,95 +80,6 @@ component AudioPanel inherits Rectangle {
     }
 }
 
-component DayLine inherits HorizontalLayout {
-    in property <string> day;
-
-    padding: 20px;
-    padding-bottom: 6px;
-    spacing: 12px;
-    VerticalLayout {
-        alignment: center;
-        horizontal-stretch: 1;
-        Rectangle { height: 1px; background: Theme.line; }
-    }
-    Text { text: root.day; color: Theme.faint; font-size: 12px; font-weight: 600; }
-    VerticalLayout {
-        alignment: center;
-        horizontal-stretch: 1;
-        Rectangle { height: 1px; background: Theme.line; }
-    }
-}
-
-component MessageItem inherits Rectangle {
-    in property <MessageRow> message;
-    callback link-clicked(string);
-
-    VerticalLayout {
-        if root.message.day != "": DayLine { day: root.message.day; }
-        Rectangle {
-            background: touch.has-hover ? Theme.panel.with-alpha(60%) : transparent;
-            touch := TouchArea { }
-            HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 28px;
-                padding-top: root.message.first ? 10px : 2px;
-                padding-bottom: 2px;
-                spacing: 14px;
-                VerticalLayout {
-                    width: 38px;
-                    alignment: start;
-                    if root.message.first: Avatar {
-                        size: 38px;
-                        corner: 12px;
-                        picture: root.message.picture;
-                        initial: root.message.initial;
-                        tint: root.message.color;
-                    }
-                    if !root.message.first: Text {
-                        height: 22px;
-                        text: touch.has-hover ? root.message.time : "";
-                        color: Theme.faint;
-                        font-size: 11px;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                    }
-                }
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: 2px;
-                    if root.message.first: HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Text {
-                            text: root.message.author;
-                            color: root.message.color;
-                            font-weight: 600;
-                            font-size: 15px;
-                        }
-                        if root.message.bot: VerticalLayout {
-                            alignment: center;
-                            BotBadge { }
-                        }
-                        Text {
-                            text: root.message.time;
-                            color: Theme.faint;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-                    }
-                    StyledText {
-                        text: root.message.text;
-                        default-color: Theme.text;
-                        default-font-size: 15px;
-                        link-color: Theme.accent;
-                        selectable: true;
-                        link-clicked(link) => { root.link-clicked(link); }
-                    }
-                }
-            }
-        }
-    }
-}
 
 component Form inherits Rectangle {
     in-out property <string> address;
@@ -422,6 +88,8 @@ component Form inherits Rectangle {
     in-out property <string> sign-up-password;
     in property <string> error;
     in property <bool> busy;
+    in property <string> busy-text;
+    in property <image> logo;
     in property <string> fingerprint;
     callback log-in(bool);
     callback trust;
@@ -444,7 +112,12 @@ component Form inherits Rectangle {
 
             VerticalLayout {
                 spacing: 4px;
-                Text { text: "koeyo"; color: Theme.text; font-size: 28px; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    if root.logo.width > 0: Image { width: 40px; height: 40px; source: root.logo; }
+                    Text { text: "koeyo"; color: Theme.text; font-size: 28px; font-weight: 700; vertical-alignment: center; }
+                }
                 Text {
                     text: root.fingerprint != "" ? "Is this the right server?" : root.register ? "Make an account" : "Welcome back";
                     color: Theme.dim;
@@ -478,7 +151,7 @@ component Form inherits Rectangle {
                     font-size: 12px;
                     wrap: word-wrap;
                 }
-                PrimaryButton { text: "It's the right one"; clicked => { root.trust(); } }
+                PrimaryButton { text: "It's the right one"; tip: "Trust this server from now on"; clicked => { root.trust(); } }
                 HorizontalLayout {
                     alignment: center;
                     LinkButton { text: "Cancel"; clicked => { root.leave(); } }
@@ -522,7 +195,8 @@ component Form inherits Rectangle {
                     wrap: word-wrap;
                 }
                 PrimaryButton {
-                    text: root.busy ? "Connecting…" : root.register ? "Make the account" : "Log in";
+                    text: root.busy ? (root.busy-text != "" ? root.busy-text : "Connecting…") : root.register ? "Make the account" : "Log in";
+                    tip: root.register ? "Make your account on this server" : "";
                     enabled: !root.busy;
                     clicked => { root.log-in(root.register); }
                 }
@@ -544,130 +218,6 @@ component Form inherits Rectangle {
     }
 }
 
-component Composer inherits Rectangle {
-    in-out property <string> draft <=> input.text;
-    in property <string> placeholder;
-    // Commands that what's typed may become.
-    in property <[CommandRow]> suggestions;
-    callback post(string) -> bool;
-    callback edited(string);
-    // What's typed once it's the command with this index.
-    callback complete(int) -> string;
-
-    height: clamp(input.preferred-height + 24px, 46px, 190px);
-
-    public function focus-text() { input.focus(); }
-    function take(index: int) {
-        input.text = root.complete(index);
-        // (Commands are ASCII, so that many bytes as well.)
-        input.set-selection-offsets(input.text.character-count, input.text.character-count);
-        input.focus();
-    }
-
-    if root.suggestions.length > 0 && input.has-focus: Rectangle {
-        y: -self.height - 6px;
-        height: list.preferred-height;
-        border-radius: 12px;
-        border-width: 1px;
-        border-color: Theme.line;
-        background: Theme.panel;
-        drop-shadow-blur: 18px;
-        drop-shadow-color: black.with-alpha(40%);
-        list := VerticalLayout {
-            padding: 6px;
-            HorizontalLayout {
-                padding-left: 10px;
-                Text {
-                    text: "Commands · Tab picks the first";
-                    color: Theme.faint;
-                    font-size: 11px;
-                    font-weight: 600;
-                    height: 22px;
-                    vertical-alignment: center;
-                }
-            }
-            for command[i] in root.suggestions: Rectangle {
-                height: 32px;
-                border-radius: 7px;
-                background: pick.has-hover || i == 0 ? Theme.raised : transparent;
-                pick := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.take(i); }
-                }
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 8px;
-                    Text {
-                        text: "/" + command.name + (command.takes != "" ? " <" + command.takes + ">" : "");
-                        color: Theme.text;
-                        font-size: 14px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: command.about;
-                        color: Theme.dim;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
-                }
-            }
-        }
-    }
-
-    box := Rectangle {
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: input.has-focus ? Theme.accent.with-alpha(60%) : Theme.line;
-    background: Theme.panel;
-    clip: true;
-
-    flick := Flickable {
-        x: 16px;
-        y: 12px;
-        width: parent.width - 32px;
-        height: parent.height - 24px;
-        content-height: max(input.preferred-height, self.height);
-        input := TextInput {
-            width: flick.width;
-            height: max(self.preferred-height, flick.height);
-            single-line: false;
-            wrap: word-wrap;
-            color: Theme.text;
-            font-size: 15px;
-            selection-background-color: Theme.accent.with-alpha(45%);
-            accessible-label: root.placeholder;
-            edited => { root.edited(self.text); }
-            key-pressed(event) => {
-                if (event.text == Key.Tab && root.suggestions.length > 0) {
-                    root.take(0);
-                    return accept;
-                }
-                // Shift+Enter starts a new line.
-                if (event.text == Key.Return && !event.modifiers.shift) {
-                    if (root.post(self.text)) {
-                        self.text = "";
-                    }
-                    return accept;
-                }
-                reject
-            }
-        }
-    }
-    if input.text == "": Text {
-        x: 16px;
-        y: 12px;
-        height: 22px;
-        text: root.placeholder;
-        color: Theme.faint;
-        font-size: 15px;
-        vertical-alignment: center;
-    }
-    }
-}
 
 // Where the user chooses their picture.
 component PicturePanel inherits Rectangle {
@@ -686,7 +236,7 @@ component PicturePanel inherits Rectangle {
     border-color: Theme.line;
     background: Theme.panel;
     drop-shadow-blur: 24px;
-    drop-shadow-color: black.with-alpha(45%);
+    drop-shadow-color: Theme.shadow;
 
     TouchArea { }
     content := VerticalLayout {
@@ -724,9 +274,8 @@ component PicturePanel inherits Rectangle {
     }
 }
 
+
 component Chat inherits Rectangle {
-    in property <string> server;
-    in property <image> icon;
     in property <string> me;
     in property <image> my-picture;
     in property <image> my-large-picture;
@@ -739,14 +288,15 @@ component Chat inherits Rectangle {
     in property <[CommandRow]> suggestions;
     callback edited(string);
     callback complete(int) -> string;
-    in property <[ChannelRow]> channels;
+    // The channel that shows: its name, and whether it's the music channel.
+    in property <string> channel;
+    in property <bool> music;
     in property <[MessageRow]> messages;
-    in property <int> current;
     in property <bool> loaded;
     in property <bool> more;
     in-out property <string> notice;
+    in property <string> toast;
     in-out property <string> draft <=> composer.draft;
-    in property <[RoomRow]> rooms;
     // The voice channel that the user is in, if any.
     in property <string> room;
     in property <bool> muted;
@@ -759,9 +309,7 @@ component Chat inherits Rectangle {
     callback pick(int);
     callback post(string) -> bool;
     callback load-older;
-    callback leave;
     callback link-clicked(string);
-    callback join(int);
     callback leave-room;
     callback toggle-mute;
     callback toggle-deafen;
@@ -769,18 +317,24 @@ component Chat inherits Rectangle {
     callback choose-microphone(int);
     callback choose-speakers(int);
     callback set-keep-noise(bool);
-    // Someone else in the channel, whose volume the user adjusts.
+    // Someone else, whose volume the user adjusts, or more.
     in property <PersonRow> person;
     in property <bool> person-shown;
-    private property <length> person-at;
-    out property <length> person-x: 254px;
+    // Whether that's from the list on the right, and how far down.
+    in property <bool> person-right;
+    in property <length> person-at;
+    out property <length> person-x: person-right ? root.width - 248px - person-width - 6px : 254px;
     out property <length> person-y: max(8px, min(person-at - 8px, root.height - person-height - 8px));
-    out property <length> person-width: 236px;
-    out property <length> person-height: 128px;
-    callback show-person(int);
+    out property <length> person-width: 250px;
+    out property <length> person-height: PersonSize.height(person);
     callback close-person;
     callback set-person-volume(int);
     callback set-person-muted(bool);
+    callback disconnect-person;
+    callback set-person-admin(bool);
+    // What the bot plays, when it's clicked: how far down.
+    in-out property <bool> bot-shown;
+    in property <length> bot-at;
     // What someone shares.
     in property <bool> watching;
     in property <string> sharer;
@@ -794,7 +348,6 @@ component Chat inherits Rectangle {
     in property <int> stream-fps;
     in property <bool> full;
     in-out property <bool> beside: true;
-    callback watch(int);
     callback stop-watching;
     callback set-volume(float);
     callback set-stream-quality(int);
@@ -815,12 +368,23 @@ component Chat inherits Rectangle {
     private property <bool> wide: main.width >= 800px;
     private property <length> chat-width: !watching || !wide ? main.width : beside ? 340px : 0px;
     private property <length> chat-height: !watching || wide ? main.height : beside ? main.height * 45% : 0px;
+    // What's on the right: who's on the server, or the music.
+    private property <bool> crowd-there: Crowd.shown && !music && !watching && root.width >= 900px;
+    private property <bool> roomy: root.width >= 1000px;
+    in-out property <bool> browsing: true;
+    private property <bool> tunes-there: music && !watching && (roomy || browsing);
+    private property <bool> chat-there: !music || roomy || !browsing || watching;
 
     // Whether the newest message shows, so the next one is to show as well.
     private property <bool> following: true;
+    // For a moment after the newest was shown, rows that get their size don't move it away.
+    private property <bool> settling;
 
     public function show-newest() {
         following = true;
+        settling = true;
+        settle.running = false;
+        settle.running = true;
         list.ensure-row-visible(messages.length - 1, ScrollBehavior.instant);
     }
     public function follow() {
@@ -837,43 +401,75 @@ component Chat inherits Rectangle {
             list.ensure-row-visible(added, ScrollBehavior.instant);
         }
     }
-    // To be called whenever something moved.
-    function moved() {
-        follow();
-        // Early enough that the user doesn't have to wait at the top.
-        if (more && -list.content-y < list.visible-height) { load-older(); }
-    }
     public function focus-text() { composer.focus-text(); }
+    public function type(text: string) { composer.type(text); }
+
+    settle := Timer {
+        interval: 700ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.settling = false;
+        }
+    }
 
     background: Theme.base;
 
+    // What's typed while nothing else takes it goes into the message.
+    catcher := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "v" || event.text == "V")) {
+                if (!Talk.paste()) { composer.paste-text(); }
+                return accept;
+            }
+            if (!event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && root.chat-there && Talk.is-typing(event.text)) {
+                composer.type(event.text);
+                return accept;
+            }
+            reject
+        }
+
     HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
         Rectangle {
             width: 248px;
             background: Theme.panel;
             VerticalLayout {
                 Rectangle {
                     height: 56px;
+                    background: server-touch.has-hover || Hub.shown ? Theme.raised.with-alpha(50%) : transparent;
+                    server-touch := Tip {
+                        tip: "About this server";
+                        mouse-cursor: pointer;
+                        clicked => { Hub.shown = !Hub.shown; }
+                    }
                     HorizontalLayout {
-                        padding-left: 18px;
-                        padding-right: 10px;
+                        padding-left: 14px;
+                        padding-right: 12px;
                         spacing: 10px;
-                        if root.icon.width > 0: VerticalLayout {
+                        VerticalLayout {
                             alignment: center;
-                            Avatar { size: 28px; corner: 9px; picture: root.icon; }
+                            Avatar { size: 30px; corner: 10px; picture: Hub.icon; initial: Hub.initial; tint: Theme.accent; }
                         }
                         Text {
-                            text: root.server;
+                            text: Hub.name;
                             color: Theme.text;
                             font-size: 15px;
-                            font-weight: 600;
+                            font-weight: 700;
                             vertical-alignment: center;
                             overflow: elide;
                             horizontal-stretch: 1;
                         }
                         VerticalLayout {
                             alignment: center;
-                            LinkButton { text: "Log out"; clicked => { root.leave(); } }
+                            Icon { width: 16px; height: 16px; icon: Hub.shown ? Icons.cross : Icons.down; tint: Theme.dim; }
                         }
                     }
                     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
@@ -883,31 +479,23 @@ component Chat inherits Rectangle {
                     content-height: max(places.preferred-height, self.height);
                     places := VerticalLayout {
                         alignment: start;
-                        padding: 10px;
+                        padding: 8px;
                         spacing: 2px;
-                        SectionTitle { text: "Channels"; }
-                        VerticalLayout {
-                            spacing: 2px;
-                            accessible-role: tab-list;
-                            for channel[i] in root.channels: ChannelItem {
-                                name: channel.name;
-                                unread: channel.unread;
-                                current: i == root.current;
-                                picked => {
-                                    root.pick(i);
-                                    root.beside = true;
-                                    root.focus-text();
-                                }
+                        for place in Places.rows: PlaceItem {
+                            place: place;
+                            picked => {
+                                root.pick(place.id);
+                                root.beside = true;
+                                root.focus-text();
                             }
                         }
-                        if root.rooms.length > 0: SectionTitle { text: "Voice"; }
-                        for room[i] in root.rooms: RoomItem {
-                            room: room;
-                            picked => { root.join(i); }
-                            watch(session) => { root.watch(session); }
-                            adjust(session, y) => {
-                                root.person-at = y;
-                                root.show-person(session);
+                        if Places.admin: HorizontalLayout {
+                            padding-top: 10px;
+                            alignment: start;
+                            LinkButton {
+                                text: "+ Add a category";
+                                tip: "Group channels under a new heading";
+                                clicked => { Places.add-category(); }
                             }
                         }
                     }
@@ -917,32 +505,71 @@ component Chat inherits Rectangle {
                     Rectangle { y: 0px; height: 1px; background: Theme.line; }
                     VerticalLayout {
                         padding: 10px;
-                        padding-left: 18px;
-                        padding-bottom: 4px;
+                        padding-left: 14px;
+                        padding-bottom: 6px;
                         spacing: 4px;
                         HorizontalLayout {
                             spacing: 8px;
                             VerticalLayout {
                                 alignment: center;
-                                Icon { icon: Icons.speaker; tint: root.trouble == "" ? Theme.live : Theme.danger; }
-                            }
-                            Text {
-                                text: root.room;
-                                color: Theme.text;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                overflow: elide;
                                 horizontal-stretch: 1;
+                                spacing: 1px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon {
+                                            width: 15px;
+                                            height: 15px;
+                                            icon: Icons.signal;
+                                            tint: Hub.voice == 3 ? Theme.live : Hub.voice == 4 ? Theme.danger : Theme.mention;
+                                        }
+                                    }
+                                    Text {
+                                        text: Hub.voice == 1 ? "Connecting" : Hub.voice == 2 ? "RTC Connecting" : Hub.voice == 4 ? "No Route" : "Voice Connected";
+                                        color: Hub.voice == 3 ? Theme.live : Hub.voice == 4 ? Theme.danger : Theme.mention;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: root.room;
+                                        color: Theme.dim;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                    }
+                                    if Hub.voice == 3: Rectangle {
+                                        width: speed.preferred-width;
+                                        Tip { tip: "How long the server takes to answer, and the quality of the voices"; }
+                                        speed := Text {
+                                            text: Hub.latency + " · " + Hub.kbps;
+                                            color: Theme.faint;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
                             }
-                            if root.shared == "": IconToggle {
-                                icon: Icons.screen;
-                                label: "Share your screen";
-                                clicked => { root.show-picker(); }
+                            if root.shared == "": VerticalLayout {
+                                alignment: center;
+                                IconToggle {
+                                    icon: Icons.screen;
+                                    label: "Share your screen";
+                                    clicked => { root.show-picker(); }
+                                }
                             }
-                            IconToggle {
-                                icon: Icons.leave;
-                                label: "Leave the voice channel";
-                                clicked => { root.leave-room(); }
+                            VerticalLayout {
+                                alignment: center;
+                                IconToggle {
+                                    icon: Icons.leave;
+                                    label: "Leave the voice channel";
+                                    clicked => { root.leave-room(); }
+                                }
                             }
                         }
                         if root.shared != "": SharingNote {
@@ -960,29 +587,29 @@ component Chat inherits Rectangle {
                     }
                 }
                 Rectangle {
-                    height: 52px;
+                    height: 54px;
                     background: Theme.raised.with-alpha(45%);
                     HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 10px;
-                        spacing: 2px;
+                        padding-left: 10px;
+                        padding-right: 8px;
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
-                                width: 36px;
-                                height: 36px;
-                                border-radius: 9px;
+                                width: 38px;
+                                height: 38px;
+                                border-radius: 19px;
                                 background: mine.has-hover ? Theme.raised : transparent;
                                 accessible-role: button;
                                 accessible-label: "Your picture";
                                 accessible-action-default => { root.picture-shown = !root.picture-shown; }
-                                mine := TouchArea {
+                                mine := Tip {
+                                    tip: "Your picture";
                                     mouse-cursor: pointer;
                                     clicked => { root.picture-shown = !root.picture-shown; }
                                 }
                                 Avatar {
-                                    size: 28px;
-                                    corner: 9px;
+                                    size: 30px;
+                                    corner: 15px;
                                     picture: root.my-picture;
                                     initial: root.my-initial;
                                     tint: root.my-color;
@@ -1024,6 +651,18 @@ component Chat inherits Rectangle {
                                 clicked => {
                                     if (!root.audio-shown) { root.show-audio(); }
                                     root.audio-shown = !root.audio-shown;
+                                    Hub.looks-shown = false;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconToggle {
+                                icon: Icons.palette;
+                                label: "Theme";
+                                clicked => {
+                                    Hub.looks-shown = !Hub.looks-shown;
+                                    root.audio-shown = false;
                                 }
                             }
                         }
@@ -1043,85 +682,155 @@ component Chat inherits Rectangle {
             Rectangle {
                 height: 56px;
                 HorizontalLayout {
-                    padding-left: 20px;
+                    padding-left: 18px;
+                    padding-right: 10px;
                     spacing: 8px;
-                    alignment: start;
-                    Text { text: "#"; color: Theme.faint; font-size: 20px; vertical-alignment: center; }
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            width: 20px;
+                            height: 20px;
+                            icon: root.music ? Icons.music : Icons.hash;
+                            tint: root.music ? Theme.accent : Theme.faint;
+                        }
+                    }
                     Text {
-                        text: root.channels[root.current].name;
+                        text: root.channel;
                         color: Theme.text;
                         font-size: 16px;
-                        font-weight: 600;
+                        font-weight: 700;
                         vertical-alignment: center;
+                    }
+                    if root.music && Tunes.has-playing: Text {
+                        text: (Tunes.paused ? "Paused: " : "♪ ") + Tunes.playing.title + " · " + Tunes.playing.about;
+                        color: Theme.faint;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if !(root.music && Tunes.has-playing): Rectangle { horizontal-stretch: 1; }
+                    if root.music && !root.roomy && !root.watching: VerticalLayout {
+                        alignment: center;
+                        SmallButton {
+                            icon: root.browsing ? Icons.chat : Icons.search;
+                            tip: root.browsing ? "Show the chat" : "Find music";
+                            clicked => { root.browsing = !root.browsing; }
+                        }
+                    }
+                    if !root.music && !root.watching && root.width >= 900px: VerticalLayout {
+                        alignment: center;
+                        SmallButton {
+                            icon: Icons.people;
+                            tip: Crowd.shown ? "Hide who's here" : "Show who's here";
+                            active: Crowd.shown;
+                            clicked => { Crowd.shown = !Crowd.shown; }
+                        }
                     }
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
             }
-            Rectangle {
+            HorizontalLayout {
                 vertical-stretch: 1;
-                list := ListView {
-                    width: 100%;
-                    height: 100%;
-                    scrolled => {
-                        root.following = self.content-y + self.content-height <= self.visible-height + 2px;
-                        root.moved();
-                    }
-                    for message in root.messages: MessageItem {
-                        message: message;
-                        link-clicked(link) => { root.link-clicked(link); }
-                    }
-                }
-                // The newest message still shows when there's less room, or what's above it
-                // gets higher. The latter happens not only with the window's width: the list
-                // takes rows that came since it was last drawn for empty at first.
-                property <length> room: list.visible-height;
-                property <length> content: list.content-height;
-                changed room => { root.moved(); }
-                changed content => { root.moved(); }
-                if root.messages.length == 0: Text {
-                    text: root.loaded ? "Nothing here yet. Say hello!" : "Loading…";
-                    color: Theme.faint;
-                    font-size: 15px;
-                }
-            }
-            VerticalLayout {
-                padding: 16px;
-                padding-top: 8px;
-                spacing: 8px;
-                if root.notice != "": Rectangle {
-                    border-radius: 8px;
-                    background: Theme.danger.with-alpha(14%);
-                    HorizontalLayout {
-                        padding: 10px;
-                        padding-left: 14px;
-                        Text {
-                            text: root.notice;
-                            color: Theme.danger;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    visible: root.chat-there;
+                    max-width: root.chat-there ? 100000px : 0px;
+                    Rectangle {
+                        vertical-stretch: 1;
+                        list := ListView {
+                            width: 100%;
+                            height: 100%;
+                            scrolled => {
+                                // Only the user scrolls: the newest shows again once they're
+                                // back at the bottom.
+                                root.following = self.content-y + self.content-height <= self.visible-height + 4px;
+                                if (!root.following) { root.settling = false; }
+                                // Early enough that the user doesn't have to wait at the top.
+                                if (root.more && -self.content-y < self.visible-height) { root.load-older(); }
+                            }
+                            for message in root.messages: MessageItem {
+                                message: message;
+                                link-clicked(link) => { root.link-clicked(link); }
+                            }
                         }
-                        IconButton { text: "×"; label: "Dismiss"; clicked => { root.notice = ""; } }
+                        // The newest message still shows when there's less room, and while rows
+                        // that just came get their size.
+                        property <length> room: list.visible-height;
+                        property <length> content: list.content-height;
+                        changed room => { root.follow(); }
+                        changed content => {
+                            if (root.settling) { root.show-newest(); }
+                        }
+                        if root.messages.length == 0: VerticalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            Text {
+                                text: !root.loaded ? "Loading…" : root.music ? "Welcome to the music channel!" : "Welcome to #" + root.channel + "!";
+                                color: Theme.text;
+                                font-size: 18px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+                            if root.loaded: Text {
+                                text: root.music ? "Find music on the right, or type / to see what the bot can do." : "Nothing here yet. Say hello!";
+                                color: Theme.faint;
+                                font-size: 14px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        padding: 16px;
+                        padding-top: 6px;
+                        spacing: 8px;
+                        if root.notice != "": Rectangle {
+                            border-radius: 8px;
+                            background: Theme.danger.with-alpha(14%);
+                            HorizontalLayout {
+                                padding: 10px;
+                                padding-left: 14px;
+                                Text {
+                                    text: root.notice;
+                                    color: Theme.danger;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                IconButton { text: "×"; label: "Dismiss"; clicked => { root.notice = ""; } }
+                            }
+                        }
+                        composer := Composer {
+                            placeholder: root.music ? "Message #" + root.channel + ", or /play something" : "Message #" + root.channel;
+                            suggestions: root.suggestions;
+                            edited(text) => { root.edited(text); }
+                            complete(i) => { root.complete(i) }
+                            post(body) => {
+                                if (root.post(body)) {
+                                    // Who posts wants to see it.
+                                    root.following = true;
+                                    return true;
+                                }
+                                false
+                            }
+                        }
                     }
                 }
-                composer := Composer {
-                    placeholder: "Message #" + root.channels[root.current].name;
-                    suggestions: root.suggestions;
-                    edited(text) => { root.edited(text); }
-                    complete(i) => { root.complete(i) }
-                    post(body) => {
-                        if (root.post(body)) {
-                            // Who posts wants to see it.
-                            root.following = true;
-                            return true;
-                        }
-                        false
-                    }
+                if root.tunes-there: Rectangle {
+                    width: root.chat-there ? clamp(main.width * 42%, 340px, 440px) : main.width;
+                    Rectangle { x: 0px; width: 1px; background: Theme.line; }
+                    TunesPanel { x: 1px; width: parent.width - 1px; }
                 }
             }
         }
         }
+        if root.crowd-there: Rectangle {
+            width: 248px;
+            Rectangle { x: 0px; width: 1px; background: Theme.line; }
+            CrowdList { x: 1px; width: parent.width - 1px; }
+        }
+    }
     }
 
     stream := StreamView {
@@ -1153,6 +862,18 @@ component Chat inherits Rectangle {
         background: Theme.line;
     }
 
+    if root.toast != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 66px;
+        width: toast-text.preferred-width + 28px;
+        height: 34px;
+        border-radius: 17px;
+        background: Theme.light ? #1f2328 : #0b0c10;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: Theme.shadow;
+        toast-text := Text { text: root.toast; color: #f2f3f5; font-size: 13px; font-weight: 500; }
+    }
+
     if root.person-shown: TouchArea {
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) { root.close-person(); }
@@ -1166,7 +887,26 @@ component Chat inherits Rectangle {
         person: root.person;
         set-volume(percent) => { root.set-person-volume(percent); }
         set-muted(muted) => { root.set-person-muted(muted); }
+        disconnect => { root.disconnect-person(); }
+        set-admin(admin) => { root.set-person-admin(admin); }
         close => { root.close-person(); }
+    }
+
+    if root.bot-shown: TouchArea {
+        clicked => { root.bot-shown = false; }
+    }
+    if root.bot-shown: NowPlayingCard {
+        x: 6px;
+        width: 236px;
+        y: max(8px, min(root.bot-at + 30px, root.height - self.height - 8px));
+        close => {
+            root.bot-shown = false;
+            catcher.focus();
+        }
+        open-music => {
+            root.bot-shown = false;
+            root.pick(-1);
+        }
     }
 
     if root.picture-shown: TouchArea {
@@ -1175,7 +915,7 @@ component Chat inherits Rectangle {
     if root.picture-shown: PicturePanel {
         width: 236px;
         x: 6px;
-        y: root.height - self.height - 60px;
+        y: root.height - self.height - 62px;
         name: root.me;
         picture: root.my-large-picture;
         initial: root.my-initial;
@@ -1196,7 +936,7 @@ component Chat inherits Rectangle {
         // Beside the picture, not below it.
         width: root.watching ? 236px : 320px;
         x: root.watching ? 6px : 10px;
-        y: root.height - self.height - 60px;
+        y: root.height - self.height - 62px;
         microphones: root.microphones;
         speakers: root.speakers;
         keep-noise: root.keep-noise;
@@ -1205,18 +945,48 @@ component Chat inherits Rectangle {
         set-keep-noise(keep) => { root.set-keep-noise(keep); }
         close => { root.audio-shown = false; }
     }
+
+    if Hub.looks-shown: TouchArea {
+        clicked => { Hub.looks-shown = false; }
+    }
+    if Hub.looks-shown: LooksPanel {
+        width: root.watching ? 236px : 420px;
+        x: root.watching ? 6px : 10px;
+        y: root.height - self.height - 62px;
+        close => {
+            Hub.looks-shown = false;
+            catcher.focus();
+        }
+    }
+
+    if Hub.shown: TouchArea {
+        clicked => { Hub.shown = false; }
+    }
+    if Hub.shown: ServerPanel {
+        width: root.watching ? 236px : 340px;
+        x: 6px;
+        y: 60px;
+        close => {
+            Hub.shown = false;
+            catcher.focus();
+        }
+    }
 }
 
 export component AppWindow inherits Window {
     in property <image> logo;
     icon: logo;
-    title: page == Page.chat ? "koeyo · " + server : "koeyo";
-    preferred-width: 1180px;
-    preferred-height: 760px;
-    min-width: 640px;
+    title: page == Page.chat && Hub.name != "" ? Hub.name + " · koeyo" : "koeyo";
+    preferred-width: 1240px;
+    preferred-height: 780px;
+    min-width: 680px;
     min-height: 620px;
     background: Theme.base;
     default-font-size: 14px;
+    // Whether the theme is light, for what the system draws.
+    in property <bool> light-scheme;
+    changed light-scheme => { Palette.color-scheme = light-scheme ? ColorScheme.light : ColorScheme.dark; }
+    init => { Palette.color-scheme = ColorScheme.dark; }
 
     in property <Page> page;
 
@@ -1228,6 +998,8 @@ export component AppWindow inherits Window {
     in-out property <string> sign-up-password;
     in property <string> error;
     in property <bool> busy;
+    // What it says while it's busy.
+    in property <string> busy-text;
     // Not empty while the user is asked whether it's the right server.
     in property <string> fingerprint;
     callback log-in(register: bool);
@@ -1235,15 +1007,13 @@ export component AppWindow inherits Window {
     callback leave;
 
     // The chat.
-    in property <string> server;
     in property <string> me;
-    in property <[ChannelRow]> channels;
+    in property <string> channel;
+    in property <bool> music;
     in property <[MessageRow]> messages;
-    in property <int> current;
     in property <bool> loaded;
     in property <bool> more;
-    // The server's picture, and the user's.
-    in property <image> server-icon;
+    // The user's picture.
     in property <image> my-picture;
     in property <image> my-large-picture;
     in property <string> my-initial;
@@ -1257,7 +1027,9 @@ export component AppWindow inherits Window {
     callback edited(text: string);
     callback complete(index: int) -> string;
     in-out property <string> notice;
+    in property <string> toast;
     in-out property <string> draft <=> chat.draft;
+    // The channel with that id; -1 for the music channel.
     callback pick(channel: int);
     // Whether it's sent.
     callback post(body: string) -> bool;
@@ -1265,7 +1037,6 @@ export component AppWindow inherits Window {
     pure callback is-web-link(link: string) -> bool;
 
     // Voice channels.
-    in property <[RoomRow]> rooms;
     in property <string> room;
     in property <bool> muted;
     in property <bool> deafened;
@@ -1275,7 +1046,6 @@ export component AppWindow inherits Window {
     in property <Devices> speakers;
     in property <bool> keep-noise;
     in-out property <bool> audio-shown;
-    callback join(room: int);
     callback leave-room;
     callback toggle-mute;
     callback toggle-deafen;
@@ -1286,18 +1056,24 @@ export component AppWindow inherits Window {
     callback set-keep-noise(keep: bool);
     callback room-changed;
     changed room => { room-changed(); }
-    // Someone else there, if the user adjusts how loud they are.
+    // Someone else, if the user adjusts how loud they are, or more.
     in property <PersonRow> person;
     in property <bool> person-shown;
+    in property <bool> person-right;
+    in property <length> person-at;
     out property <length> person-x: chat.person-x;
     out property <length> person-y: chat.person-y;
     out property <length> person-width: chat.person-width;
     out property <length> person-height: chat.person-height;
     out property <length> person-corner: 12px;
-    callback show-person(session: int);
     callback close-person;
     callback set-person-volume(percent: int);
     callback set-person-muted(muted: bool);
+    callback disconnect-person;
+    callback set-person-admin(admin: bool);
+    // What the bot plays, and how far down it is.
+    in-out property <bool> bot-shown;
+    in property <length> bot-at;
 
     // What someone shares, if the user watches it.
     in property <bool> watching;
@@ -1352,15 +1128,18 @@ export component AppWindow inherits Window {
     public function show-newest() { chat.show-newest(); }
     public function follow() { chat.follow(); }
     public function keep-place(added: int) { chat.keep-place(added); }
+    public function focus-text() { chat.focus-text(); }
 
     changed page => {
         if (page == Page.chat) { chat.focus-text(); }
     }
 
     chat := Chat {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
         visible: root.page == Page.chat;
-        server: root.server;
-        icon: root.server-icon;
         me: root.me;
         my-picture: root.my-picture;
         my-large-picture: root.my-large-picture;
@@ -1373,17 +1152,16 @@ export component AppWindow inherits Window {
         suggestions: root.suggestions;
         edited(text) => { root.edited(text); }
         complete(i) => { root.complete(i) }
-        channels: root.channels;
+        channel: root.channel;
+        music: root.music;
         messages: root.messages;
-        current: root.current;
         loaded: root.loaded;
         more: root.more;
         notice <=> root.notice;
+        toast: root.toast;
         pick(channel) => { root.pick(channel); }
         post(body) => { root.post(body) }
         load-older => { root.load-older(); }
-        leave => { root.leave(); }
-        rooms: root.rooms;
         room: root.room;
         muted: root.muted;
         deafened: root.deafened;
@@ -1392,7 +1170,6 @@ export component AppWindow inherits Window {
         speakers: root.speakers;
         keep-noise: root.keep-noise;
         audio-shown <=> root.audio-shown;
-        join(room) => { root.join(room); }
         leave-room => { root.leave-room(); }
         toggle-mute => { root.toggle-mute(); }
         toggle-deafen => { root.toggle-deafen(); }
@@ -1402,13 +1179,18 @@ export component AppWindow inherits Window {
         set-keep-noise(keep) => { root.set-keep-noise(keep); }
         person: root.person;
         person-shown: root.person-shown;
-        show-person(session) => { root.show-person(session); }
+        person-right: root.person-right;
+        person-at: root.person-at;
         close-person => {
             root.close-person();
             self.focus-text();
         }
         set-person-volume(percent) => { root.set-person-volume(percent); }
         set-person-muted(muted) => { root.set-person-muted(muted); }
+        disconnect-person => { root.disconnect-person(); }
+        set-person-admin(admin) => { root.set-person-admin(admin); }
+        bot-shown <=> root.bot-shown;
+        bot-at: root.bot-at;
         watching: root.watching;
         sharer: root.sharer;
         stream-title: root.stream-title;
@@ -1420,7 +1202,6 @@ export component AppWindow inherits Window {
         stream-quality: root.stream-quality;
         stream-fps: root.stream-fps;
         full: root.full;
-        watch(session) => { root.watch(session); }
         stop-watching => { root.stop-watching(); }
         set-volume(volume) => { root.set-volume(volume); }
         set-stream-quality(i) => { root.set-stream-quality(i); }
@@ -1452,15 +1233,22 @@ export component AppWindow inherits Window {
         close => { root.close-picker(); }
     }
     if root.page == Page.form: Form {
+        logo: root.logo;
         address <=> root.address;
         name <=> root.name;
         password <=> root.password;
         sign-up-password <=> root.sign-up-password;
         error: root.error;
         busy: root.busy;
+        busy-text: root.busy-text;
         fingerprint: root.fingerprint;
         log-in(register) => { root.log-in(register); }
         trust => { root.trust(); }
         leave => { root.leave(); }
+    }
+    if Ask.shown: AskDialog { }
+    TipBubble {
+        room-width: root.width;
+        room-height: root.height;
     }
 }

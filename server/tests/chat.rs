@@ -31,13 +31,17 @@ async fn start(pool: PgPool) -> SocketAddr {
 }
 
 async fn start_with(pool: PgPool, sign_up_password: Option<&str>) -> SocketAddr {
-    let identity = Identity::generate().unwrap();
-    let endpoint = net::listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
-    let addr = endpoint.local_addr().unwrap();
     let options = Options {
         sign_up_password: sign_up_password.map(Into::into),
         ..Options::default()
     };
+    serve(pool, options).await
+}
+
+async fn serve(pool: PgPool, options: Options) -> SocketAddr {
+    let identity = Identity::generate().unwrap();
+    let endpoint = net::listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
+    let addr = endpoint.local_addr().unwrap();
     let server = Server::new(endpoint, Db::from(pool), options).await.unwrap();
     tokio::spawn(async move { server.run().await });
     addr
@@ -49,6 +53,8 @@ struct Client {
     connection: Connection,
     outbox: SendStream,
     inbox: Reader<ToClient>,
+    /// Whether [`Client::hear`] skips news of new accounts.
+    newcomers: bool,
     _endpoint: Endpoint,
 }
 
@@ -62,6 +68,7 @@ impl Client {
             connection,
             outbox,
             inbox: Reader::new(inbox, MAX_TO_CLIENT),
+            newcomers: true,
             _endpoint: endpoint,
         }
     }
@@ -90,9 +97,30 @@ impl Client {
             .unwrap();
     }
 
+    /// What the server says next, but who's online and which channels are busy. (Those that
+    /// are about that see it with [`Client::hear_all`].)
     async fn hear(&mut self) -> ToClient {
+        loop {
+            match self.hear_all().await {
+                ToClient::Online { .. } | ToClient::Active { .. } => {}
+                ToClient::Changed(user) if user.picture.is_none() && user.role == Role::Member && self.newcomers => {}
+                heard => return heard,
+            }
+        }
+    }
+
+    async fn hear_all(&mut self) -> ToClient {
         let heard = timeout(Duration::from_secs(10), self.inbox.next()).await;
         heard.expect("nothing came").unwrap().expect("it ended")
+    }
+
+    /// Waits for what `wanted` takes, and returns what it makes of it.
+    async fn wait_for<T>(&mut self, mut wanted: impl FnMut(ToClient) -> Option<T>) -> T {
+        loop {
+            if let Some(found) = wanted(self.hear_all().await) {
+                return found;
+            }
+        }
     }
 
     async fn ask(&mut self, message: ToServer) -> ToClient {
@@ -172,6 +200,64 @@ impl Client {
         (from, String::from_utf8(packet.opus.to_vec()).unwrap())
     }
 
+    /// Sends a file, and waits to hear what became of it.
+    async fn upload(&mut self, name: &str, content: &[u8]) -> Result<File, Refusal> {
+        let mut stream = self.connection.open_uni().await.unwrap();
+        let upload = Upload { tag: 9, name: name.into(), size: content.len() as u64 };
+        stream.write_all(&wire::encode(&upload)).await.unwrap();
+        // (It may stop reading what's too much.)
+        let _ = stream.write_all(content).await;
+        let _ = stream.finish();
+        self.wait_for(|heard| match heard {
+            ToClient::Uploaded { tag: 9, file } => Some(file),
+            _ => None,
+        })
+        .await
+    }
+
+    /// What's fetched, if anything.
+    async fn fetch(&self, what: Fetch) -> Vec<u8> {
+        let (mut send, mut got) = self.connection.open_bi().await.unwrap();
+        send.write_all(&wire::encode(&what)).await.unwrap();
+        send.finish().unwrap();
+        got.read_to_end(usize::MAX).await.unwrap()
+    }
+
+    /// Why what was asked wasn't done.
+    async fn refused(&mut self, message: ToServer) -> Refusal {
+        self.tell(message).await;
+        self.wait_for(|heard| match heard {
+            ToClient::NotDone(why) => Some(why),
+            _ => None,
+        })
+        .await
+    }
+
+    /// How the channels are, once an admin changes them.
+    async fn arranged(&mut self) -> (Vec<Category>, Vec<Channel>) {
+        self.wait_for(|heard| match heard {
+            ToClient::Channels { categories, channels } => Some((categories, channels)),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn posted(&mut self) -> Message {
+        self.wait_for(|heard| match heard {
+            ToClient::Posted(message) => Some(message),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn reacted(&mut self) -> (MessageId, Vec<Reaction>) {
+        self.wait_for(|heard| match heard {
+            ToClient::Reacted { message, reactions, .. } => Some((message, reactions)),
+            _ => None,
+        })
+        .await
+    }
+
     /// Why the server ends the connection.
     async fn end(&self) -> String {
         let ended = timeout(Duration::from_secs(10), self.connection.closed()).await;
@@ -204,7 +290,7 @@ fn register_with(name: &str, password: &str, sign_up_password: &str) -> ToServer
 
 fn post(channel: ChannelId, body: &str) -> ToServer {
     let body = body.to_owned();
-    ToServer::Post { channel, body }
+    ToServer::Post { channel, body, reply: None, files: Vec::new() }
 }
 
 #[sqlx::test]
@@ -356,7 +442,7 @@ async fn what_cannot_be_posted_comes_back(pool: PgPool) {
             body: body.clone(),
             why,
         };
-        assert_eq!(zoe.ask(ToServer::Post { channel, body }).await, expected);
+        assert_eq!(zoe.ask(post(channel, &body)).await, expected);
     }
 }
 
@@ -491,11 +577,7 @@ async fn others_in_the_channel_watch_what_is_shared(pool: PgPool) {
     // Who isn't in the channel can't watch it.
     let mut wishes = Wishes::default();
     ada.tell(ToServer::Watch { sharer, wishes }).await;
-    ada.tell(ToServer::Post {
-        channel: channels[0].id,
-        body: "done".into(),
-    })
-    .await;
+    ada.tell(post(channels[0].id, "done")).await;
     let done = zoe.hear().await;
     assert!(matches!(done, ToClient::Posted(_)), "{done:?}");
     for sound in [false, true] {
@@ -602,6 +684,16 @@ async fn channels_are_for_text_or_for_voice(pool: PgPool) {
     }
 }
 
+/// The start of a PNG of this size, made as long as `len`.
+fn png_sized(width: u32, height: u32, len: usize) -> Vec<u8> {
+    let mut picture = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    picture.extend(width.to_be_bytes());
+    picture.extend(height.to_be_bytes());
+    picture.extend([8, 6, 0, 0, 0]);
+    picture.resize(len, 0);
+    picture
+}
+
 /// A picture as far as the server can tell: it starts like a PNG.
 fn png(fill: u8, len: usize) -> Vec<u8> {
     let mut picture = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -611,33 +703,21 @@ fn png(fill: u8, len: usize) -> Vec<u8> {
 
 #[sqlx::test]
 async fn everyone_sees_who_has_which_picture(pool: PgPool) {
-    let identity = Identity::generate().unwrap();
-    let endpoint = net::listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
-    let addr = endpoint.local_addr().unwrap();
-    let icon = png(1, 1000);
-    let options = Options {
-        sign_up_password: Some(SIGN_UP_PASSWORD.into()),
-        icon: Some(icon.clone()),
-        ..Options::default()
-    };
-    let server = Server::new(endpoint, Db::from(pool), options).await.unwrap();
-    tokio::spawn(async move { server.run().await });
-
+    let addr = start(pool).await;
     let (mut zoe, me, channels) = Client::join(addr, "zoe").await;
     assert_eq!(me.picture, None);
     let mut max = Client::connect(addr).await;
-    let icon_id = match max.ask(register("max", PASSWORD)).await {
-        ToClient::Welcome { icon, commands, .. } => {
+    match max.ask(register("max", PASSWORD)).await {
+        ToClient::Welcome { server, commands, .. } => {
             assert!(commands.is_empty(), "there's no bot");
-            icon.unwrap()
+            assert_eq!(server, ServerInfo::default());
         }
         other => panic!("{other:?}"),
     };
-    let content = Some(icon.clone());
-    assert_eq!(
-        max.ask(ToServer::GetPicture(icon_id)).await,
-        ToClient::Picture { id: icon_id, content }
-    );
+    let max_came = |heard| matches!(heard, ToClient::Changed(user) if user.name == "max").then_some(());
+    zoe.wait_for(max_came).await;
+    zoe.newcomers = false;
+    max.newcomers = false;
 
     // Pictures that can't be one, or that are too large, are refused.
     for nonsense in [b"<svg>".to_vec(), png(2, MAX_PICTURE + 1)] {
@@ -710,6 +790,7 @@ impl Library for Tones {
                 artist: Some("Tones".into()),
                 length: Duration::from_secs(title.len() as u64),
                 link: None,
+                cover: None,
             };
             Ok(Found {
                 songs: what.split(',').map(song).collect(),
@@ -757,9 +838,11 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
     let addr = endpoint.local_addr().unwrap();
     let options = Options {
         sign_up_password: Some(SIGN_UP_PASSWORD.into()),
+        owner: Some("zoe".into()),
         bot: Some(Bot {
             name: "kun-bot".into(),
             library: std::sync::Arc::new(Tones),
+            pictures: None,
         }),
         ..Options::default()
     };
@@ -781,7 +864,10 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
         }
         other => panic!("{other:?}"),
     };
-    let (general, lounge) = (channels[0].id, channels[2].id);
+    let named = |name: &str| channels.iter().find(|channel| channel.name == name).unwrap().id;
+    let (general, lounge) = (named("general"), named("Lounge"));
+    // The music channel comes first, when there's a bot.
+    assert_eq!(channels[0].kind, ChannelKind::Music);
     // Nobody can be the bot.
     let mut eve = Client::connect(addr).await;
     for asked in [register("kun-bot", PASSWORD), ToServer::LogIn(login("kun-bot", ""))] {
@@ -798,12 +884,20 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
     while bot.is_none() || said.is_none() {
         match zoe.hear().await {
             ToClient::InVoice(member) if member.user.bot => bot = Some(member),
-            ToClient::Posted(message) if message.author.bot => said = Some(message.body),
+            ToClient::Posted(message) if message.author.bot => said = Some(message),
+            ToClient::Posted(message) => panic!("commands aren't posted: {message:?}"),
             _ => {}
         }
     }
     let bot = bot.unwrap();
-    assert_eq!(said.unwrap(), "Playing **abc** by Tones (0:03).");
+    let said = said.unwrap();
+    assert_eq!(said.body, "Playing **abc** by Tones (0:03).");
+    // It shows a card, which tells who asked.
+    let asked = said.asked.unwrap();
+    assert_eq!((asked.by.name.as_str(), asked.command.as_str()), ("zoe", "play"));
+    let card = said.card.unwrap();
+    assert_eq!((card.tone, card.title.as_str(), card.footer.as_str()), (Tone::Good, "Now Playing", "Queue Length: 1"));
+    assert_eq!(card.lines, ["**abc** ◦ Tones · 3s"]);
     assert_eq!(bot.channel, lounge);
     assert_eq!(bot.playing.as_deref(), Some("abc · Tones"));
     // There's music, in stereo, every 10 ms.
@@ -842,4 +936,282 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
     zoe.sees(bot.session, None).await;
     zoe.tell(post(general, "/join")).await;
     zoe.sees(bot.session, Some((lounge, bot.state))).await;
+
+    // The music channel's buttons work as commands do, and everyone hears what it plays.
+    let music = channels[0].id;
+    zoe.tell(ToServer::Enqueue { uri: "abc".into(), next: false }).await;
+    let playing = loop {
+        match zoe.hear().await {
+            ToClient::Queue(queue) if queue.playing.is_some() => break queue,
+            ToClient::Posted(message) if message.author.bot => assert_eq!(message.channel, music),
+            _ => {}
+        }
+    };
+    assert_eq!(playing.channel, Some(lounge));
+    let song = playing.playing.unwrap();
+    assert_eq!((song.title.as_str(), song.about.as_str(), song.length_ms), ("abc", "Tones", 3000));
+    zoe.tell(ToServer::Control(Control::Pause)).await;
+    zoe.wait_for(|heard| matches!(heard, ToClient::Queue(queue) if queue.paused).then_some(())).await;
+    // This library can't search for more than songs.
+    zoe.tell(ToServer::Search("  some   words ".into())).await;
+    let found = zoe
+        .wait_for(|heard| match heard {
+            ToClient::Found { words, found } => Some((words, found)),
+            _ => None,
+        })
+        .await;
+    assert_eq!(found, ("some words".into(), Err("I can't search here.".into())));
+    // The owner can take it out of the channel.
+    zoe.tell(ToServer::Disconnect(bot.session)).await;
+    zoe.sees(bot.session, None).await;
+}
+
+#[sqlx::test]
+async fn owners_and_admins_run_the_server(pool: PgPool) {
+    let options = Options {
+        sign_up_password: Some(SIGN_UP_PASSWORD.into()),
+        owner: Some("Zoe".into()),
+        ..Options::default()
+    };
+    let addr = serve(pool.clone(), options).await;
+    let (mut zoe, me, channels) = Client::join(addr, "zoe").await;
+    assert_eq!(me.role, Role::Owner);
+    let (mut max, max_user, _) = Client::join(addr, "max").await;
+    let (mut eve, eve_user, _) = Client::join(addr, "eve").await;
+    assert_eq!(max_user.role, Role::Member);
+    let lounge = channels.iter().find(|c| c.kind == ChannelKind::Voice).unwrap().id;
+
+    // Members can't change the server.
+    for asked in [
+        ToServer::RenameServer("Mine".into()),
+        ToServer::SetAdmin { user: eve_user.id, admin: true },
+        ToServer::AddCategory("Mine".into()),
+        ToServer::RemoveChannel(channels[0].id),
+    ] {
+        assert_eq!(max.refused(asked).await, Refusal::NotAllowed);
+    }
+    // The owner names it, and gives it a picture.
+    zoe.tell(ToServer::RenameServer("  The   Den ".into())).await;
+    let named = ServerInfo { name: Some("The Den".into()), icon: None };
+    assert_eq!(max.hear().await, ToClient::Server(named.clone()));
+    let icon = png(5, 1000);
+    zoe.tell(ToServer::SetServerIcon(Some(icon.clone()))).await;
+    let id = PictureId::of(&icon);
+    assert_eq!(max.hear().await, ToClient::Server(ServerInfo { icon: Some(id), ..named }));
+    assert_eq!(max.ask(ToServer::GetPicture(id)).await, ToClient::Picture { id, content: Some(icon) });
+
+    // The owner makes max an admin, who can then arrange the channels.
+    zoe.tell(ToServer::SetAdmin { user: max_user.id, admin: true }).await;
+    let admin = eve.wait_for(|heard| match heard {
+        ToClient::Changed(user) if user.role == Role::Admin => Some(user),
+        _ => None,
+    });
+    assert_eq!(admin.await.id, max_user.id);
+    // Nobody can make the owner anything else.
+    assert_eq!(zoe.refused(ToServer::SetAdmin { user: me.id, admin: true }).await, Refusal::NotAllowed);
+    max.tell(ToServer::AddCategory("Games".into())).await;
+    let (categories, after) = eve.arranged().await;
+    let names: Vec<_> = categories.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Text channels", "Voice channels", "Games"]);
+    assert_eq!(after, channels);
+    let games = categories[2].id;
+    let add = ToServer::AddChannel { name: "  lol ".into(), kind: ChannelKind::Voice, category: Some(games) };
+    max.tell(add).await;
+    let (_, after) = eve.arranged().await;
+    let lol = after.last().unwrap();
+    assert_eq!((lol.name.as_str(), lol.kind, lol.category), ("lol", ChannelKind::Voice, Some(games)));
+    let lol = lol.id;
+    let unnamed = ToServer::AddChannel { name: " ".into(), kind: ChannelKind::Text, category: None };
+    assert_eq!(max.refused(unnamed).await, Refusal::BadChannelName);
+    let music = ToServer::AddChannel { name: "x".into(), kind: ChannelKind::Music, category: None };
+    assert_eq!(max.refused(music).await, Refusal::NotAllowed);
+    // Games first, then the others; and lol on its own, first of all.
+    max.tell(ToServer::ArrangeCategories(vec![games, categories[0].id, categories[1].id])).await;
+    let (arranged, _) = eve.arranged().await;
+    assert_eq!(arranged[0].id, games);
+    let mut order: Vec<(ChannelId, Option<CategoryId>)> = after.iter().map(|c| (c.id, c.category)).collect();
+    order.retain(|(id, _)| *id != lol);
+    order.insert(0, (lol, None));
+    max.tell(ToServer::ArrangeChannels(order.clone())).await;
+    let (_, arranged) = eve.arranged().await;
+    assert_eq!((arranged[0].id, arranged[0].category), (lol, None));
+    // Not all of them: not done.
+    order.pop();
+    assert_eq!(max.refused(ToServer::ArrangeChannels(order)).await, Refusal::NoSuchChannel);
+    max.tell(ToServer::RenameChannel(lol, "League".into())).await;
+    let (_, renamed) = eve.arranged().await;
+    assert_eq!(renamed[0].name, "League");
+
+    // Admins take people out of voice channels, but not the owner. Removing a channel takes
+    // everyone out.
+    eve.enter(lol, VoiceState::default()).await;
+    zoe.enter(lol, VoiceState::default()).await;
+    assert_eq!(max.refused(ToServer::Disconnect(zoe.session)).await, Refusal::NotAllowed);
+    max.tell(ToServer::Disconnect(eve.session)).await;
+    let by = eve.wait_for(|heard| match heard {
+        ToClient::Disconnected { by } => Some(by),
+        _ => None,
+    });
+    assert_eq!(by.await.id, max_user.id);
+    assert_eq!(max.refused(ToServer::Disconnect(eve.session)).await, Refusal::NotInVoice);
+    max.tell(ToServer::RemoveChannel(lol)).await;
+    zoe.sees(zoe.session, None).await;
+    max.tell(ToServer::RemoveCategory(games)).await;
+    while eve.arranged().await.0.len() != 2 {}
+
+    // A ping comes back.
+    zoe.enter(lounge, VoiceState::default()).await;
+    zoe.send(datagram::encode(Kind::Ping, zoe.session, &7u32));
+    loop {
+        let (kind, _, content) = zoe.datagram().await;
+        if kind == Kind::Ping {
+            assert_eq!(datagram::decode::<u32>(&content), Some(7));
+            break;
+        }
+    }
+    drop(eve);
+
+    // When the server starts with another owner, zoe isn't anymore.
+    let options = Options { owner: Some("max".into()), ..Options::default() };
+    let addr = serve(pool, options).await;
+    let mut zoe = Client::connect(addr).await;
+    match zoe.ask(ToServer::LogIn(login("zoe", PASSWORD))).await {
+        ToClient::Welcome { you, people, server, .. } => {
+            assert_eq!(you.role, Role::Member);
+            let max = people.iter().find(|p| p.user.id == max_user.id).unwrap();
+            assert_eq!(max.user.role, Role::Owner);
+            assert_eq!(server.name.as_deref(), Some("The Den"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[sqlx::test]
+async fn messages_have_files_replies_and_reactions(pool: PgPool) {
+    let addr = start(pool).await;
+    let (mut zoe, me, channels) = Client::join(addr, "zoe").await;
+    let (mut max, max_user, _) = Client::join(addr, "max").await;
+    let general = channels[0].id;
+
+    // Files are sent on streams of their own, then posted.
+    let picture = png_sized(40, 30, 3000);
+    let file = zoe.upload("C:\\Users\\zoe\\cat.png", &picture).await.unwrap();
+    assert_eq!((file.name.as_str(), file.size, file.image), ("cat.png", 3000, Some((40, 30))));
+    let other = zoe.upload("notes.txt", b"hello").await.unwrap();
+    assert_eq!(other.image, None);
+    // Others can't post them, nor fetch them before they're posted.
+    assert_eq!(max.fetch(Fetch::File(file.id)).await, b"");
+    let with = |body: &str, reply, files| ToServer::Post { channel: general, body: body.into(), reply, files };
+    max.tell(with("", None, vec![file.id])).await;
+    let why = max.wait_for(|heard| match heard {
+        ToClient::NotPosted { why, .. } => Some(why),
+        _ => None,
+    });
+    assert_eq!(why.await, Refusal::NotSent);
+    assert_eq!(zoe.fetch(Fetch::File(file.id)).await, picture);
+    zoe.tell(with(" ", None, vec![file.id, other.id])).await;
+    let posted = max.posted().await;
+    assert_eq!((posted.body.as_str(), posted.files.len()), ("", 2));
+    assert_eq!(posted.files[0], file);
+    assert_eq!(max.fetch(Fetch::File(file.id)).await, picture);
+    // Not twice.
+    zoe.tell(with("again", None, vec![file.id])).await;
+    let why = zoe.wait_for(|heard| match heard {
+        ToClient::NotPosted { why, .. } => Some(why),
+        _ => None,
+    });
+    assert_eq!(why.await, Refusal::NotSent);
+    // Too much isn't kept.
+    let big = vec![0; MAX_FILE as usize + 1];
+    assert_eq!(zoe.upload("big.bin", &big).await, Err(Refusal::TooBig));
+
+    // Replies show what they answer.
+    zoe.tell(post(general, "first\nline")).await;
+    let first = max.posted().await;
+    max.tell(with("yes", Some(first.id), Vec::new())).await;
+    let answer = loop {
+        let posted = zoe.posted().await;
+        if posted.body == "yes" {
+            break posted;
+        }
+    };
+    let shown = answer.reply.unwrap();
+    assert_eq!((shown.id, shown.author.unwrap().id, shown.snippet.as_str()), (first.id, me.id, "first line"));
+
+    // Reactions come in the order they were first put there.
+    let react = |emoji: &str| ToServer::React { message: first.id, emoji: emoji.into(), on: true };
+    // (One after the other.)
+    max.tell(react("👍")).await;
+    max.reacted().await;
+    zoe.tell(react("😂")).await;
+    while zoe.reacted().await.1.len() < 2 {}
+    zoe.tell(react("👍")).await;
+    let (mut message, mut last) = max.reacted().await;
+    while last.len() < 2 || last[0].by.len() < 2 {
+        (message, last) = max.reacted().await;
+    }
+    assert_eq!(message, first.id);
+    let thumbs = Reaction { emoji: "👍".into(), by: vec![max_user.id, me.id] };
+    assert_eq!(last, [thumbs, Reaction { emoji: "😂".into(), by: vec![me.id] }]);
+    let word = ToServer::React { message: first.id, emoji: "lol".into(), on: true };
+    assert_eq!(max.refused(word).await, Refusal::NotAllowed);
+    max.tell(ToServer::React { message: first.id, emoji: "👍".into(), on: false }).await;
+    let (_, reactions) = max.reacted().await;
+    assert_eq!(reactions[0].by, [me.id]);
+    let (history, _) = max.history(general, None).await;
+    let kept = history.iter().find(|m| m.id == first.id).unwrap();
+    assert_eq!(kept.reactions, reactions);
+    assert_eq!(history.last().unwrap().reply.as_ref().unwrap().snippet, "first line");
+    assert_eq!(history.iter().find(|m| m.id == posted.id).unwrap().files, posted.files);
+
+    // Only its author deletes a message (or an admin). Replies to it stay.
+    assert_eq!(max.refused(ToServer::Delete(first.id)).await, Refusal::NotAllowed);
+    zoe.tell(ToServer::Delete(first.id)).await;
+    let deleted = max.wait_for(|heard| match heard {
+        ToClient::Deleted { channel, message } => Some((channel, message)),
+        _ => None,
+    });
+    assert_eq!(deleted.await, (general, first.id));
+    assert_eq!(max.refused(ToServer::Delete(first.id)).await, Refusal::NoSuchMessage);
+    let (history, _) = max.history(general, None).await;
+    let reply = history.last().unwrap().reply.as_ref().unwrap();
+    assert_eq!((reply.id, reply.author.as_ref()), (first.id, None));
+    assert_eq!(max.fetch(Fetch::File(file.id)).await, picture);
+
+    // Without a key, there are no GIFs.
+    max.tell(ToServer::FindGifs("cat".into())).await;
+    let found = max.wait_for(|heard| match heard {
+        ToClient::Gifs { words, found } => Some((words, found)),
+        _ => None,
+    });
+    assert_eq!(found.await, ("cat".into(), Err(Refusal::NoGifs.to_string())));
+}
+
+#[sqlx::test]
+async fn tokens_log_in_until_logging_out(pool: PgPool) {
+    let addr = start(pool).await;
+    let welcome = |heard| match heard {
+        ToClient::Welcome { you, token, .. } => Ok((you, token)),
+        other => Err(Box::new(other)),
+    };
+    let mut zoe = Client::connect(addr).await;
+    let (_, token) = welcome(zoe.ask(register("zoe", PASSWORD)).await).unwrap();
+    let mut again = Client::connect(addr).await;
+    let (you, same) = welcome(again.ask(ToServer::Resume(token.clone())).await).unwrap();
+    assert_eq!((you.name.as_str(), &same), ("zoe", &token));
+    // A password gives a new one.
+    let mut third = Client::connect(addr).await;
+    let (_, other) = welcome(third.ask(ToServer::LogIn(login("zoe", PASSWORD))).await).unwrap();
+    assert_ne!(other, token);
+    // Logging out forgets the token it came with, but not others.
+    again.tell(ToServer::LogOut).await;
+    // (Once it's answered, that was done.)
+    again.history(ChannelId(1), None).await;
+    let mut fourth = Client::connect(addr).await;
+    let refused = welcome(fourth.ask(ToServer::Resume(token)).await);
+    assert_eq!(*refused.unwrap_err(), ToClient::Refused(Refusal::WrongLogin));
+    assert!(welcome(fourth.ask(ToServer::Resume(other)).await).is_ok());
+    let mut fifth = Client::connect(addr).await;
+    let made_up = welcome(fifth.ask(ToServer::Resume(Token("0".repeat(64)))).await);
+    assert_eq!(*made_up.unwrap_err(), ToClient::Refused(Refusal::WrongLogin));
 }

@@ -1,0 +1,126 @@
+// Who's on the server: the owner, the admins and everyone else, those who are online first.
+
+import { ListView } from "std-widgets.slint";
+import { Theme, Avatar, BotBadge, Icon, Icons, Tip } from "parts.slint";
+
+export struct CrowdRow {
+    // A heading when it isn't empty.
+    heading: string,
+    user: int,
+    name: string,
+    initial: string,
+    color: color,
+    picture: image,
+    online: bool,
+    bot: bool,
+    // What they're up to: a voice channel, or what the bot plays.
+    doing: string,
+    // 0: a member, 1: an admin, 2: the owner.
+    role: int,
+}
+
+export global Crowd {
+    in property <[CrowdRow]> rows;
+    in-out property <bool> shown: true;
+    // Someone, and how far down they are.
+    callback open(int, length);
+}
+
+component CrowdItem inherits Rectangle {
+    in property <CrowdRow> who;
+
+    height: who.heading != "" ? 36px : 44px;
+    border-radius: 7px;
+    background: who.heading == "" && touch.has-hover ? Theme.raised.with-alpha(60%) : transparent;
+    accessible-role: list-item;
+    accessible-label: who.heading != "" ? who.heading : who.name + (who.online ? "" : ", offline");
+    if root.who.heading != "": Text {
+        x: 10px;
+        y: parent.height - self.height - 6px;
+        text: root.who.heading;
+        color: Theme.faint;
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.4px;
+    }
+    touch := Tip {
+        enabled: root.who.heading == "";
+        tip: "Right-click for more";
+        mouse-cursor: pointer;
+        clicked => { Crowd.open(root.who.user, self.absolute-position.y); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                Crowd.open(root.who.user, self.absolute-position.y);
+            }
+        }
+    }
+    if root.who.heading == "": HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        opacity: root.who.online ? 1 : 0.4;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                Avatar {
+                    size: 32px;
+                    corner: 16px;
+                    picture: root.who.picture;
+                    initial: root.who.initial;
+                    tint: root.who.color;
+                }
+                if root.who.online: Rectangle {
+                    x: 21px;
+                    y: 21px;
+                    width: 13px;
+                    height: 13px;
+                    border-radius: 6.5px;
+                    background: Theme.panel;
+                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.live; }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 5px;
+                Text {
+                    text: root.who.name;
+                    color: root.who.color;
+                    font-size: 14px;
+                    font-weight: 500;
+                    overflow: elide;
+                }
+                if root.who.role == 2: VerticalLayout {
+                    alignment: center;
+                    Icon { width: 13px; height: 13px; icon: Icons.crown; tint: Theme.mention; }
+                }
+                if root.who.bot: VerticalLayout {
+                    alignment: center;
+                    BotBadge { }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if root.who.doing != "": Text {
+                text: root.who.doing;
+                color: Theme.faint;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+export component CrowdList inherits Rectangle {
+    background: Theme.panel;
+    ListView {
+        for row in Crowd.rows: HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            CrowdItem { who: row; }
+        }
+    }
+}

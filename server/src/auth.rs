@@ -31,16 +31,19 @@ const MANY_ADDRESSES: usize = 10_000;
 pub struct Auth {
     /// What it takes to make an account. Nobody can if it's `None`.
     sign_up_password: Option<String>,
+    /// The name of the user who owns the server, whose account may not be made yet.
+    owner: Option<String>,
     hashing: Semaphore,
     attempts: Mutex<Attempts>,
 }
 
 impl Auth {
     /// A blank password is like none: it would let anyone in.
-    pub fn new(sign_up_password: Option<String>) -> Self {
+    pub fn new(sign_up_password: Option<String>, owner: Option<String>) -> Self {
         let sign_up_password = sign_up_password.map(|p| p.trim().to_owned());
         Self {
             sign_up_password: sign_up_password.filter(|p| !p.is_empty()),
+            owner,
             hashing: Semaphore::new(MOST_HASHING),
             attempts: Mutex::default(),
         }
@@ -74,7 +77,9 @@ impl Auth {
             return Ok(Err(Refusal::WrongSignUpPassword));
         }
         let hashed = self.hash(move || hash(&password)).await??;
-        Ok(db.add_user(&name, &hashed).await?.ok_or(Refusal::NameTaken))
+        let owns = self.owner.as_deref().is_some_and(|owner| owner.eq_ignore_ascii_case(&name));
+        let role = if owns { Role::Owner } else { Role::Member };
+        Ok(db.add_user(&name, &hashed, role).await?.ok_or(Refusal::NameTaken))
     }
 
     pub async fn log_in(
@@ -98,6 +103,23 @@ impl Auth {
         };
         let right = self.hash(move || verify(&password, &expected)).await??;
         match user.filter(|_| right) {
+            Some(user) => {
+                self.attempts.lock().unwrap().forgive(from);
+                Ok(Ok(user))
+            }
+            None => Ok(Err(Refusal::WrongLogin)),
+        }
+    }
+
+    /// Logs in with a token that was given before.
+    pub async fn resume(&self, db: &Db, from: IpAddr, token: &Token) -> Result<Result<User, Refusal>> {
+        if token.0.len() != 64 {
+            return Ok(Err(Refusal::WrongLogin));
+        }
+        if !self.attempt(from) {
+            return Ok(Err(Refusal::TooManyAttempts));
+        }
+        match db.token(&token.hash()).await? {
             Some(user) => {
                 self.attempts.lock().unwrap().forgive(from);
                 Ok(Ok(user))

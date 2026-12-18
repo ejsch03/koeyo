@@ -2,13 +2,16 @@ use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use koeyo_common::{
     net,
-    proto::{DEFAULT_PORT, check_name, check_picture},
+    proto::{DEFAULT_PORT, check_name},
 };
-use koeyo_server::{Bot, Db, Options, Server, music::Spotify};
+use koeyo_server::{
+    Bot, Db, Options, Server,
+    music::{Library, Local, Pictures, Spotify},
+};
 use std::{
     fs,
     net::{Ipv4Addr, SocketAddr},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 use tracing::{info, warn};
@@ -33,9 +36,8 @@ struct Args {
     sign_up_password: Option<String>,
 
     /// Folder for what isn't in the database: the server's identity, which clients know it
-    /// by (whoever has that can pass for the server); its picture, if there's an icon.webp,
-    /// icon.png or icon.jpg; and the Spotify account that the music bot uses, if there's a
-    /// spotify/credentials.json
+    /// by (whoever has that can pass for the server), and the Spotify account that the music
+    /// bot uses, if there's a spotify/credentials.json
     #[arg(long, default_value = "koeyo-data")]
     data: PathBuf,
 
@@ -47,21 +49,21 @@ struct Args {
     /// Spotify's with. Better given in the environment
     #[arg(long, env = "KOEYO_MUSICLINK_KEY", hide_env_values = true)]
     musiclink_key: Option<String>,
-}
 
-/// The server's picture, if it has one.
-fn icon(data: &Path) -> Option<Vec<u8>> {
-    let found = ["icon.webp", "icon.png", "icon.jpg"].map(|name| data.join(name));
-    let path = found.into_iter().find(|path| path.exists())?;
-    let icon = fs::read(&path).inspect_err(|e| warn!("can't read {}: {e}", path.display()));
-    let icon = icon.ok()?;
-    match check_picture(&icon) {
-        Ok(()) => Some(icon),
-        Err(why) => {
-            warn!("{} can't be the server's picture: {why}", path.display());
-            None
-        }
-    }
+    /// A key for KLIPY, where GIFs are searched for (free, from partner.klipy.com). Better
+    /// given in the environment
+    #[arg(long, env = "KOEYO_KLIPY_KEY", hide_env_values = true)]
+    gif_key: Option<String>,
+
+    /// The name of the user who owns the server: they name it, give it its picture, and
+    /// make others admins. If they have no account yet, the one by that name will
+    #[arg(long, env = "KOEYO_OWNER")]
+    owner: Option<String>,
+
+    /// What the pictures are called that the bot's `w` shows one of (from w/ in the data
+    /// folder)
+    #[arg(long, env = "KOEYO_PICTURES_TITLE", default_value = "Pictures")]
+    pictures_title: String,
 }
 
 /// The music bot, if there's a Spotify account for it.
@@ -73,6 +75,9 @@ fn bot(args: &Args) -> Result<Option<Bot>> {
     }
     check_name(&args.bot_name).map_err(|why| anyhow!("the bot's name: {why}"))?;
     let spotify = Spotify::new(&folder, args.musiclink_key.clone())?;
+    if !spotify.has_app() {
+        info!("the music channel only finds songs: there's no {}", folder.join("app.json").display());
+    }
     if args.musiclink_key.is_none() {
         info!("the music bot takes no links from elsewhere than Spotify: there's no MusicLink key");
     }
@@ -84,9 +89,21 @@ fn bot(args: &Args) -> Result<Option<Bot>> {
             Err(e) => warn!("the music bot can't log in to Spotify: {e:#}"),
         }
     });
+    // Songs on the server, if there are: `./name` and `/folder`.
+    let media = args.data.join("media");
+    let library: Arc<dyn Library> = match media.is_dir() {
+        true => Arc::new(Local::new(media, Arc::new(spotify))),
+        false => {
+            info!("the music bot plays no files: there's no {}", media.display());
+            Arc::new(spotify)
+        }
+    };
+    let folder = args.data.join("w");
+    let pictures = folder.is_dir().then(|| Pictures { title: args.pictures_title.clone(), folder });
     Ok(Some(Bot {
         name: args.bot_name.clone(),
-        library: Arc::new(spotify),
+        library,
+        pictures,
     }))
 }
 
@@ -108,11 +125,11 @@ async fn main() -> Result<()> {
     info!("listening at {}", endpoint.local_addr()?);
     info!("fingerprint, for users to compare: {fingerprint}");
 
-    let icon = icon(&args.data);
     let bot = bot(&args)?;
     let options = Options {
+        gif_key: args.gif_key.clone(),
         sign_up_password: args.sign_up_password,
-        icon,
+        owner: args.owner,
         bot,
     };
     let server = Server::new(endpoint, db, options).await?;

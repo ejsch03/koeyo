@@ -154,6 +154,12 @@ fn write_secret(path: &Path, content: &[u8]) -> io::Result<()> {
     io::Write::write_all(&mut options.open(path)?, content)
 }
 
+/// How many files a client may send at once.
+pub const MOST_UPLOADS: u32 = 3;
+
+/// How many files a client may fetch at once.
+pub const MOST_FETCHES: u32 = 6;
+
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
@@ -201,9 +207,10 @@ pub fn listen(addr: SocketAddr, identity: Identity) -> Result<Endpoint> {
     tls.alpn_protocols = vec![VERSION.to_vec()];
     let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     let mut transport = transport();
-    // Everything goes over the one stream that the client opens.
-    transport.max_concurrent_bidi_streams(VarInt::from_u32(1));
-    transport.max_concurrent_uni_streams(VarInt::from_u32(0));
+    // Everything goes over the one stream that the client opens first, but files: they're
+    // sent on streams of their own, and fetched on others.
+    transport.max_concurrent_bidi_streams(VarInt::from_u32(1 + MOST_FETCHES));
+    transport.max_concurrent_uni_streams(VarInt::from_u32(MOST_UPLOADS));
     config.transport_config(Arc::new(transport));
     endpoint(addr, Some(config))
 }

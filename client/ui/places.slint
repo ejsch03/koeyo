@@ -1,0 +1,419 @@
+// The channels on the left: categories, text channels, and voice channels with who's there.
+
+import { Theme, Avatar, BotBadge, Icon, Icons, MenuGap, MenuLine, Sheet, SmallButton, Tip } from "parts.slint";
+import { LiveBadge } from "screens.slint";
+
+// Someone in a voice channel.
+export struct MemberRow {
+    session: int,
+    user: int,
+    name: string,
+    initial: string,
+    color: color,
+    picture: image,
+    talks: bool,
+    muted: bool,
+    deafened: bool,
+    // Whether they share something, and whether the user watches that.
+    live: bool,
+    watched: bool,
+    // Whether it's the user, or someone whom they don't want to hear.
+    me: bool,
+    silenced: bool,
+    // Whether it's the music bot, and what it plays.
+    bot: bool,
+    playing: string,
+}
+
+// A line on the left.
+export struct PlaceRow {
+    // 0: a category, 1: a text channel, 2: a voice channel, 3: the music channel.
+    kind: int,
+    id: int,
+    name: string,
+    // The channel that shows, one with messages the user hasn't seen, the voice channel they're in.
+    current: bool,
+    unread: bool,
+    here: bool,
+    // How long a voice channel has had people in it.
+    active: string,
+    // A category whose channels don't show.
+    collapsed: bool,
+    // Where it is among those beside it, for moving it.
+    first: bool,
+    last: bool,
+    members: [MemberRow],
+}
+
+export struct CategoryChoice {
+    id: int,
+    name: string,
+}
+
+export global Places {
+    in property <[PlaceRow]> rows;
+    in property <[CategoryChoice]> categories;
+    // Whether the user may change the channels.
+    in property <bool> admin;
+    callback pick(int);
+    callback join(int);
+    callback toggle(int);
+    callback watch(int);
+    // Someone's session, and how far down they are.
+    callback person(int, length);
+    callback bot(int, length);
+    callback add-category();
+    // In the category with that id, or -1 for none.
+    callback add-channel(int, bool);
+    // What kind of place (as in PlaceRow), and its id.
+    callback rename(int, int);
+    callback remove(int, int);
+    callback move(int, int, int);
+    callback move-to(int, int);
+}
+
+component MemberItem inherits Rectangle {
+    in property <MemberRow> member;
+    // Whether the user is in the same channel.
+    in property <bool> here;
+
+    height: member.playing != "" ? 42px : 32px;
+    border-radius: 7px;
+    background: member.watched ? Theme.raised : touch.has-hover && !member.me ? Theme.raised.with-alpha(50%) : transparent;
+    accessible-role: list-item;
+    accessible-label: member.name + (member.bot ? ", the music bot" : "") + (member.playing != "" ? ", playing " + member.playing : "") + (member.deafened ? ", can't hear" : member.muted ? ", muted" : member.talks ? ", talking" : "") + (member.live ? ", shares their screen" : "") + (member.silenced ? ", muted for you" : "");
+    accessible-action-default => {
+        if (root.member.live) {
+            Places.watch(root.member.session);
+        } else if (root.member.bot) {
+            Places.bot(root.member.session, touch.absolute-position.y);
+        } else if (!root.member.me) {
+            Places.person(root.member.session, touch.absolute-position.y);
+        }
+    }
+
+    touch := Tip {
+        tip: root.member.live ? "Watch " + root.member.name + "'s screen" : root.member.bot ? "What's playing · right-click for more" : root.member.me ? "" : "Right-click for volume and more";
+        mouse-cursor: root.member.live || root.member.bot ? pointer : default;
+        clicked => {
+            if (root.member.live) {
+                Places.watch(root.member.session);
+            } else if (root.member.bot) {
+                Places.bot(root.member.session, self.absolute-position.y);
+            }
+        }
+        pointer-event(event) => {
+            if (!root.member.me && event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                Places.person(root.member.session, self.absolute-position.y);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 28px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Avatar {
+                size: 24px;
+                corner: 12px;
+                picture: root.member.picture;
+                initial: root.member.initial;
+                tint: root.member.color;
+                ring: root.member.talks ? Theme.live : transparent;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.member.name;
+                    color: root.member.talks || root.member.playing != "" ? Theme.text : Theme.dim;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.member.bot: VerticalLayout {
+                    alignment: center;
+                    BotBadge { }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if root.member.playing != "": Text {
+                text: "♪ " + root.member.playing;
+                color: Theme.faint;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+        if root.member.silenced: VerticalLayout {
+            alignment: center;
+            Icon { width: 14px; height: 14px; icon: Icons.speaker; crossed: true; tint: Theme.danger; }
+        }
+        if root.member.muted: VerticalLayout {
+            alignment: center;
+            Icon {
+                width: 14px;
+                height: 14px;
+                icon: root.member.deafened ? Icons.headphones : Icons.microphone;
+                crossed: true;
+                tint: Theme.faint;
+            }
+        }
+        if root.member.live: VerticalLayout {
+            alignment: center;
+            LiveBadge { }
+        }
+    }
+}
+
+// What an admin can do with a channel or a category.
+component PlaceMenu inherits PopupWindow {
+    in property <PlaceRow> place;
+    private property <bool> moving;
+
+    width: 230px;
+    close-policy: close-on-click-outside;
+    Sheet {
+        VerticalLayout {
+            padding: 6px;
+            spacing: 1px;
+            if root.place.kind == 0: MenuLine {
+                text: "Add a text channel";
+                icon: Icons.hash;
+                clicked => { root.close(); Places.add-channel(root.place.id, false); }
+            }
+            if root.place.kind == 0: MenuLine {
+                text: "Add a voice channel";
+                icon: Icons.speaker;
+                clicked => { root.close(); Places.add-channel(root.place.id, true); }
+            }
+            if root.place.kind == 0: MenuGap { }
+            if root.place.kind != 3: MenuLine {
+                text: root.place.kind == 0 ? "Rename category" : "Rename channel";
+                icon: Icons.pencil;
+                clicked => { root.close(); Places.rename(root.place.kind, root.place.id); }
+            }
+            MenuLine {
+                text: "Move up";
+                icon: Icons.up;
+                enabled: !root.place.first;
+                clicked => { root.close(); Places.move(root.place.kind, root.place.id, -1); }
+            }
+            MenuLine {
+                text: "Move down";
+                icon: Icons.down;
+                enabled: !root.place.last;
+                clicked => { root.close(); Places.move(root.place.kind, root.place.id, 1); }
+            }
+            if root.place.kind == 1 || root.place.kind == 2: MenuLine {
+                text: "Move to category";
+                icon: Icons.folder;
+                clicked => { root.moving = !root.moving; }
+            }
+            if root.moving && (root.place.kind == 1 || root.place.kind == 2): VerticalLayout {
+                padding-left: 12px;
+                for category in Places.categories: MenuLine {
+                    text: category.name;
+                    clicked => { root.close(); Places.move-to(root.place.id, category.id); }
+                }
+                MenuLine {
+                    text: "No category";
+                    clicked => { root.close(); Places.move-to(root.place.id, -1); }
+                }
+            }
+            if root.place.kind != 3: MenuGap { }
+            if root.place.kind != 3: MenuLine {
+                text: root.place.kind == 0 ? "Delete category" : "Delete channel";
+                icon: Icons.trash;
+                danger: true;
+                clicked => { root.close(); Places.remove(root.place.kind, root.place.id); }
+            }
+        }
+    }
+}
+
+export component PlaceItem inherits VerticalLayout {
+    in property <PlaceRow> place;
+    callback picked;
+
+    private property <length> menu-x;
+    private property <length> menu-y;
+    function open-menu(x: length, y: length) {
+        root.menu-x = x;
+        root.menu-y = y;
+        menu.show();
+    }
+
+    // A category.
+    if root.place.kind == 0: Rectangle {
+        height: 34px;
+        accessible-role: button;
+        accessible-label: root.place.name + (root.place.collapsed ? ", collapsed" : "");
+        accessible-action-default => { Places.toggle(root.place.id); }
+        heading := Tip {
+            tip: root.place.collapsed ? "Show its channels" : "Hide its channels";
+            mouse-cursor: pointer;
+            clicked => { Places.toggle(root.place.id); }
+            pointer-event(event) => {
+                if (Places.admin && event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                    root.open-menu(self.mouse-x, self.mouse-y);
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            padding-top: 8px;
+            spacing: 2px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 12px;
+                    height: 12px;
+                    icon: root.place.collapsed ? Icons.forward : Icons.down;
+                    tint: heading.has-hover ? Theme.text : Theme.faint;
+                }
+            }
+            Text {
+                text: root.place.name;
+                color: heading.has-hover ? Theme.text : Theme.faint;
+                font-size: 12px;
+                font-weight: 700;
+                letter-spacing: 0.4px;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            if Places.admin: VerticalLayout {
+                alignment: center;
+                SmallButton {
+                    width: 22px;
+                    height: 22px;
+                    size: 14px;
+                    icon: Icons.plus;
+                    tip: "Add a channel here";
+                    clicked => { root.open-menu(root.width - 236px, 30px); }
+                }
+            }
+        }
+    }
+
+    // A text channel, or the music channel.
+    if root.place.kind == 1 || root.place.kind == 3: Rectangle {
+        height: 34px;
+        border-radius: 7px;
+        background: root.place.current ? Theme.raised : text-touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
+        animate background { duration: 90ms; }
+        accessible-role: tab;
+        accessible-label: root.place.name;
+        accessible-item-selected: root.place.current;
+        accessible-action-default => { root.picked(); }
+        text-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.picked(); }
+            pointer-event(event) => {
+                if (Places.admin && event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                    root.open-menu(self.mouse-x, self.mouse-y);
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 10px;
+            spacing: 7px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 17px;
+                    height: 17px;
+                    icon: root.place.kind == 3 ? Icons.music : Icons.hash;
+                    tint: root.place.kind == 3 ? Theme.accent : root.place.current ? Theme.dim : Theme.faint;
+                }
+            }
+            Text {
+                text: root.place.name;
+                color: root.place.current || root.place.unread ? Theme.text : Theme.dim;
+                font-weight: root.place.unread || root.place.kind == 3 ? 600 : 400;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            if root.place.unread && !root.place.current: VerticalLayout {
+                alignment: center;
+                Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.text; }
+            }
+        }
+    }
+
+    // A voice channel.
+    if root.place.kind == 2: Rectangle {
+        height: 34px;
+        border-radius: 7px;
+        background: voice-touch.has-hover && !root.place.here ? Theme.raised.with-alpha(50%) : transparent;
+        animate background { duration: 90ms; }
+        accessible-role: button;
+        accessible-label: (root.place.here ? "In voice channel " : "Join voice channel ") + root.place.name;
+        accessible-action-default => { Places.join(root.place.id); }
+        voice-touch := Tip {
+            tip: root.place.here ? "" : "Join " + root.place.name;
+            mouse-cursor: root.place.here ? default : pointer;
+            clicked => { Places.join(root.place.id); }
+            pointer-event(event) => {
+                if (Places.admin && event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                    root.open-menu(self.mouse-x, self.mouse-y);
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 10px;
+            spacing: 7px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    width: 17px;
+                    height: 17px;
+                    icon: Icons.speaker;
+                    tint: root.place.here ? Theme.live : Theme.faint;
+                }
+            }
+            Text {
+                text: root.place.name;
+                color: root.place.here ? Theme.text : Theme.dim;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            if root.place.active != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 18px;
+                    width: timer.preferred-width + 10px;
+                    border-radius: 9px;
+                    background: Theme.live.with-alpha(14%);
+                    timer := Text {
+                        text: root.place.active;
+                        color: Theme.live;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                }
+            }
+        }
+    }
+    if root.place.kind == 2: VerticalLayout {
+        for member in root.place.members: MemberItem {
+            member: member;
+            here: root.place.here;
+        }
+    }
+
+    menu := PlaceMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        place: root.place;
+    }
+}

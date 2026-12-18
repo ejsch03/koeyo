@@ -1,0 +1,85 @@
+; koeyo's installer, which publish.sh makes. It installs koeyo for whoever runs it, without
+; asking for an administrator, and takes these:
+;   VERSION   such as 0.1.0
+;   EXE       the client
+;   ICON      its icon (client/build.rs draws it)
+;   LICENSES  licenses.txt
+;   OUT       where the installer goes
+Unicode true
+ManifestDPIAware true
+SetCompressor /SOLID lzma
+RequestExecutionLevel user
+
+!include "MUI2.nsh"
+!include "FileFunc.nsh"
+
+!define UNINSTALL "Software\Microsoft\Windows\CurrentVersion\Uninstall\koeyo"
+
+Name "koeyo"
+OutFile "${OUT}"
+InstallDir "$LOCALAPPDATA\Programs\koeyo"
+BrandingText "koeyo ${VERSION}"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "koeyo"
+VIAddVersionKey "FileDescription" "Installs koeyo"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "koeyo"
+
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\koeyo.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "Start koeyo"
+!define MUI_FINISHPAGE_TITLE "koeyo is installed"
+!define MUI_FINISHPAGE_TEXT "You'll find it in the Start menu and on the desktop."
+
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+; A koeyo that runs, perhaps hidden in the tray, keeps its file from being replaced.
+!macro CloseKoeyo
+  nsExec::Exec 'taskkill /IM koeyo.exe /F'
+  Pop $0
+  Sleep 400
+!macroend
+
+Section
+  !insertmacro CloseKoeyo
+  SetOutPath "$INSTDIR"
+  File "/oname=koeyo.exe" "${EXE}"
+  File "/oname=licenses.txt" "${LICENSES}"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  CreateShortcut "$SMPROGRAMS\koeyo.lnk" "$INSTDIR\koeyo.exe"
+  CreateShortcut "$DESKTOP\koeyo.lnk" "$INSTDIR\koeyo.exe"
+
+  ; For Windows' list of installed apps.
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "koeyo"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\koeyo.exe"
+  WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTALL}" "Publisher" "koeyo"
+  WriteRegStr HKCU "${UNINSTALL}" "URLInfoAbout" "https://koeyo.rustychads.com/"
+  WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINSTALL}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  IntFmt $0 "0x%08X" $0
+  WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" "$0"
+SectionEnd
+
+; The settings stay (in the user's AppData), for if koeyo comes back.
+Section "Uninstall"
+  !insertmacro CloseKoeyo
+  Delete "$INSTDIR\koeyo.exe"
+  Delete "$INSTDIR\licenses.txt"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  Delete "$SMPROGRAMS\koeyo.lnk"
+  Delete "$DESKTOP\koeyo.lnk"
+  DeleteRegKey HKCU "${UNINSTALL}"
+SectionEnd

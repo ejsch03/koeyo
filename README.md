@@ -11,7 +11,30 @@ Everything goes through one server.
   what's said (`voice.rs`) and shared (`video.rs`, `sound.rs`), and the QUIC connections
   (`net.rs`).
 - `screen`: captures windows and screens, encodes and decodes them on the GPU, and shows them.
-- `website`: the page that others get the client from.
+- `website`: the page that others get the client's installer from.
+
+## Text
+
+Messages may have up to 10 files of up to 25 MB each, which the server keeps in the database.
+Pictures, GIFs among them, show in the channel; other files are saved from it. A screenshot is
+pasted like text. The GIF button next to the box finds GIFs at [KLIPY](https://klipy.com), with
+the server's key in `KOEYO_KLIPY_KEY` (free, from partner.klipy.com); there are none without one.
+Right-clicking a message replies to it, reacts to it with an emoji, or deletes it, if it's one's
+own or one is an admin.
+
+Once someone has logged in, the client logs in again by itself with a token that the server
+gave it, until they log out. The server's address and fingerprint show only when asked for, so
+that a shared screen doesn't give them away.
+
+## Who may do what
+
+The server's owner is the account named in `KOEYO_OWNER`, which they make like anyone else.
+They name the server, give it and the music bot their pictures (click the server's name), and
+make others admins (click someone). Admins add, rename, arrange and remove categories and
+channels (right-click one, or "Add a category" under them), delete any message, and disconnect
+anyone from voice, the bot too. The list on the right shows who's what.
+
+Each chooses a look for themselves, among koeyo's own and Squint's.
 
 ## Voice
 
@@ -21,8 +44,6 @@ processing), and sends [Opus](https://opus-codec.org) at 48 kbit/s while its use
 server passes the packets on without looking inside. The client holds back what it gets only as
 long as the connection's unevenness takes (`client/src/voice/listen.rs`), makes up for what
 gets lost, and plays it.
-
-Channels are rows in the database's `channels` table, whose `kind` is `text` or `voice`.
 
 ## Screen sharing
 
@@ -58,8 +79,7 @@ client makes it a square of 256 pixels at most, and sends it as a JPEG, or as a 
 see-through. The server keeps it in the database, and clients keep each that they get in their
 cache folder, by its hash, so that it's only sent once.
 
-The server's own picture, which shows beside its name, is `icon.webp`, `icon.png` or `icon.jpg`
-in its data folder, if there's one: at most 96 KB, like everyone's.
+The server's own picture and the music bot's are the owner's to choose, in the same way.
 
 ## The music bot
 
@@ -77,17 +97,31 @@ works too. The others:
 | `/remove <position>` | `/rm` | Remove a song by its number in the queue; 0 skips the current song |
 | `/clear`, `/shuffle` | `/clean`, `/mix` | |
 | `/join`, `/leave` | `/j`, `/hop-in`, `/quit`, `/dip` | |
+| `/list <folder>` | `/ls` | List the songs in a folder on the server |
+| `/fortnite` | | Queue the Fortnite OG music |
+| `/w` | | Show one of the pictures in the server's `w` folder |
 | `/help` | `/h`, `/commands` | |
 
 It plays to everyone in its voice channel as Opus in stereo at 192 kbit/s, as loud as each of
-them wants it (right-click it). It leaves once nobody's been with it for ten minutes.
+them wants it (right-click it; a quarter unless they choose otherwise). It leaves once nobody's
+been with it for ten minutes. Clicking it shows what it plays.
+
+When there's a bot, the channel list starts with `music`, a text channel where its commands
+are at home and that also finds songs, albums, playlists and artists on Spotify, to queue with
+a click.
+
+Songs on the server are in `media` in its data folder: `/play ./name` plays a file found by
+its name, `/play /folder` all those in a folder. The pictures for `/w` are in `w`, and
+`KOEYO_PICTURES_TITLE` is what they're called.
 
 It plays from a Spotify Premium account, with [librespot](https://github.com/librespot-org/librespot).
 The server finds the account in `spotify/credentials.json` in its data folder, as librespot
 keeps it (librespot's `--cache` folder, after logging in once), and there's no bot without it.
 Links to other music services are turned into Spotify's by [MusicLink](https://musiclink.one), with
 the key in `KOEYO_MUSICLINK_KEY`; without one, the bot only takes Spotify's links.
-`KOEYO_BOT_NAME` is what the bot is called (`kun-bot` unless it's set).
+`KOEYO_BOT_NAME` is what the bot is called (`kun-bot` unless it's set). Finding more than
+songs in the music channel takes a Spotify app (developer.spotify.com): its id and secret,
+`{"client_id": "…", "client_secret": "…"}`, in `spotify/app.json` there.
 
 ## Running it
 
@@ -150,13 +184,13 @@ has little to do: ten at 20 Mbit/s each took 18 % of one core of an ARM server.
 `sudo cat /etc/koeyo/server.env` shows the sign-up password, for those who may have an account.
 To change it, edit that file and restart the server. Accounts that exist aren't affected.
 
-For the server's picture and the music bot:
+For the owner, the GIFs and the music bot:
 
 ```sh
-sudo install -o koeyo -m 600 icon.webp /var/lib/koeyo/
+printf '%s\n' KOEYO_OWNER=… KOEYO_KLIPY_KEY=… KOEYO_MUSICLINK_KEY=… | sudo tee -a /etc/koeyo/server.env > /dev/null
 sudo install -d -o koeyo -m 700 /var/lib/koeyo/spotify
-sudo install -o koeyo -m 600 credentials.json /var/lib/koeyo/spotify/
-echo "KOEYO_MUSICLINK_KEY=…" | sudo tee -a /etc/koeyo/server.env > /dev/null
+sudo install -o koeyo -m 600 credentials.json app.json /var/lib/koeyo/spotify/
+sudo cp -r media w /var/lib/koeyo/ && sudo chown -R koeyo: /var/lib/koeyo/media /var/lib/koeyo/w
 sudo systemctl restart koeyo-server
 ```
 
@@ -181,7 +215,8 @@ server's fingerprint. nginx serves it from `/var/www/koeyo`. Clients connect to
 `koeyo-app.rustychads.com`, whose DNS record has to be "DNS only" at Cloudflare: its proxy
 doesn't pass on what they send. The website's may be proxied.
 
-To publish a new version of the page or the client, from Git Bash on Windows (with Node.js):
+To publish a new version of the page or the client, from Git Bash on Windows (with Node.js, and
+[NSIS](https://nsis.sourceforge.io) for the installer: `winget install NSIS.NSIS`):
 
 ```sh
 website/publish.sh             # or with --dry-run, to only have it in target/website

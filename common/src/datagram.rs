@@ -25,6 +25,8 @@ pub enum Kind {
     /// A [`crate::sound::Packet`] of the music that the server's bot plays, for everyone in the
     /// channel.
     Music,
+    /// Goes back to whoever sent it, which tells how long that takes.
+    Ping,
 }
 
 /// The bytes before what's in it.
@@ -63,6 +65,7 @@ pub fn open(datagram: &Bytes) -> Option<(Kind, SessionId, Bytes)> {
         4 => Kind::Report,
         5 => Kind::Missing,
         6 => Kind::Music,
+        7 => Kind::Ping,
         _ => return None,
     };
     let from = SessionId(u16::from_le_bytes([a, b]));
@@ -76,7 +79,7 @@ mod tests {
     #[test]
     fn datagrams_arrive_as_sent() {
         use Kind::*;
-        let kinds = [Voice, Video, Sound, Clock, Report, Missing, Music];
+        let kinds = [Voice, Video, Sound, Clock, Report, Missing, Music, Ping];
         for (kind, from) in kinds.into_iter().zip((700..).map(SessionId)) {
             let datagram = encode(kind, from, &(7u32, "hi"));
             let (seen, who, content) = open(&datagram).unwrap();
@@ -84,7 +87,7 @@ mod tests {
             assert_eq!(decode(&content), Some((7u32, String::from("hi"))));
             assert_eq!(decode::<(u32, String)>(&content[..2]), None);
         }
-        for nonsense in [&b""[..], b"\0\0", b"\x07\0\0\0"] {
+        for nonsense in [&b""[..], b"\0\0", b"\x08\0\0\0"] {
             assert_eq!(open(&Bytes::from_static(nonsense)), None);
         }
     }

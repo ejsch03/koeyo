@@ -16,6 +16,9 @@ pub enum Verb {
     Remove,
     Shuffle,
     Help,
+    Fortnite,
+    List,
+    Picture,
 }
 
 struct Spec {
@@ -27,7 +30,7 @@ struct Spec {
     about: &'static str,
 }
 
-const SPECS: [Spec; 12] = [
+const SPECS: [Spec; 15] = [
     Spec {
         verb: Verb::Join,
         name: "join",
@@ -106,6 +109,27 @@ const SPECS: [Spec; 12] = [
         about: "Shuffle the queue",
     },
     Spec {
+        verb: Verb::Fortnite,
+        name: "fortnite",
+        aliases: &[],
+        takes: None,
+        about: "Queue the Fortnite OG music",
+    },
+    Spec {
+        verb: Verb::List,
+        name: "list",
+        aliases: &["ls"],
+        takes: Some("folder"),
+        about: "List the songs in a local folder",
+    },
+    Spec {
+        verb: Verb::Picture,
+        name: "w",
+        aliases: &[],
+        takes: None,
+        about: "Random suhj love",
+    },
+    Spec {
         verb: Verb::Help,
         name: "help",
         aliases: &["h", "commands"],
@@ -145,6 +169,11 @@ pub fn list() -> Vec<proto::Command> {
 }
 
 /// How a command is used, as the bot says it.
+/// What a command is called.
+pub fn name(verb: Verb) -> &'static str {
+    SPECS.iter().find(|spec| spec.verb == verb).expect("all are there").name
+}
+
 pub fn usage(verb: Verb) -> String {
     let spec = SPECS.iter().find(|spec| spec.verb == verb).expect("all are there");
     let takes = spec.takes.map(|takes| format!(" <{takes}>")).unwrap_or_default();

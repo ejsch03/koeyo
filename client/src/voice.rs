@@ -116,6 +116,11 @@ impl Voice {
         }
     }
 
+    /// The user's session, while they're in a voice channel.
+    pub fn in_channel(&self) -> Option<SessionId> {
+        self.here().and(self.me)
+    }
+
     /// Where the user is.
     fn here(&self) -> Option<ChannelId> {
         Some(self.members.get(&self.me?)?.channel)
@@ -599,6 +604,14 @@ fn find(side: Side, id: Option<&str>) -> Result<Device> {
         Side::Speakers => "The speakers you chose aren't connected",
     })
 }
+
+/// The speakers with that id, or the system's choice.
+pub fn speakers(id: Option<&str>) -> Result<Device> {
+    find(Side::Speakers, id)
+}
+
+/// What the voice of those who talk is sent at, in kilobits per second.
+pub const KBPS: u32 = talk::BITRATE / 1000;
 
 /// The microphones, or the speakers, that there are: their ids and names. Takes a while.
 pub fn devices(microphones: bool) -> Vec<(String, String)> {

@@ -1,15 +1,17 @@
 //! Songs from Spotify, by way of librespot, as a user with Premium: what kun-bot does.
 
 use super::{
-    Finding, Found, Library, Song, Sorry,
+    Covers, Finding, Found, Library, Looking, Song, Sorry,
+    web::Web,
     links::{Query, parse_query},
     musiclink::MusicLink,
     tape::{Sample, Tape},
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, stream};
+use koeyo_common::proto::{Music, PictureId};
 use librespot_core::{
-    Session, SessionConfig, SpotifyId, SpotifyUri, cache::Cache,
+    FileId, Session, SessionConfig, SpotifyId, SpotifyUri, cache::Cache,
 };
 use librespot_metadata::{Album, Metadata, Playlist, Track};
 use librespot_playback::{
@@ -54,11 +56,14 @@ struct Inner {
     session: Mutex<Option<Session>>,
     dry: AtomicU32,
     musiclink: Option<MusicLink>,
+    /// For searching for more than songs, if there's an app.
+    web: Option<Web>,
 }
 
 impl Spotify {
     /// Logs in with the credentials that librespot keeps in `folder` (`credentials.json`), once
     /// it's needed. Links from other services are converted with a MusicLink key, if there's one.
+    /// The music channel searches with a Spotify app's id and secret, from `app.json` there.
     pub fn new(folder: &Path, musiclink_key: Option<String>) -> Result<Self> {
         // librespot doesn't say which cryptography it uses, which those that use the same
         // library differently need to know.
@@ -68,12 +73,23 @@ impl Spotify {
             bail!("there are no credentials in {}", folder.join("credentials.json").display());
         }
         let musiclink = musiclink_key.map(MusicLink::new).transpose()?;
+        let app = folder.join("app.json");
+        let web = match app.exists() {
+            true => Some(Web::from_file(&app).with_context(|| format!("can't read {}", app.display()))?),
+            false => None,
+        };
         Ok(Self(Arc::new(Inner {
             cache,
             session: Mutex::default(),
             dry: AtomicU32::new(0),
             musiclink,
+            web,
         })))
+    }
+
+    /// Whether the music channel can search for more than songs.
+    pub fn has_app(&self) -> bool {
+        self.0.web.is_some()
     }
 
     /// A session that works, as far as anyone can tell.
@@ -270,6 +286,48 @@ impl Library for Spotify {
         }
         tape
     }
+
+    fn search<'a>(&'a self, words: &'a str, covers: &'a Covers) -> Looking<'a, Vec<Music>> {
+        Box::pin(async move {
+            match &self.0.web {
+                Some(web) => web.search(words, covers).await,
+                None => {
+                    // Songs only, as the bot finds them.
+                    let found = self.search(words).await?;
+                    let songs = found.songs.into_iter().map(|song| super::listed(&song, None));
+                    Ok(songs.collect())
+                }
+            }
+        })
+    }
+
+    fn browse<'a>(&'a self, uri: &'a str, covers: &'a Covers) -> Looking<'a, (Music, Vec<Music>)> {
+        Box::pin(async move {
+            let web = self.0.web.as_ref().ok_or_else(|| Sorry("I can only find songs here.".into()))?;
+            web.browse(uri, covers).await
+        })
+    }
+
+    fn cover<'a>(&'a self, song: &'a Song, covers: &'a Covers) -> Looking<'a, PictureId> {
+        Box::pin(async move {
+            let none = || Sorry(String::new());
+            let id = song.cover.as_deref().ok_or_else(none)?;
+            if let Some(known) = covers.known(id) {
+                return Ok(known);
+            }
+            let file = FileId::from_raw(&hex(id).ok_or_else(none)?);
+            let session = self.working().await?;
+            let content = session.spclient().get_image(&file).await.map_err(|_| none())?;
+            covers.keep_from(id, content.to_vec()).ok_or_else(none)
+        })
+    }
+}
+
+/// Bytes, from hexadecimal.
+fn hex(text: &str) -> Option<Vec<u8>> {
+    let digits = text.as_bytes().chunks(2);
+    let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
+    digits.map(byte).collect()
 }
 
 /// A song, unless it's something else.
@@ -281,6 +339,7 @@ fn song(track: &Track) -> Option<Song> {
         artist: track.artists.first().map(|artist| artist.name.clone()),
         length: Duration::from_millis(track.duration.max(0) as u64),
         link: Some(format!("https://open.spotify.com/track/{id}")),
+        cover: track.album.covers.iter().min_by_key(|cover| cover.width).and_then(|cover| cover.id.to_base16().ok()),
     })
 }
 

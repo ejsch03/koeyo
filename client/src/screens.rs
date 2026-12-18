@@ -241,7 +241,7 @@ impl Screens {
                     share.report(from, &report);
                 }
             }
-            Kind::Voice | Kind::Music => {}
+            Kind::Voice | Kind::Music | Kind::Ping => {}
         }
     }
 }

@@ -1,0 +1,1025 @@
+// Messages, and what's typed.
+
+import { Theme, Avatar, BotBadge, Icon, Icons, MenuLine, Sheet, Tip, Tips } from "parts.slint";
+
+export struct FileRow {
+    id: int,
+    name: string,
+    size: string,
+    // Pictures show: where among Talk.images, once it's loaded (-1 until then), and how big.
+    image: bool,
+    slot: int,
+    width: length,
+    height: length,
+}
+
+export struct ReactionRow {
+    emoji: string,
+    count: int,
+    mine: bool,
+    who: string,
+}
+
+export struct CommandRow {
+    name: string,
+    takes: string,
+    about: string,
+}
+
+export struct MessageRow {
+    id: int,
+    author: string,
+    initial: string,
+    color: color,
+    picture: image,
+    bot: bool,
+    time: string,
+    // Not empty on the first message of a day.
+    day: string,
+    // Whether it starts a group, so the author shows.
+    first: bool,
+    text: styled-text,
+    has-text: bool,
+    // Whether the user may remove it, and whether it's for them: it answers them.
+    can-delete: bool,
+    for-me: bool,
+    // What it answers.
+    reply: bool,
+    reply-author: string,
+    reply-initial: string,
+    reply-color: color,
+    reply-picture: image,
+    reply-text: string,
+    // Who used which of the bot's commands, which it answers.
+    asked: string,
+    asked-command: string,
+    asked-initial: string,
+    asked-color: color,
+    asked-picture: image,
+    // What a bot shows.
+    card: bool,
+    // 0: plain, 1: good, 2: bad.
+    card-tone: int,
+    card-picture: image,
+    card-title: string,
+    card-lines: styled-text,
+    card-has-lines: bool,
+    card-footer: string,
+    files: [FileRow],
+    reactions: [ReactionRow],
+}
+
+// A file that's being sent with the next message.
+export struct Pending {
+    tag: int,
+    name: string,
+    size: string,
+    slot: int,
+    done: bool,
+    failed: bool,
+}
+
+export struct GifRow {
+    slot: int,
+    title: string,
+    width: length,
+    height: length,
+}
+
+export global Talk {
+    // Every picture that shows, by its slot. Those that move change.
+    in property <[image]> images;
+    in property <string> replying;
+    in property <[Pending]> pending;
+    in property <[GifRow]> gifs;
+    in property <string> gifs-note;
+    in property <bool> gifs-busy;
+    in-out property <bool> gifs-shown;
+    callback reply(int);
+    callback react(int, string);
+    callback delete(int);
+    callback copy(int);
+    callback open-file(int);
+    callback save-file(int);
+    callback attach();
+    callback unattach(int);
+    callback cancel-reply();
+    // Ctrl+V: whether it was a picture, which is attached.
+    callback paste() -> bool;
+    callback find-gifs(string);
+    callback send-gif(int);
+    // What's typed while nothing else takes it: whether it goes to the message.
+    pure callback is-typing(string) -> bool;
+}
+
+// The emoji that are offered first.
+export global Emoji {
+    out property <[string]> quick: ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👀"];
+    out property <[string]> all: [
+        "👍", "👎", "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💯", "🔥",
+        "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "😉", "😊", "😇",
+        "🥰", "😍", "🤩", "😘", "😋", "😛", "😜", "🤪", "🤔", "🤨", "😐", "😑",
+        "😶", "🙄", "😏", "😬", "😮", "😯", "😲", "😳", "🥺", "😢", "😭", "😤",
+        "😠", "😡", "🤯", "😱", "😴", "🤤", "🤢", "🤮", "🥳", "😎", "🤓", "🧐",
+        "👀", "🙏", "👏", "🙌", "👋", "🤝", "✌️", "🤞", "🤙", "💪", "🫡", "🤷",
+        "🎉", "🎊", "✨", "⭐", "🌟", "💀", "👻", "🤖", "👽", "💩", "🐐", "🐸",
+        "🍕", "🍔", "🍺", "☕", "🎮", "🎵", "🎶", "🏆", "✅", "❌", "⚠️", "❓",
+    ];
+}
+
+component DayLine inherits HorizontalLayout {
+    in property <string> day;
+
+    padding: 20px;
+    padding-bottom: 6px;
+    spacing: 12px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Rectangle { height: 1px; background: Theme.line; }
+    }
+    Text { text: root.day; color: Theme.faint; font-size: 12px; font-weight: 600; }
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Rectangle { height: 1px; background: Theme.line; }
+    }
+}
+
+// The line from the avatar up to what a message answers.
+component Elbow inherits Path {
+    width: 34px;
+    height: 12px;
+    viewbox-width: 34;
+    viewbox-height: 12;
+    commands: "M 2 12 L 2 7 Q 2 1 8 1 L 34 1";
+    stroke: Theme.line.brighter(30%);
+    stroke-width: 2px;
+}
+
+// Above an answer: who and what.
+component Answered inherits HorizontalLayout {
+    in property <string> author;
+    in property <string> initial;
+    in property <color> tint;
+    in property <image> picture;
+    in property <string> text;
+    in property <string> command;
+
+    height: 20px;
+    padding-left: 38px;
+    spacing: 6px;
+    VerticalLayout {
+        alignment: end;
+        Elbow { }
+    }
+    VerticalLayout {
+        alignment: center;
+        Avatar { size: 16px; corner: 8px; picture: root.picture; initial: root.initial; tint: root.tint; }
+    }
+    if root.author == "": Text {
+        text: "That message was removed.";
+        color: Theme.faint;
+        font-size: 12px;
+        font-italic: true;
+        vertical-alignment: center;
+    }
+    if root.author != "": Text {
+        text: root.command != "" ? root.author : "@" + root.author;
+        color: root.tint;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+    if root.command != "": Text { text: "used"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+    if root.command != "": VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 17px;
+            width: chip.preferred-width + 10px;
+            border-radius: 4px;
+            background: Theme.accent.with-alpha(20%);
+            chip := Text { text: "/" + root.command; color: Theme.accent; font-size: 12px; font-weight: 600; }
+        }
+    }
+    if root.command == "" && root.author != "": Text {
+        text: root.text;
+        color: Theme.dim;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+    Rectangle { horizontal-stretch: root.command != "" ? 1 : 0; }
+}
+
+// What a bot shows.
+component Card inherits Rectangle {
+    in property <int> tone;
+    in property <image> picture;
+    in property <string> title;
+    in property <styled-text> lines;
+    in property <string> footer;
+    in property <bool> has-lines;
+    callback link-clicked(string);
+
+    border-radius: 6px;
+    background: Theme.light ? Theme.panel.darker(3%) : Theme.panel.darker(18%);
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    Rectangle {
+        x: 0px;
+        width: 4px;
+        background: root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.accent : Theme.faint;
+    }
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        padding-right: 16px;
+        VerticalLayout {
+            spacing: 8px;
+            if root.title != "" || root.picture.width > 0: HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                if root.picture.width > 0: Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 5px;
+                    clip: true;
+                    Image { width: 24px; height: 24px; source: root.picture; image-fit: cover; }
+                }
+                if root.title != "": Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            if root.has-lines: StyledText {
+                text: root.lines;
+                default-color: Theme.text;
+                default-font-size: 14px;
+                link-color: Theme.accent;
+                link-clicked(link) => { root.link-clicked(link); }
+            }
+            if root.footer != "": Text {
+                text: root.footer;
+                color: Theme.dim;
+                font-size: 11px;
+                font-weight: 600;
+            }
+        }
+    }
+}
+
+// A picture that was sent, or a file to save.
+component FileItem inherits Rectangle {
+    in property <FileRow> file;
+    callback open;
+    callback save;
+
+    width: file.image ? file.width : 320px;
+    height: file.image ? file.height : 58px;
+    border-radius: 8px;
+    clip: true;
+    background: file.image ? (file.slot < 0 ? Theme.raised : transparent) : Theme.panel;
+    border-width: file.image ? 0px : 1px;
+    border-color: Theme.line;
+    if root.file.image: Image {
+        width: 100%;
+        height: 100%;
+        source: Talk.images[root.file.slot];
+        image-fit: cover;
+    }
+    if root.file.image: Tip {
+        tip: "Open " + root.file.name;
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+    if !root.file.image: HorizontalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 30px;
+                height: 36px;
+                border-radius: 4px;
+                background: Theme.accent.with-alpha(18%);
+                Text { text: "📄"; font-size: 16px; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 120px;
+            Text { text: root.file.name; color: Theme.accent; font-size: 14px; overflow: elide; }
+            Text { text: root.file.size; color: Theme.faint; font-size: 11px; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                border-radius: 7px;
+                background: save.has-hover ? Theme.raised : transparent;
+                save := Tip {
+                    tip: "Save " + root.file.name;
+                    mouse-cursor: pointer;
+                    clicked => { root.save(); }
+                }
+                Icon { icon: Icons.download; tint: save.has-hover ? Theme.text : Theme.dim; }
+            }
+        }
+    }
+}
+
+component ReactionPill inherits Rectangle {
+    in property <ReactionRow> reaction;
+    callback toggled;
+
+    height: 26px;
+    width: row.preferred-width + 14px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: reaction.mine ? Theme.accent : touch.has-hover ? Theme.line.brighter(30%) : transparent;
+    background: reaction.mine ? Theme.accent.with-alpha(18%) : Theme.raised.with-alpha(70%);
+    touch := Tip {
+        tip: root.reaction.who;
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        Text { text: root.reaction.emoji; font-size: 14px; vertical-alignment: center; }
+        Text {
+            text: root.reaction.count;
+            color: root.reaction.mine ? Theme.accent : Theme.dim;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A small square button on a message.
+component ToolButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> glyph;
+    in property <string> tip;
+    in property <bool> danger;
+    callback clicked;
+
+    width: 30px;
+    height: 28px;
+    border-radius: 6px;
+    background: touch.has-hover ? Theme.raised : transparent;
+    touch := Tip {
+        tip: root.tip;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.icon != "": Icon {
+        icon: root.icon;
+        tint: root.danger ? Theme.danger : touch.has-hover ? Theme.text : Theme.dim;
+    }
+    if root.glyph != "": Text { text: root.glyph; font-size: 15px; }
+}
+
+// All emoji, to react with.
+component EmojiGrid inherits Rectangle {
+    callback picked(string);
+
+    width: 8 * 34px + 16px;
+    height: 12 * 34px / 2 + 16px;
+    border-radius: 10px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: Theme.shadow;
+    Flickable {
+        x: 8px;
+        y: 8px;
+        width: parent.width - 16px;
+        height: parent.height - 16px;
+        content-height: ceil(Emoji.all.length / 8) * 34px;
+        for emoji[i] in Emoji.all: Rectangle {
+            x: mod(i, 8) * 34px;
+            y: floor(i / 8) * 34px;
+            width: 34px;
+            height: 34px;
+            border-radius: 6px;
+            background: pick.has-hover ? Theme.raised : transparent;
+            pick := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.picked(emoji); }
+            }
+            Text { text: emoji; font-size: 20px; }
+        }
+    }
+}
+
+export component MessageItem inherits Rectangle {
+    in property <MessageRow> message;
+    callback link-clicked(string);
+
+    private property <bool> hovered: touch.has-hover || tools-touch.has-hover || menu-open;
+    private property <bool> menu-open;
+    private property <length> emojis-x;
+    private property <length> emojis-y;
+
+    VerticalLayout {
+        if root.message.day != "": DayLine { day: root.message.day; }
+        Rectangle {
+            background: root.message.for-me ? Theme.mention.with-alpha(root.hovered ? 16% : 10%) : root.hovered ? Theme.panel.with-alpha(70%) : transparent;
+            if root.message.for-me: Rectangle { x: 0px; width: 2px; background: Theme.mention; }
+            // Right-clicked: what can be done with it. (A menu area takes the click before the
+            // text does, which takes all the others.)
+            ContextMenuArea {
+                Menu {
+                    Menu {
+                        title: "Add reaction";
+                        for emoji in Emoji.quick: MenuItem {
+                            title: emoji;
+                            activated => { Talk.react(root.message.id, emoji); }
+                        }
+                    }
+                    MenuItem {
+                        title: "Reply";
+                        activated => { Talk.reply(root.message.id); }
+                    }
+                    if root.message.has-text || root.message.card: MenuItem {
+                        title: "Copy text";
+                        activated => { Talk.copy(root.message.id); }
+                    }
+                    if root.message.can-delete: MenuSeparator { }
+                    if root.message.can-delete: MenuItem {
+                        title: "Delete message";
+                        activated => { Talk.delete(root.message.id); }
+                    }
+                }
+                // Around what's in it, to know it's hovered even where the text is.
+                touch := TouchArea {
+                    VerticalLayout {
+                        padding-top: root.message.first || root.message.reply || root.message.asked != "" ? 8px : 1px;
+                        padding-bottom: 2px;
+                        if root.message.reply: Answered {
+                            author: root.message.reply-author;
+                            initial: root.message.reply-initial;
+                            tint: root.message.reply-color;
+                            picture: root.message.reply-picture;
+                            text: root.message.reply-text;
+                        }
+                        if root.message.asked != "": Answered {
+                            author: root.message.asked;
+                            initial: root.message.asked-initial;
+                            tint: root.message.asked-color;
+                            picture: root.message.asked-picture;
+                            command: root.message.asked-command;
+                        }
+                        HorizontalLayout {
+                            padding-left: 20px;
+                            padding-right: 28px;
+                            spacing: 14px;
+                            VerticalLayout {
+                                width: 38px;
+                                alignment: start;
+                                if root.message.first || root.message.reply || root.message.asked != "": Avatar {
+                                    size: 38px;
+                                    corner: 19px;
+                                    picture: root.message.picture;
+                                    initial: root.message.initial;
+                                    tint: root.message.color;
+                                }
+                                if !root.message.first && !root.message.reply && root.message.asked == "": Text {
+                                    height: 22px;
+                                    text: root.hovered ? root.message.time : "";
+                                    color: Theme.faint;
+                                    font-size: 11px;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 4px;
+                                if root.message.first || root.message.reply || root.message.asked != "": HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Text {
+                                        text: root.message.author;
+                                        color: root.message.color;
+                                        font-weight: 600;
+                                        font-size: 15px;
+                                    }
+                                    if root.message.bot: VerticalLayout {
+                                        alignment: center;
+                                        BotBadge { }
+                                    }
+                                    Text {
+                                        text: root.message.time;
+                                        color: Theme.faint;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if root.message.has-text: StyledText {
+                                    text: root.message.text;
+                                    default-color: Theme.text;
+                                    default-font-size: 15px;
+                                    link-color: Theme.accent;
+                                    selectable: true;
+                                    link-clicked(link) => { root.link-clicked(link); }
+                                }
+                                if root.message.card: HorizontalLayout {
+                                    alignment: start;
+                                    Card {
+                                        max-width: 520px;
+                                        tone: root.message.card-tone;
+                                        picture: root.message.card-picture;
+                                        title: root.message.card-title;
+                                        lines: root.message.card-lines;
+                                        has-lines: root.message.card-has-lines;
+                                        footer: root.message.card-footer;
+                                        link-clicked(link) => { root.link-clicked(link); }
+                                    }
+                                }
+                                for file in root.message.files: HorizontalLayout {
+                                    alignment: start;
+                                    FileItem {
+                                        file: file;
+                                        open => { Talk.open-file(file.id); }
+                                        save => { Talk.save-file(file.id); }
+                                    }
+                                }
+                                if root.message.reactions.length > 0: HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 4px;
+                                    padding-top: 2px;
+                                    for reaction in root.message.reactions: ReactionPill {
+                                        reaction: reaction;
+                                        toggled => { Talk.react(root.message.id, reaction.emoji); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // What can be done with it, while it's hovered.
+            Rectangle {
+                visible: root.hovered;
+                x: parent.width - self.width - 20px;
+                y: -14px;
+                width: tools.preferred-width + 8px;
+                height: 34px;
+                border-radius: 8px;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.line;
+                drop-shadow-blur: 8px;
+                drop-shadow-color: Theme.shadow;
+                tools-touch := TouchArea { }
+                tools := HorizontalLayout {
+                    padding: 3px;
+                    alignment: center;
+                    for emoji in [Emoji.quick[0], Emoji.quick[1], Emoji.quick[2]]: ToolButton {
+                        glyph: emoji;
+                        tip: "React with " + emoji;
+                        clicked => { Talk.react(root.message.id, emoji); }
+                    }
+                    ToolButton {
+                        icon: Icons.smile;
+                        tip: "Add a reaction";
+                        clicked => {
+                            root.emojis-x = root.width - 340px;
+                            root.emojis-y = 20px;
+                            root.menu-open = true;
+                            emojis.show();
+                        }
+                    }
+                    ToolButton {
+                        icon: Icons.reply;
+                        tip: "Reply";
+                        clicked => { Talk.reply(root.message.id); }
+                    }
+                    if root.message.can-delete: ToolButton {
+                        icon: Icons.trash;
+                        tip: "Delete message";
+                        danger: true;
+                        clicked => { Talk.delete(root.message.id); }
+                    }
+                }
+            }
+        }
+    }
+
+    emojis := PopupWindow {
+        x: root.emojis-x;
+        y: root.emojis-y;
+        close-policy: close-on-click-outside;
+        changed visible => { if (!self.visible) { root.menu-open = false; } }
+        EmojiGrid {
+            picked(emoji) => {
+                Talk.react(root.message.id, emoji);
+                emojis.close();
+            }
+        }
+    }
+}
+
+// Where GIFs are looked for.
+component GifPicker inherits Rectangle {
+    callback picked;
+
+    width: 440px;
+    height: 420px;
+    border-radius: 12px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    drop-shadow-blur: 22px;
+    drop-shadow-color: Theme.shadow;
+    clip: true;
+
+    public function focus-search() { search.focus(); }
+    // What's popular shows until something is looked for.
+    init => {
+        Talk.find-gifs("");
+        search.focus();
+    }
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Rectangle {
+            height: 38px;
+            border-radius: 8px;
+            background: Theme.base;
+            border-width: 1px;
+            border-color: search.has-focus ? Theme.accent : Theme.line;
+            if search.text == "": Text {
+                x: 12px;
+                height: 100%;
+                vertical-alignment: center;
+                text: "Search KLIPY";
+                color: Theme.faint;
+                font-size: 14px;
+            }
+            search := TextInput {
+                x: 12px;
+                width: parent.width - 24px;
+                height: 100%;
+                vertical-alignment: center;
+                single-line: true;
+                color: Theme.text;
+                font-size: 14px;
+                accessible-label: "Search KLIPY";
+                edited => { searching.restart(); }
+                accepted => { Talk.find-gifs(self.text); }
+            }
+            searching := Timer {
+                interval: 350ms;
+                running: false;
+                triggered => {
+                    self.running = false;
+                    Talk.find-gifs(search.text);
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            if Talk.gifs-note != "": Text {
+                text: Talk.gifs-note;
+                color: Theme.faint;
+                font-size: 13px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            Flickable {
+                content-height: ceil(Talk.gifs.length / 3) * 108px;
+                for gif[i] in Talk.gifs: Rectangle {
+                    x: mod(i, 3) * 140px;
+                    y: floor(i / 3) * 108px;
+                    width: 136px;
+                    height: 104px;
+                    border-radius: 6px;
+                    clip: true;
+                    background: Theme.raised;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: Talk.images[gif.slot];
+                        image-fit: cover;
+                    }
+                    Rectangle {
+                        border-radius: 6px;
+                        border-width: send.has-hover ? 2px : 0px;
+                        border-color: Theme.accent;
+                    }
+                    send := Tip {
+                        tip: gif.title;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            Talk.send-gif(i);
+                            root.picked();
+                        }
+                    }
+                }
+            }
+        }
+        Text {
+            text: "Powered by KLIPY";
+            color: Theme.faint;
+            font-size: 10px;
+            font-weight: 600;
+            horizontal-alignment: right;
+        }
+    }
+}
+
+export component Composer inherits Rectangle {
+    in-out property <string> draft <=> input.text;
+    in property <string> placeholder;
+    // Commands that what's typed may become.
+    in property <[CommandRow]> suggestions;
+    callback post(string) -> bool;
+    callback edited(string);
+    // What's typed once it's the command with this index.
+    callback complete(int) -> string;
+
+    private property <length> extra: (Talk.replying != "" ? 34px : 0px) + (Talk.pending.length > 0 ? 64px : 0px);
+    height: clamp(input.preferred-height + 24px, 46px, 190px) + extra;
+
+    public function focus-text() { input.focus(); }
+    public function paste-text() {
+        input.focus();
+        input.paste();
+    }
+    // Something typed while the box didn't have the focus.
+    public function type(text: string) {
+        input.text += text;
+        input.set-selection-offsets(input.text.character-count + 64, input.text.character-count + 64);
+        input.focus();
+        root.edited(input.text);
+    }
+    function take(index: int) {
+        input.text = root.complete(index);
+        // (Commands are ASCII, so that many bytes as well.)
+        input.set-selection-offsets(input.text.character-count, input.text.character-count);
+        input.focus();
+    }
+
+    if root.suggestions.length > 0 && input.has-focus: Rectangle {
+        y: -self.height - 6px;
+        height: list.preferred-height;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.line;
+        background: Theme.panel;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: Theme.shadow;
+        list := VerticalLayout {
+            padding: 6px;
+            HorizontalLayout {
+                padding-left: 10px;
+                Text {
+                    text: "Commands · Tab picks the first";
+                    color: Theme.faint;
+                    font-size: 11px;
+                    font-weight: 600;
+                    height: 22px;
+                    vertical-alignment: center;
+                }
+            }
+            for command[i] in root.suggestions: Rectangle {
+                height: 32px;
+                border-radius: 7px;
+                background: pick.has-hover || i == 0 ? Theme.raised : transparent;
+                pick := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.take(i); }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+                    Text {
+                        text: "/" + command.name + (command.takes != "" ? " <" + command.takes + ">" : "");
+                        color: Theme.text;
+                        font-size: 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: command.about;
+                        color: Theme.dim;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+            }
+        }
+    }
+
+    if Talk.gifs-shown: GifPicker {
+        x: parent.width - self.width;
+        y: -self.height - 8px;
+        picked => { Talk.gifs-shown = false; }
+        init => { self.focus-search(); }
+    }
+
+    box := Rectangle {
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: input.has-focus ? Theme.accent.with-alpha(60%) : Theme.line;
+        background: Theme.panel;
+        clip: true;
+
+        VerticalLayout {
+            if Talk.replying != "": Rectangle {
+                height: 34px;
+                background: Theme.raised.with-alpha(60%);
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 8px;
+                    spacing: 4px;
+                    Text { text: "Replying to"; color: Theme.dim; font-size: 13px; vertical-alignment: center; }
+                    Text {
+                        text: Talk.replying;
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ToolButton {
+                            icon: Icons.cross;
+                            tip: "Don't reply";
+                            clicked => { Talk.cancel-reply(); }
+                        }
+                    }
+                }
+            }
+            if Talk.pending.length > 0: HorizontalLayout {
+                height: 64px;
+                padding: 8px;
+                padding-left: 12px;
+                spacing: 8px;
+                alignment: start;
+                for file in Talk.pending: Rectangle {
+                    width: file.slot >= 0 ? 48px : 180px;
+                    height: 48px;
+                    border-radius: 8px;
+                    background: Theme.raised;
+                    clip: true;
+                    border-width: file.failed ? 1px : 0px;
+                    border-color: Theme.danger;
+                    if file.slot >= 0: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: Talk.images[file.slot];
+                        image-fit: cover;
+                    }
+                    if file.slot < 0: HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 30px;
+                        Text {
+                            text: file.name;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                    if !file.done && !file.failed: Rectangle {
+                        background: Theme.base.with-alpha(45%);
+                        Text { text: "…"; color: Theme.text; font-size: 16px; }
+                    }
+                    Rectangle {
+                        x: parent.width - 22px;
+                        y: 2px;
+                        width: 20px;
+                        height: 20px;
+                        border-radius: 10px;
+                        background: remove.has-hover ? Theme.danger : Theme.base.with-alpha(80%);
+                        remove := Tip {
+                            tip: file.failed ? "It couldn't be sent: remove it" : "Remove " + file.name;
+                            mouse-cursor: pointer;
+                            clicked => { Talk.unattach(file.tag); }
+                        }
+                        Icon { width: 12px; height: 12px; icon: Icons.cross; tint: Theme.text; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                spacing: 4px;
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 7px;
+                    ToolButton {
+                        width: 32px;
+                        height: 32px;
+                        icon: Icons.plus;
+                        tip: "Attach files";
+                        clicked => { Talk.attach(); }
+                    }
+                }
+                flick := Flickable {
+                    horizontal-stretch: 1;
+
+                    min-height: 22px;
+                    content-height: max(input.preferred-height + 24px, self.height);
+                    input := TextInput {
+                        y: 12px;
+                        width: flick.width - 8px;
+                        height: max(self.preferred-height, flick.height - 24px);
+                        single-line: false;
+                        wrap: word-wrap;
+                        color: Theme.text;
+                        font-size: 15px;
+                        selection-background-color: Theme.accent.with-alpha(45%);
+                        accessible-label: root.placeholder;
+                        edited => { root.edited(self.text); }
+                        key-pressed(event) => {
+                            if (event.text == Key.Tab && root.suggestions.length > 0) {
+                                root.take(0);
+                                return accept;
+                            }
+                            if (event.text == "v" && event.modifiers.control && Talk.paste()) {
+                                return accept;
+                            }
+                            if (event.text == Key.Escape && Talk.replying != "") {
+                                Talk.cancel-reply();
+                                return accept;
+                            }
+                            // Shift+Enter starts a new line.
+                            if (event.text == Key.Return && !event.modifiers.shift) {
+                                if (root.post(self.text)) {
+                                    self.text = "";
+                                }
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                    if input.text == "": Text {
+                        x: 0px;
+                        y: 12px;
+                        width: flick.width - 8px;
+                        height: 22px;
+                        overflow: elide;
+                        text: root.placeholder;
+                        color: Theme.faint;
+                        font-size: 15px;
+                        vertical-alignment: center;
+                    }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 9px;
+                    Rectangle {
+                        width: 38px;
+                        height: 28px;
+                        border-radius: 6px;
+                        background: gif.has-hover || Talk.gifs-shown ? Theme.raised : transparent;
+                        gif := Tip {
+                            tip: "Send a GIF";
+                            mouse-cursor: pointer;
+                            clicked => {
+                                Talk.gifs-shown = !Talk.gifs-shown;
+                                if (Talk.gifs-shown && Talk.gifs.length == 0) { Talk.find-gifs(""); }
+                            }
+                        }
+                        Rectangle {
+                            width: 30px;
+                            height: 20px;
+                            border-radius: 4px;
+                            border-width: 1.5px;
+                            border-color: gif.has-hover || Talk.gifs-shown ? Theme.text : Theme.dim;
+                            Text {
+                                text: "GIF";
+                                color: gif.has-hover || Talk.gifs-shown ? Theme.text : Theme.dim;
+                                font-size: 10px;
+                                font-weight: 800;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

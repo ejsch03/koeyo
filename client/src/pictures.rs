@@ -39,19 +39,55 @@ pub struct Shape {
 /// In the voice channels.
 pub const MEMBER: Shape = Shape {
     size: 24.0,
-    corner: 8.0,
+    corner: 12.0,
 };
 
 /// Beside messages.
 pub const AUTHOR: Shape = Shape {
     size: 38.0,
-    corner: 12.0,
+    corner: 19.0,
 };
 
-/// The user's own, and the server's.
+/// Above answers: whose message it answers.
+pub const SMALL: Shape = Shape {
+    size: 16.0,
+    corner: 8.0,
+};
+
+/// On what the bot answers with.
+pub const CARD: Shape = Shape {
+    size: 24.0,
+    corner: 5.0,
+};
+
+/// The user's own, beside their name.
 pub const BADGE: Shape = Shape {
-    size: 28.0,
-    corner: 9.0,
+    size: 30.0,
+    corner: 15.0,
+};
+
+/// The server's, at the top.
+pub const ICON: Shape = Shape {
+    size: 30.0,
+    corner: 10.0,
+};
+
+/// In the list of who's on the server.
+pub const CROWD: Shape = Shape {
+    size: 32.0,
+    corner: 16.0,
+};
+
+/// Where someone's volume and more are.
+pub const PERSON: Shape = Shape {
+    size: 40.0,
+    corner: 20.0,
+};
+
+/// Album covers and such, which show with corners of their own.
+pub const COVER: Shape = Shape {
+    size: 84.0,
+    corner: 0.0,
 };
 
 /// The user's own, where it's chosen.
@@ -186,7 +222,8 @@ fn square(picture: DynamicImage) -> DynamicImage {
 fn shaped(picture: &RgbaImage, px: u32, corner: u32) -> SharedPixelBuffer<Rgba8Pixel> {
     let scaled = image::imageops::resize(picture, px, px, FilterType::Lanczos3);
     let mut shaped = SharedPixelBuffer::<Rgba8Pixel>::new(px, px);
-    let (size, corner) = (px as f32, corner as f32);
+    // (Rounded, a circle's corner may be more than half of an odd size.)
+    let (size, corner) = (px as f32, (corner as f32).min(px as f32 / 2.0));
     for (out, (x, y, pixel)) in shaped.make_mut_slice().iter_mut().zip(scaled.enumerate_pixels()) {
         let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
         // How far it is outside the circle of its corner, if it's in one.
@@ -329,7 +366,7 @@ mod tests {
 
         // Next time, it's there from the start.
         let mut again = Pictures::new(Some(folder.clone()));
-        assert_eq!(again.image(Some(id), BADGE).size().width, 28);
+        assert_eq!(again.image(Some(id), BADGE).size().width, 30);
         assert_eq!(again.wanted(), []);
         let _ = fs::remove_dir_all(&folder);
     }

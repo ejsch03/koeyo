@@ -2,6 +2,7 @@
 
 use crate::{
     Shared,
+    music::Music,
     stream::{Allowance, Stream},
 };
 use bytes::Bytes;
@@ -15,7 +16,7 @@ use koeyo_common::{
 };
 use quinn::Connection;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     convert::Infallible,
     future,
     sync::{Arc, Mutex, MutexGuard},
@@ -44,6 +45,8 @@ struct Sessions {
     latest: SessionId,
     /// The bot, if it's in a voice channel.
     bot: Option<Member>,
+    /// Since when there are people in each voice channel that has any. (The bot doesn't count.)
+    active: HashMap<ChannelId, Instant>,
 }
 
 struct Client {
@@ -79,27 +82,69 @@ pub struct Ears {
     pub live: broadcast::Receiver<Bytes>,
 }
 
+/// How it is in voice channels just when what's live begins for a client.
+pub struct Now {
+    pub in_voice: Vec<Member>,
+    /// The users who are connected.
+    pub online: HashSet<UserId>,
+    pub active: Vec<(ChannelId, u64)>,
+}
+
 impl Voice {
     fn sessions(&self) -> MutexGuard<'_, Sessions> {
         self.0.lock().unwrap()
     }
 
-    /// A user has another picture from now on.
-    pub fn set_picture(&self, shared: &Shared, who: UserId, picture: Option<PictureId>) {
+    /// Someone is as they are now from now on: everyone hears of it.
+    pub fn changed(&self, shared: &Shared, user: &User) {
         let mut sessions = self.sessions();
-        let mut changed = None;
         for client in sessions.all.values_mut() {
-            if client.user.id == who {
-                client.user.picture = picture;
+            if client.user.id == user.id {
+                client.user = user.clone();
                 if let Some(place) = &mut client.place {
-                    place.member.user.picture = picture;
+                    place.member.user = user.clone();
                 }
-                changed = Some(client.user.clone());
             }
         }
-        if let Some(user) = changed {
-            shared.tell_everyone(&ToClient::Changed(user));
+        if let Some(bot) = sessions.bot.as_mut().filter(|bot| bot.user.id == user.id) {
+            bot.user = user.clone();
         }
+        shared.tell_everyone(&ToClient::Changed(user.clone()));
+    }
+
+/// Takes everyone out of a voice channel, which is no more: the bot too.
+    pub fn close(&self, shared: &Shared, channel: ChannelId) {
+        let mut sessions = self.sessions();
+        let there = sessions.places().map(|place| &place.member);
+        let there: Vec<SessionId> = there.filter(|m| m.channel == channel).map(|m| m.session).collect();
+        for who in there {
+            sessions.leave(shared, who);
+        }
+        let bot_there = sessions.bot.as_ref().is_some_and(|bot| bot.channel == channel);
+        if let (true, Some(music)) = (bot_there, &shared.music) {
+            music.disconnect();
+        }
+    }
+
+    /// Takes someone out of their voice channel, if `by` may do that.
+    pub fn disconnect(&self, shared: &Shared, by: &User, who: SessionId) -> Result<(), Refusal> {
+        if by.role < Role::Admin {
+            return Err(Refusal::NotAllowed);
+        }
+        let mut sessions = self.sessions();
+        if who == BOT {
+            let music = shared.music.as_ref().filter(|_| sessions.bot.is_some());
+            return music.map(Music::disconnect).ok_or(Refusal::NotInVoice);
+        }
+        let client = sessions.all.get(&who).filter(|client| client.place.is_some());
+        let client = client.ok_or(Refusal::NotInVoice)?;
+        if client.user.role == Role::Owner && by.role < Role::Owner {
+            return Err(Refusal::NotAllowed);
+        }
+        if let Some(place) = sessions.leave(shared, who) {
+            place.tell(ToClient::Disconnected { by: by.clone() });
+        }
+        Ok(())
     }
 
     /// The voice channel that a client is in, or if it isn't, its user with another.
@@ -157,6 +202,34 @@ impl Voice {
 }
 
 impl Sessions {
+    /// Takes a client out of its voice channel, and tells everyone. Returns the place it had.
+    fn leave(&mut self, shared: &Shared, id: SessionId) -> Option<Place> {
+        let channel = self.place(id)?.member.channel;
+        self.stop_sharing(id);
+        self.unwatch(id);
+        let place = self.all.get_mut(&id)?.place.take();
+        shared.tell_everyone(&ToClient::OutOfVoice(id));
+        self.recount(shared, channel);
+        place
+    }
+
+    /// Takes note of whether people are in a channel, and tells everyone if that changed.
+    fn recount(&mut self, shared: &Shared, channel: ChannelId) {
+        let people = self.places().any(|place| place.member.channel == channel);
+        let for_ms = match (people, self.active.contains_key(&channel)) {
+            (true, false) => {
+                self.active.insert(channel, Instant::now());
+                Some(0)
+            }
+            (false, true) => {
+                self.active.remove(&channel);
+                None
+            }
+            _ => return,
+        };
+        shared.tell_everyone(&ToClient::Active { channel, for_ms });
+    }
+
     fn places(&self) -> impl Iterator<Item = &Place> {
         self.all.values().filter_map(|client| client.place.as_ref())
     }
@@ -232,7 +305,7 @@ impl<'a> Seat<'a> {
         shared: &'a Shared,
         connection: &'a Connection,
         user: User,
-    ) -> Option<(Self, Ears, Vec<Member>)> {
+    ) -> Option<(Self, Ears, Now)> {
         let mut sessions = shared.voice.sessions();
         // Not one that someone just had, who others may still hear.
         let after = |n| SessionId(sessions.latest.0.wrapping_add(n));
@@ -240,9 +313,22 @@ impl<'a> Seat<'a> {
             .map(after)
             .find(|id| *id != BOT && !sessions.all.contains_key(id))?;
         sessions.latest = id;
+        let first = !sessions.all.values().any(|client| client.user.id == user.id);
+        if first {
+            let online = ToClient::Online { user: user.id, online: true };
+            shared.tell_everyone(&online);
+        }
         sessions.all.insert(id, Client { user, place: None });
         let in_voice = sessions.places().map(|place| &place.member);
-        let members = in_voice.chain(&sessions.bot).cloned().collect();
+        let in_voice = in_voice.chain(&sessions.bot).cloned().collect();
+        let online = sessions.all.values().map(|client| client.user.id).collect();
+        let active = sessions.active.iter();
+        let active = active.map(|(channel, since)| (*channel, since.elapsed().as_millis() as u64));
+        let now = Now {
+            in_voice,
+            online,
+            active: active.collect(),
+        };
         let (mailbox, mail) = mpsc::unbounded_channel();
         let seat = Self {
             id,
@@ -251,7 +337,7 @@ impl<'a> Seat<'a> {
             shared,
         };
         let live = shared.live.subscribe();
-        Some((seat, Ears { mail, live }, members))
+        Some((seat, Ears { mail, live }, now))
     }
 
     /// Who it is now.
@@ -268,6 +354,7 @@ impl<'a> Seat<'a> {
             place.member.state = state;
             return self.tell_everyone(place);
         }
+        let before = sessions.place(self.id).map(|place| place.member.channel);
         sessions.stop_sharing(self.id);
         sessions.unwatch(self.id);
         let Some(client) = sessions.all.get_mut(&self.id) else {
@@ -289,6 +376,9 @@ impl<'a> Seat<'a> {
         };
         self.tell_everyone(&place);
         client.place = Some(place);
+        for channel in before.into_iter().chain([channel]) {
+            sessions.recount(self.shared, channel);
+        }
     }
 
     /// Others hear of it in the same order as it happens, as long as the sessions are locked.
@@ -306,17 +396,18 @@ impl<'a> Seat<'a> {
     }
 
     pub fn leave(&self) {
-        let mut sessions = self.shared.voice.sessions();
-        if sessions.place(self.id).is_none() {
-            return;
-        }
-        sessions.stop_sharing(self.id);
-        sessions.unwatch(self.id);
-        if let Some(client) = sessions.all.get_mut(&self.id) {
-            client.place = None;
-        }
-        let now = ToClient::OutOfVoice(self.id);
-        self.shared.tell_everyone(&now);
+        self.shared.voice.sessions().leave(self.shared, self.id);
+    }
+
+    /// What's for this client only.
+    pub fn mailbox(&self) -> mpsc::UnboundedSender<ToClient> {
+        self.mailbox.clone()
+    }
+
+    /// Takes someone else out of their voice channel, if this client's user may.
+    pub fn disconnect(&self, who: SessionId) -> Result<(), Refusal> {
+        let by = self.user();
+        self.shared.voice.disconnect(self.shared, &by, who)
     }
 
     /// Shares something. Those who watch what it shared before go on with that.
@@ -398,12 +489,16 @@ impl<'a> Seat<'a> {
             let allowed = match kind {
                 Kind::Voice => datagram.len() <= MAX_PACKET && voice.take(1.0, now),
                 Kind::Video | Kind::Sound | Kind::Clock => shared.take(datagram.len() as f32, now),
-                Kind::Report | Kind::Missing => reports.take(1.0, now),
+                Kind::Report | Kind::Missing | Kind::Ping => reports.take(1.0, now),
                 Kind::Music => false,
             };
             // (Others believe who it's from.)
-            if allowed && from == self.id {
-                self.pass(kind, &datagram, content, now);
+            if !allowed || from != self.id {
+                continue;
+            }
+            match kind {
+                Kind::Ping => net::send_soon(self.connection, datagram),
+                _ => self.pass(kind, &datagram, content, now),
             }
         }
         future::pending().await
@@ -413,7 +508,7 @@ impl<'a> Seat<'a> {
         let sessions = self.shared.voice.sessions();
         match kind {
             Kind::Voice => self.say(&sessions, datagram),
-            Kind::Music => {}
+            Kind::Music | Kind::Ping => {}
             Kind::Video | Kind::Sound | Kind::Clock => {
                 let Some(stream) = sessions.stream(self.id) else {
                     return;
@@ -468,6 +563,14 @@ impl<'a> Seat<'a> {
 impl Drop for Seat<'_> {
     fn drop(&mut self) {
         self.leave();
-        self.shared.voice.sessions().all.remove(&self.id);
+        let mut sessions = self.shared.voice.sessions();
+        let Some(client) = sessions.all.remove(&self.id) else {
+            return;
+        };
+        let user = client.user.id;
+        if !sessions.all.values().any(|client| client.user.id == user) {
+            let online = ToClient::Online { user, online: false };
+            self.shared.tell_everyone(&online);
+        }
     }
 }

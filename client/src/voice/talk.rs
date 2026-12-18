@@ -12,7 +12,7 @@ use std::{collections::VecDeque, mem, time::Duration};
 pub const BLOCK: usize = RATE / 100;
 
 /// Bits per second, while the user talks.
-const BITRATE: u32 = 48_000;
+pub const BITRATE: u32 = 48_000;
 
 /// The share of packets that may get lost, and still be made up for by those after them. It
 /// costs some quality when none are.

@@ -7,7 +7,7 @@ use super::{
 };
 use koeyo_common::sound::{CHANNELS, Packet, Recorder};
 use rand::seq::SliceRandom;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 /// Bits per second. What comes from Spotify was made smaller once already, and holds up better
 /// the second time with more room.
@@ -42,6 +42,8 @@ struct Entry {
     tape: Option<Tape>,
     /// Whether anything of it was played.
     heard: bool,
+    /// How much of it was, in samples.
+    played: u64,
 }
 
 impl Drop for Entry {
@@ -120,6 +122,7 @@ impl Deck {
             song,
             tape: None,
             heard: false,
+            played: 0,
         });
         let later: Vec<_> = self.queue.drain(at..).collect();
         self.queue.extend(entries);
@@ -142,6 +145,12 @@ impl Deck {
     /// What plays: `None` if it's paused, or there's nothing.
     pub fn playing(&self) -> Option<&Song> {
         self.queue().next().filter(|_| !self.paused)
+    }
+
+    /// How much of what plays was played.
+    pub fn played(&self) -> Duration {
+        let samples = self.queue.front().map_or(0, |entry| entry.played);
+        Duration::from_secs_f64(samples as f64 / RATE as f64)
     }
 
     pub fn is_paused(&self) -> bool {
@@ -284,6 +293,7 @@ impl Deck {
         let read = if self.primed { tape.read(input) } else { 0 };
         if read > 0 {
             (entry.heard, self.starved, self.failures) = (true, 0, 0);
+            entry.played += read as u64;
         }
         let heard = entry.heard;
         if tape.is_over() {
@@ -365,6 +375,7 @@ mod tests {
             artist: None,
             length: Duration::ZERO,
             link: None,
+            cover: None,
         }
     }
 
