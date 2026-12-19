@@ -794,6 +794,8 @@ component Chat inherits Rectangle {
                             }
                             for message in root.messages: MessageItem {
                                 message: message;
+                                // (Beside the author's picture, and not quite to the edge.)
+                                room: max(100px, list.width - 100px);
                                 link-clicked(link) => { root.link-clicked(link); }
                             }
                         }

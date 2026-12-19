@@ -312,11 +312,13 @@ component Card inherits Rectangle {
 // A picture that was sent, or a file to save.
 component FileItem inherits Rectangle {
     in property <FileRow> file;
+    // How wide it can be.
+    in property <length> room;
     callback open;
     callback save;
 
-    width: file.image ? file.width : 320px;
-    height: file.image ? file.height : 58px;
+    width: min(file.image ? file.width : 320px, room);
+    height: file.image ? file.height * (self.width / max(1px, file.width)) : 58px;
     border-radius: 8px;
     clip: true;
     background: file.image ? (file.slot < 0 ? Theme.raised : transparent) : Theme.panel;
@@ -490,6 +492,8 @@ global Toolbar {
 
 export component MessageItem inherits Rectangle {
     in property <MessageRow> message;
+    // How wide what's in it can be.
+    in property <length> room;
     callback link-clicked(string);
 
     // The pointer is on it or on its toolbar, or a menu of it is open.
@@ -689,6 +693,7 @@ export component MessageItem inherits Rectangle {
                                     alignment: start;
                                     FileItem {
                                         file: file;
+                                        room: root.room;
                                         open => { Talk.open-file(file.id); }
                                         save => { Talk.save-file(file.id); }
                                     }
