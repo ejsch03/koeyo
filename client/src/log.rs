@@ -133,11 +133,6 @@ impl Log {
         self.messages.values().rev().find(|m| m.author.id == author)
     }
 
-    /// Where a message is among the others.
-    pub fn place(&self, id: MessageId) -> Option<usize> {
-        self.messages.keys().position(|key| *key == id)
-    }
-
     /// A message was removed. Whether it was here.
     pub fn deleted(&mut self, id: MessageId) -> bool {
         self.messages.remove(&id).is_some()
@@ -766,7 +761,6 @@ mod tests {
         assert!(rows(&log, &me)[0].edited);
         assert!(!log.edited(MessageId(9), "", true));
         assert_eq!(log.last_of(UserId(1)).map(|m| m.body.as_str()), Some("uno"));
-        assert_eq!((log.place(MessageId(2)), log.place(MessageId(9))), (Some(1), None));
     }
 
     #[test]
