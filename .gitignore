@@ -2,3 +2,9 @@
 
 # The server's identity: whoever has it can pass for the server.
 koeyo-data/
+
+# The music bot's Spotify account and app, and the server's settings with its keys.
+credentials.json
+app.json
+*.env
+*.pem

@@ -1,7 +1,7 @@
-//! Updates. The website says which build of koeyo is the newest, and signs what it says; that
-//! build's installer is fetched and checked against it, and once the user says so, it installs,
-//! and koeyo starts again. Builds that weren't made for the website (as when trying something
-//! out) aren't updated.
+//! Updates. The newest release says which build of koeyo it is, which is signed; that build's
+//! installer is fetched and checked against it, and once the user says so, it installs, and koeyo
+//! starts again. Builds that weren't made to be released (as when trying something out) aren't
+//! updated.
 
 use anyhow::{Context, Result, ensure};
 use aws_lc_rs::{
@@ -17,10 +17,11 @@ use std::{
 };
 use tracing::{debug, info};
 
-/// Where updates come from, unless `KOEYO_UPDATES` says otherwise.
-const SITE: &str = "https://koeyo.rustychads.com/";
+/// Where updates come from, unless `KOEYO_UPDATES` says otherwise: the newest release's files.
+/// (Koeyos from before there were releases look on the website, which sends them there.)
+const SITE: &str = "https://github.com/ejsch03/koeyo/releases/latest/download/";
 
-/// What the website's key signs with. (Its private half never leaves whoever publishes.)
+/// What the release's key signs with. (Its private half never leaves whoever publishes.)
 const KEY: [u8; 32] = [
     0xda, 0x48, 0xba, 0x65, 0xa6, 0xbd, 0xd4, 0x93, 0x8c, 0x5a, 0xc3, 0x79, 0x0d, 0x12, 0x24, 0xe3, 0x51, 0x81,
     0x37, 0x63, 0x3b, 0xb0, 0x6e, 0x0a, 0x9b, 0xf6, 0xd9, 0x2e, 0xef, 0xf2, 0x61, 0x6d,
@@ -35,7 +36,7 @@ const MOST_MANIFEST: usize = 16 << 10;
 const MOST_SIGNATURE: usize = 1 << 10;
 const MOST_INSTALLER: usize = 256 << 20;
 
-/// This build, as the website numbers them: when it was published.
+/// This build, as releases number them: when it was published.
 pub fn build() -> Option<u64> {
     option_env!("KOEYO_BUILD").and_then(|build| build.parse().ok())
 }
@@ -54,23 +55,23 @@ pub fn named(version: &str, build: Option<u64>) -> String {
     format!("{version}, {}", here.strftime("%B %-d, %-I:%M %p"))
 }
 
-/// What the website says of the newest build.
+/// What the newest release says of itself.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
     pub build: u64,
     pub version: String,
-    /// The installer: where it is on the website, how large it is, and its SHA-256.
+    /// The installer: its name there, how large it is, and its SHA-256.
     pub file: String,
     pub size: u64,
     pub sha256: String,
 }
 
-/// What the website says, if its key signed it.
+/// What the release says, if its key signed it.
 fn read(manifest: &[u8], signature: &[u8], key: &[u8]) -> Result<Manifest> {
     let signed = UnparsedPublicKey::new(&ED25519, key).verify(manifest, signature);
-    signed.ok().context("what the website says of updates isn't signed by its key")?;
-    let manifest: Manifest = serde_json::from_slice(manifest).context("what the website says of updates")?;
-    // Only an installer of the website, by name.
+    signed.ok().context("what the release says of itself isn't signed by its key")?;
+    let manifest: Manifest = serde_json::from_slice(manifest).context("what the release says of itself")?;
+    // Only an installer that's there, by name.
     let name = manifest.file.split('?').next().unwrap_or_default();
     ensure!(name == "koeyo-setup.exe" && !manifest.file.contains(['/', '\\', '#']), "the update isn't koeyo's installer");
     Ok(manifest)

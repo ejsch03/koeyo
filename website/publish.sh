@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the client and its installer for others to download, and puts them on the website with
-# everything else there. For Git Bash on Windows, with NSIS installed. `publish.sh --dry-run`
-# leaves the result in target/website.
+# Builds the client and its installer, makes a release of them on GitHub, and puts the page that
+# links to it on the website. For Git Bash on Windows, with NSIS installed, and gh logged in.
+# `publish.sh --dry-run` leaves the result in target/website.
 #
 # Clients update themselves from update.json, which is signed with the key at
 # ~/.koeyo-publish/update-signing.pem (or KOEYO_SIGNING_KEY): client/src/update.rs has its public
@@ -9,6 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host=gronk
+repo=ejsch03/koeyo
 target=x86_64-pc-windows-msvc
 out=target/website
 makensis="${MAKENSIS:-/c/Program Files (x86)/NSIS/makensis.exe}"
@@ -24,6 +25,24 @@ theirs=$(grep -o '0x[0-9a-f][0-9a-f]' client/src/update.rs | head -32 | sed 's/0
 if [ "$ours" != "$theirs" ]; then
     echo "Clients check updates with another key than $key." >&2
     exit 1
+fi
+
+# The release is made of what's on GitHub, and has a version of its own.
+number=$(sed -n 's/^version = "\(.*\)"/\1/p' client/Cargo.toml)
+tag=v$number
+if [ "${1:-}" != --dry-run ]; then
+    if [ -n "$(git status --porcelain)" ]; then
+        echo "There are changes that aren't committed." >&2
+        exit 1
+    fi
+    if [ "$(git rev-parse HEAD)" != "$(gh api "repos/$repo/commits/main" --jq .sha)" ]; then
+        echo "What's here isn't what main is on GitHub: push (or pull) first." >&2
+        exit 1
+    fi
+    if gh release view "$tag" --repo $repo > /dev/null 2>&1; then
+        echo "There's a $tag already: raise the version in client/Cargo.toml." >&2
+        exit 1
+    fi
 fi
 
 # Builds are numbered by when they were made: a newer one is an update.
@@ -48,7 +67,6 @@ node website/licenses.mjs $target > $out/licenses.txt
 
 # The installer, with the icon that the build drew.
 icon=$(find target/$target/release/build -path '*koeyo-client*' -name koeyo.ico -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
-number=$(sed -n 's/^version = "\(.*\)"/\1/p' client/Cargo.toml)
 w() { cygpath -aw "$1"; }  # makensis reads paths from its script's folder
 "$makensis" -V2 -DVERSION="$number" -DEXE="$(w $client)" -DICON="$(w "$icon")" \
     -DLICENSES="$(w $out/licenses.txt)" -DOUT="$(w $out/koeyo-setup.exe)" "$(w website/installer.nsi)"
@@ -68,6 +86,7 @@ rm $out/key.pub
 sed -i \
     -e "s/{{V}}/$version/g" \
     -e "s/{{VERSION}}/$number/" \
+    -e "s|{{DOWNLOAD}}|https://github.com/$repo/releases/download/$tag/koeyo-setup.exe|" \
     -e "s/{{DATE}}/$(LC_ALL=C date '+%B %-d, %Y')/" \
     -e "s/{{MB}}/$((size / 1000000))/" \
     -e "s/{{SHA256}}/$sha256/" \
@@ -75,7 +94,13 @@ sed -i \
 if grep -F '{{' $out/index.html; then exit 1; fi
 
 [ "${1:-}" = --dry-run ] && exit
-# The page and the update come last, when all that they name is there.
-tar -C $out -c --exclude index.html --exclude 'update.*' . | ssh $host 'tar -C /var/www/koeyo -x --no-same-permissions'
-tar -C $out -c index.html update.json update.sig | ssh $host 'tar -C /var/www/koeyo -x --no-same-permissions'
-echo "https://koeyo.rustychads.com has version $version (build $KOEYO_BUILD)."
+# The installer is downloaded from GitHub, and clients look for updates there, so from here on they
+# get this one. (gh shows the release once all of its files are there.)
+gh release create "$tag" --repo $repo --target "$(git rev-parse HEAD)" --title "koeyo $number" --latest \
+    --notes "For Windows 10 or 11 (64-bit): run **koeyo-setup.exe**. Those who have koeyo are offered the update in the app." \
+    $out/koeyo-setup.exe $out/update.json $out/update.sig $out/licenses.txt
+# The page comes last, when all that it names is there.
+rm $out/koeyo-setup.exe $out/update.*
+tar -C $out -c --exclude index.html . | ssh $host 'tar -C /var/www/koeyo -x --no-same-permissions'
+tar -C $out -c index.html | ssh $host 'tar -C /var/www/koeyo -x --no-same-permissions'
+echo "koeyo $number is out (build $KOEYO_BUILD), and https://koeyo.rustychads.com links to it."

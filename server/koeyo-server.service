@@ -11,7 +11,8 @@ User=koeyo
 Environment=DATABASE_URL=postgres://koeyo@localhost/koeyo?host=/var/run/postgresql
 # Has KOEYO_SIGN_UP_PASSWORD. Without it, nobody can make an account.
 EnvironmentFile=-/etc/koeyo/server.env
-ExecStart=/usr/local/bin/koeyo-server --listen 10.0.0.241:54288 --data /var/lib/koeyo
+# Takes clients at all of the machine's addresses.
+ExecStart=/usr/local/bin/koeyo-server --listen [::]:54288 --data /var/lib/koeyo
 # So that it tells its clients before it quits.
 KillSignal=SIGINT
 Restart=on-failure

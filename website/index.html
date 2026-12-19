@@ -19,7 +19,10 @@
 <body>
 <header class="wrap top">
   <a class="name" href="/"><img src="icon.svg?v={{V}}" alt="" width="28" height="28">koeyo</a>
-  <a class="quiet" href="#start">Getting started</a>
+  <nav>
+    <a class="quiet" href="#start">Getting started</a>
+    <a class="quiet" href="https://github.com/ejsch03/koeyo">GitHub</a>
+  </nav>
 </header>
 
 <main>
@@ -27,7 +30,7 @@
     <h1>Talk, write and share your screen with friends</h1>
     <p>koeyo is a small, fast Windows app with voice channels, text channels and smooth screen sharing. People run servers of their own, so to join one, you need an invitation from whoever runs it.</p>
     <div class="get">
-      <a class="download" href="koeyo-setup.exe?v={{V}}" download="koeyo-setup.exe">Download for Windows</a>
+      <a class="download" href="{{DOWNLOAD}}">Download for Windows</a>
       <span class="download soon" aria-disabled="true" title="Not ready yet">Linux (Flatpak) <small>Soon</small></span>
       <span class="download soon" aria-disabled="true" title="Not ready yet">Linux (AppImage) <small>Soon</small></span>
     </div>
@@ -75,6 +78,7 @@
         <p>The first time, koeyo shows the server's fingerprint before it sends your password. Ask whoever runs the server what it should be: if yours shows another, you aren't connected to their server.</p>
       </li>
     </ol>
+    <p class="own">To run a server of your own, see <a href="https://github.com/ejsch03/koeyo#running-it">how it's done</a>.</p>
   </section>
 </main>
 

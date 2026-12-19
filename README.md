@@ -11,7 +11,10 @@ Everything goes through one server.
   what's said (`voice.rs`) and shared (`video.rs`, `sound.rs`), and the QUIC connections
   (`net.rs`).
 - `screen`: captures windows and screens, encodes and decodes them on the GPU, and shows them.
-- `website`: the page that others get the client's installer from.
+- `website`: the page that tells others of koeyo, and what publishes a new version of it.
+
+The app's installer is among the [releases](https://github.com/ejsch03/koeyo/releases/latest). It
+needs a server: somebody's that one is invited to, or [one's own](#running-it).
 
 ## Text
 
@@ -208,7 +211,7 @@ cargo build --release -p koeyo-server
 sudo install -m 755 target/release/koeyo-server /usr/local/bin/
 sudo useradd --system --home-dir /var/lib/koeyo --shell /usr/sbin/nologin koeyo
 sudo -u postgres psql -c 'CREATE ROLE koeyo LOGIN' -c 'CREATE DATABASE koeyo OWNER koeyo'
-sudo install -m 644 server/koeyo-server.service /etc/systemd/system/   # has the address to listen at
+sudo install -m 644 server/koeyo-server.service /etc/systemd/system/
 sudo install -d -m 755 /etc/koeyo
 echo "KOEYO_SIGN_UP_PASSWORD=$(openssl rand -hex 12)" | sudo install -m 600 /dev/stdin /etc/koeyo/server.env
 sudo systemctl daemon-reload
@@ -256,21 +259,23 @@ cargo test --workspace
 
 ## The website
 
-<https://koeyo.rustychads.com> is a page with the client to download, and how to join a server.
-nginx serves it from `/var/www/koeyo`. Its DNS record may be proxied by Cloudflare, unlike that of
-a server that clients connect to.
+<https://koeyo.rustychads.com> is a page that links to the newest release, and tells how to join a
+server. nginx serves it from `/var/www/koeyo`. Its DNS record may be proxied by Cloudflare, unlike
+that of a server that clients connect to.
 
-To publish a new version of the page or the client, from Git Bash on Windows (with Node.js, and
-[NSIS](https://nsis.sourceforge.io) for the installer: `winget install NSIS.NSIS`):
+To publish a new version of the client, and the page with it: raise the version in
+`client/Cargo.toml`, commit and push that, and then, from Git Bash on Windows (with Node.js,
+[GitHub's CLI](https://cli.github.com), and [NSIS](https://nsis.sourceforge.io) for the installer:
+`winget install NSIS.NSIS`):
 
 ```sh
 website/publish.sh             # or with --dry-run, to only have it in target/website
 ```
 
-Clients update themselves: a few hours apart, they read `update.json` from the website, which
-names the newest installer, its size and its SHA-256, and is signed (`update.sig`, Ed25519). A
-newer one is fetched and checked, and an "Update" button installs it without a word, after which
-koeyo starts again. `publish.sh` signs with `~/.koeyo-publish/update-signing.pem`, whose public
+That makes a release on GitHub, where all downloads come from. Clients update themselves: a few
+hours apart, they read `update.json` from the newest release, which names the installer, its size
+and its SHA-256, and is signed (`update.sig`, Ed25519). A newer one is fetched and checked, and an
+"Update" button installs it without a word, after which koeyo starts again. `publish.sh` signs with `~/.koeyo-publish/update-signing.pem`, whose public
 half is in `client/src/update.rs`; keep a copy of that key somewhere safe, for without it,
 nobody's koeyo can be updated anymore. Builds are numbered by when they were published
 (`KOEYO_BUILD`), and others, such as `cargo run`'s, aren't updated.
@@ -280,9 +285,7 @@ When the version in `common/src/proto.rs` changed, update the servers along with
 It was set up once, on the server:
 
 ```sh
-for name in koeyo koeyo-app; do
-    sudo certbot certonly --nginx -d $name.rustychads.com --deploy-hook 'systemctl reload nginx'
-done
+sudo certbot certonly --nginx -d koeyo.rustychads.com --deploy-hook 'systemctl reload nginx'
 sudo install -d -o "$USER" /var/www/koeyo
 sudo install -m 644 website/nginx.conf /etc/nginx/sites-available/koeyo
 sudo ln -s /etc/nginx/sites-available/koeyo /etc/nginx/sites-enabled/
