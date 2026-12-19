@@ -1,6 +1,6 @@
 // Beside the music channel: what the bot plays, what's next, and Spotify to find more.
 
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme, Icon, Icons, SmallButton, Tip } from "parts.slint";
 
 export struct TuneRow {
@@ -35,6 +35,12 @@ export global Tunes {
     in property <string> channel;
     // What's next, as a sentence.
     in property <string> summary;
+    in property <[TuneRow]> queue;
+    // Goes up whenever other songs are next, or in another order.
+    in property <int> changes;
+    // Moves a song in the queue from one place to another, as their numbers show them.
+    callback move(int, int);
+    // What was found, or is on what's opened.
     in property <[TuneRow]> rows;
     // 0: the queue, 1: what was found, 2: an album, a playlist or an artist.
     in property <int> page;
@@ -58,10 +64,16 @@ export global Tunes {
 // A song, an album, a playlist or an artist.
 component TuneItem inherits Rectangle {
     in property <TuneRow> tune;
+    // In the queue: while it's dragged, and what the mouse does, with how far down the window.
+    in property <bool> dragged;
+    callback held(length);
+    callback pulled(length);
+    callback let-go(bool);
 
     height: tune.heading != "" ? 34px : 54px;
     border-radius: 8px;
     background: tune.heading == "" && touch.has-hover ? Theme.raised.with-alpha(70%) : transparent;
+    opacity: dragged ? 0.4 : 1;
     accessible-role: list-item;
     accessible-label: tune.heading != "" ? tune.heading : tune.title + ", " + tune.about;
 
@@ -76,9 +88,17 @@ component TuneItem inherits Rectangle {
     }
     touch := Tip {
         enabled: root.tune.heading == "";
-        tip: root.tune.kind == 3 ? "See " + root.tune.title + "'s albums" : root.tune.kind == 0 ? "" : "See what's on it";
-        mouse-cursor: root.tune.kind != 0 ? pointer : default;
+        tip: root.tune.index >= 0 ? "Drag to change when it plays" : root.tune.kind == 3 ? "See " + root.tune.title + "'s albums" : root.tune.kind == 0 ? "" : "See what's on it";
+        mouse-cursor: root.dragged ? MouseCursor.grabbing : root.tune.index >= 0 ? MouseCursor.grab : root.tune.kind != 0 ? pointer : default;
         clicked => { if (root.tune.kind != 0) { Tunes.open(root.tune.uri); } }
+        moved => { root.pulled(self.absolute-position.y + self.mouse-y); }
+        pointer-event(event) => {
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                root.held(self.absolute-position.y + self.mouse-y);
+            }
+            if (event.button == PointerEventButton.left && event.kind == PointerEventKind.up) { root.let-go(true); }
+            if (event.kind == PointerEventKind.cancel) { root.let-go(false); }
+        }
     }
     if root.tune.heading == "": HorizontalLayout {
         padding-left: 6px;
@@ -175,6 +195,72 @@ component TuneItem inherits Rectangle {
                 tip: "Take it out of the queue";
                 clicked => { Tunes.control(5, root.tune.index + 1); }
             }
+        }
+    }
+}
+
+// What's next, to drag into another order.
+component QueueList inherits Rectangle {
+    private property <length> row-height: 54px;
+    // Which song the left button is held on, or -1; once the pointer has moved a little, it's
+    // dragged. Where the pointer was then, and is now, down this list.
+    private property <int> held: -1;
+    private property <bool> dragging;
+    private property <length> held-at;
+    private property <length> pointer;
+    // Before which song it would go, and whether that's elsewhere than now.
+    private property <int> before: clamp(Math.round((pointer - scroll.content-y) / row-height), 0, Tunes.queue.length);
+    private property <bool> moves: dragging && before != held && before != held + 1;
+    // Near the edges, the list scrolls along: so far each time.
+    private property <length> pull: !dragging ? 0px : pointer < 32px ? min(32px - pointer, 48px) / 4 : pointer > self.height - 32px ? -min(pointer - self.height + 32px, 48px) / 4 : 0px;
+    // It would be about another song once those that are next changed.
+    private property <int> changes: Tunes.changes;
+    changed changes => { root.end(); }
+
+    function end() {
+        root.held = -1;
+        root.dragging = false;
+    }
+
+    scroll := ScrollView {
+        content-height: max(Tunes.queue.length * root.row-height, self.visible-height);
+        for tune[i] in Tunes.queue: TuneItem {
+            x: 0px;
+            y: i * root.row-height;
+            width: scroll.visible-width;
+            tune: tune;
+            dragged: root.dragging && root.held == i;
+            held(y) => {
+                root.held = i;
+                root.held-at = y - root.absolute-position.y;
+            }
+            pulled(y) => {
+                root.pointer = y - root.absolute-position.y;
+                if (root.held == i && abs(root.pointer - root.held-at) > 5px) { root.dragging = true; }
+            }
+            let-go(done) => {
+                let from = root.held;
+                let to = root.before > from ? root.before - 1 : root.before;
+                let moves = done && root.moves;
+                root.end();
+                if (moves) { Tunes.move(from + 1, to + 1); }
+            }
+        }
+        // Where it would go.
+        if root.moves: Rectangle {
+            x: 0px;
+            y: clamp(root.before * root.row-height - 1px, 0px, Tunes.queue.length * root.row-height - 2px);
+            width: scroll.visible-width;
+            height: 2px;
+            border-radius: 1px;
+            background: Theme.accent;
+        }
+    }
+    Timer {
+        interval: 16ms;
+        running: root.pull != 0px;
+        triggered => {
+            scroll.content-y = clamp(scroll.content-y + root.pull, min(scroll.visible-height - scroll.content-height, 0px), 0px);
         }
     }
 }
@@ -280,7 +366,7 @@ component NowPlaying inherits Rectangle {
                     width: when.preferred-width + 12px;
                     height: 20px;
                     border-radius: 5px;
-                    background: Theme.light ? #1f2328 : #0b0c10;
+                    background: Theme.bubble;
                     when := Text {
                         text: root.clock(bar.pointed * Tunes.length-s);
                         color: #ffffff;
@@ -547,10 +633,11 @@ export component TunesPanel inherits Rectangle {
         }
         Rectangle {
             vertical-stretch: 1;
-            ListView {
+            if Tunes.page == 0: QueueList { }
+            if Tunes.page != 0: ListView {
                 for tune in Tunes.rows: TuneItem { tune: tune; }
             }
-            if Tunes.rows.length == 0 || Tunes.busy || Tunes.note != "": Text {
+            if (Tunes.page == 0 ? Tunes.queue.length : Tunes.rows.length) == 0 || Tunes.busy || Tunes.note != "": Text {
                 y: 30px;
                 width: parent.width - 40px;
                 text: Tunes.busy ? "Looking…" : Tunes.note != "" ? Tunes.note : Tunes.page == 0 ? "Nothing's queued. Search for something above." : "Nothing was found.";

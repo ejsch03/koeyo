@@ -268,7 +268,7 @@ fn marked(body: &str, names: &HashMap<UserId, String>, color: &str) -> Option<St
             '[' | '(' if !code => depth += 1,
             ']' | ')' if !code => depth -= 1,
             // (Not in an address, nor in a link's.)
-            '@' if !code && depth <= 0 && before.is_none_or(|b| !b.is_alphanumeric() && !"/:._-".contains(b)) => {
+            '@' if !code && depth <= 0 && may_mention(before) => {
                 let after = &rest[1..];
                 let named = names.iter().find(|name| {
                     let same = after.get(..name.len()).is_some_and(|it| it.eq_ignore_ascii_case(name));
@@ -290,6 +290,38 @@ fn marked(body: &str, names: &HashMap<UserId, String>, color: &str) -> Option<St
         rest = &rest[c.len_utf8()..];
     }
     any.then_some(out)
+}
+
+/// Whether an `@` after that character starts a mention: not in an address, nor in a link's.
+fn may_mention(before: Option<char>) -> bool {
+    before.is_none_or(|b| !b.is_alphanumeric() && !"/:._-".contains(b))
+}
+
+/// What's typed of a mention that ends at the cursor, and where its `@` is.
+pub fn naming(typed: &str, cursor: usize) -> Option<(usize, &str)> {
+    let (before, after) = typed.split_at_checked(cursor)?;
+    // (In the middle of a word, it isn't known what's meant.)
+    if after.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let name = before.rsplit(|c: char| !c.is_alphanumeric() && !"._-".contains(c)).next()?;
+    let start = before[..before.len() - name.len()].strip_suffix('@')?;
+    let code = start.matches('`').count() % 2 == 1;
+    (!code && may_mention(start.chars().next_back())).then_some((start.len(), name))
+}
+
+/// What's typed, and where the cursor is, once the mention from its `@` to the cursor is of
+/// that name.
+pub fn with_name(typed: &str, at: usize, cursor: usize, name: &str) -> Option<(String, usize)> {
+    let (before, after) = (typed.get(..at)?, typed.get(cursor..)?);
+    // A space after it, unless something else is there.
+    let (space, after) = match after.strip_prefix(' ') {
+        Some(after) => (" ", after),
+        None if after.is_empty() => (" ", after),
+        None => ("", after),
+    };
+    let start = format!("{before}@{name}{space}");
+    Some((format!("{start}{after}"), start.len()))
 }
 
 /// Whether a message names someone, as `@name`.
@@ -570,6 +602,27 @@ mod tests {
         assert!(!mentions("zoë", "zoë"));
         assert_eq!(size(999), "999 bytes");
         assert_eq!(size(25_000_000), "25.0 MB");
+    }
+
+    #[test]
+    fn names_are_completed_where_the_cursor_is() {
+        for (typed, at, name) in [("@", 0, ""), ("hi @Zo", 3, "Zo"), ("(@a.b-", 1, "a.b-"), ("é\n@ë", 3, "ë"), ("`x` @z", 4, "z")] {
+            assert_eq!(naming(typed, typed.len()), Some((at, name)), "{typed}");
+        }
+        for nobody in ["", "hi", "me@zoe", "@zoe ", "@zoe,", "`@zoe", "```\n@zoe", "https://x.y/@zoe"] {
+            assert_eq!(naming(nobody, nobody.len()), None, "{nobody}");
+        }
+        // With more after the cursor; not within a word, nor within a character.
+        assert_eq!(naming("hi @zo and max", 6), Some((3, "zo")));
+        assert_eq!(naming("hi @zo and max", 5), None);
+        assert_eq!(naming("@é", 2), None);
+        assert_eq!(naming("@z", 9), None);
+
+        let with = |typed, at, cursor| with_name(typed, at, cursor, "Zoë").unwrap();
+        assert_eq!(with("hi @zo", 3, 6), ("hi @Zoë ".into(), 9));
+        assert_eq!(with("hi @zo and max", 3, 6), ("hi @Zoë and max".into(), 9));
+        assert_eq!(with("(@zo)", 1, 4), ("(@Zoë)".into(), 6));
+        assert_eq!(with_name("é", 1, 1, "Zoë"), None);
     }
 
     #[test]

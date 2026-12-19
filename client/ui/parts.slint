@@ -15,6 +15,10 @@ export global Theme {
     in-out property <color> live: #4fd18b;
     // Messages that are for the user.
     in-out property <color> mention: #f0b232;
+    // Behind a message that the pointer is on.
+    in-out property <color> hover: #1b1d25b3;
+    // Behind hints, which are dark on light themes too.
+    in-out property <color> bubble: #0b0c10;
     in-out property <bool> light: false;
     // Shadows, darker on dark themes.
     out property <color> shadow: light ? #00000030 : #00000070;
@@ -69,7 +73,7 @@ export component TipBubble inherits Rectangle {
     width: min(label.preferred-width + 20px, 280px);
     height: label.preferred-height + 12px;
     border-radius: 7px;
-    background: Theme.light ? #1f2328 : #0b0c10;
+    background: Theme.bubble;
     drop-shadow-blur: 10px;
     drop-shadow-color: Theme.shadow;
     Timer {

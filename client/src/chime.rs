@@ -1,4 +1,5 @@
-//! The short, soft sounds of someone entering or leaving the voice channel the user is in.
+//! The short, soft sounds of someone entering or leaving the voice channel the user is in, or
+//! starting to share their screen there.
 
 use crate::voice;
 use cpal::{
@@ -26,6 +27,8 @@ pub enum Chime {
     Came,
     /// Someone else left.
     Went,
+    /// Someone started to share their screen.
+    Shares,
 }
 
 const RATE: u32 = 48_000;
@@ -77,20 +80,21 @@ fn play_now(chime: Chime, speakers: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Two soft notes, like a small bell: up for coming, down for going.
+/// Soft notes, like a small bell: two up for coming, two down for going, three up for sharing.
 fn sound(chime: Chime) -> Vec<f32> {
-    // E4 and A4, or the other way around: low enough not to be shrill.
-    let (low, high) = (329.63, 440.0);
-    let (notes, loudness) = match chime {
-        Chime::Joined => ([low, high], 0.16),
-        Chime::Left => ([high, low], 0.16),
-        Chime::Came => ([low, high], 0.11),
-        Chime::Went => ([high, low], 0.11),
+    // E4, A4 and C#5: low enough not to be shrill.
+    let (low, high, higher) = (329.63, 440.0, 554.37);
+    let (notes, loudness): (&[f32], f32) = match chime {
+        Chime::Joined => (&[low, high], 0.16),
+        Chime::Left => (&[high, low], 0.16),
+        Chime::Came => (&[low, high], 0.11),
+        Chime::Went => (&[high, low], 0.11),
+        Chime::Shares => (&[low, high, higher], 0.12),
     };
     let gap = (RATE as f32 * 0.085) as usize;
     let ring = (RATE as f32 * 0.42) as usize;
-    let mut out = vec![0.0; gap + ring];
-    for (i, pitch) in notes.into_iter().enumerate() {
+    let mut out = vec![0.0; gap * (notes.len() - 1) + ring];
+    for (i, pitch) in notes.iter().enumerate() {
         for t in 0..ring {
             let s = t as f32 / RATE as f32;
             // Soft at the start, so it doesn't click, then fading away.
@@ -109,7 +113,7 @@ mod tests {
 
     #[test]
     fn chimes_are_soft_and_short() {
-        for chime in [Chime::Joined, Chime::Left, Chime::Came, Chime::Went] {
+        for chime in [Chime::Joined, Chime::Left, Chime::Came, Chime::Went, Chime::Shares] {
             let sound = sound(chime);
             let loudest = sound.iter().fold(0.0f32, |a, s| a.max(s.abs()));
             assert!(loudest < 0.3, "{chime:?} peaks at {loudest}");

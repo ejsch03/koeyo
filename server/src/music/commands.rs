@@ -15,6 +15,7 @@ pub enum Verb {
     Clear,
     Queue,
     Remove,
+    Move,
     Shuffle,
     Help,
     Fortnite,
@@ -31,7 +32,7 @@ struct Spec {
     about: &'static str,
 }
 
-const SPECS: [Spec; 16] = [
+const SPECS: [Spec; 17] = [
     Spec {
         verb: Verb::Join,
         name: "join",
@@ -108,6 +109,13 @@ const SPECS: [Spec; 16] = [
         aliases: &["rm"],
         takes: Some("position"),
         about: "Remove a song by its number in the queue; 0 skips the current song",
+    },
+    Spec {
+        verb: Verb::Move,
+        name: "move",
+        aliases: &["mv"],
+        takes: Some("from to"),
+        about: "Move a song in the queue, such as 5 1 to play number 5 next",
     },
     Spec {
         verb: Verb::Shuffle,

@@ -223,6 +223,8 @@ pub enum Control {
     Leave,
     /// Plays what plays from so far into it, in milliseconds: only for whoever queued it.
     Seek(u32),
+    /// Moves a song in the queue from one place to another: 1 is the next one.
+    Move { from: u32, to: u32 },
 }
 
 /// Someone in a voice channel.

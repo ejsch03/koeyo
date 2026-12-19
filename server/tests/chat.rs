@@ -971,6 +971,24 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
         _ => None,
     };
     zoe.wait_for(said).await;
+    // Songs that are next move about, without a word when they're dragged.
+    let next = |wanted: [&'static str; 3]| {
+        move |heard: ToClient| match heard {
+            ToClient::Queue(queue) if queue.next.iter().map(|m| m.title.as_str()).eq(wanted) => Some(()),
+            ToClient::Posted(message) if message.author.bot => panic!("{}", message.body),
+            _ => None,
+        }
+    };
+    zoe.tell(ToServer::Enqueue { uri: "x,y,z".into(), next: false }).await;
+    bot_says(&mut zoe).await;
+    zoe.tell(ToServer::Control(Control::Move { from: 3, to: 1 })).await;
+    zoe.wait_for(next(["z", "x", "y"])).await;
+    zoe.tell(post(general, "/move 1 2")).await;
+    assert_eq!(bot_says(&mut zoe).await, "Moved **z** by Tones (0:01) to number 2.");
+    zoe.tell(post(general, "/move 1 4")).await;
+    assert_eq!(bot_says(&mut zoe).await, "There's no song with that number.");
+    zoe.tell(ToServer::Control(Control::Clear)).await;
+    assert_eq!(bot_says(&mut zoe).await, "Cleared the queue.");
     // This library can't search for more than songs.
     zoe.tell(ToServer::Search("  some   words ".into())).await;
     let found = zoe

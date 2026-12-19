@@ -4,7 +4,7 @@
 use crate::{
     CrowdRow,
     log::{looks, readable},
-    pictures::{CROWD, Pictures},
+    pictures::{CROWD, Pictures, Shape},
     rooms::Rooms,
 };
 use koeyo_common::proto::{Person, Role, User, UserId};
@@ -52,6 +52,38 @@ impl People {
         self.people.iter().map(|p| (p.user.id, p.user.name.clone())).collect()
     }
 
+    /// Whom someone may mean who has typed so much of a name, but not themselves. First those
+    /// whose names start so, then those who have it further in; of each, people before bots, and
+    /// those who are online before others.
+    pub fn named(&self, typed: &str, but: UserId) -> Vec<UserId> {
+        let typed = typed.to_lowercase();
+        let others = self.people.iter().map(|p| (p, p.user.name.to_lowercase()));
+        let mut found: Vec<_> = others.filter(|(p, name)| p.user.id != but && name.contains(&typed)).collect();
+        found.sort_by_cached_key(|(p, name)| (!name.starts_with(&typed), p.user.bot, !p.online, name.clone()));
+        found.into_iter().map(|(p, _)| p.user.id).collect()
+    }
+
+    /// How someone shows, without what they're up to.
+    pub fn row(&self, person: &Person, pictures: &mut Pictures, shape: Shape, light: bool) -> CrowdRow {
+        let (initial, color) = looks(&person.user);
+        CrowdRow {
+            heading: "".into(),
+            user: person.user.id.0 as i32,
+            name: person.user.name.as_str().into(),
+            initial,
+            color: readable(color, light),
+            picture: pictures.image(person.user.picture, shape),
+            online: person.online,
+            bot: person.user.bot,
+            doing: "".into(),
+            role: match person.user.role {
+                Role::Member => 0,
+                Role::Admin => 1,
+                Role::Owner => 2,
+            },
+        }
+    }
+
     pub fn online(&mut self, user: UserId, online: bool) {
         if let Some(person) = self.people.iter_mut().find(|p| p.user.id == user) {
             person.online = online;
@@ -97,7 +129,6 @@ impl People {
                 ..Default::default()
             });
             for person in group {
-                let (initial, color) = looks(&person.user);
                 let voice = rooms.session_of(person.user.id);
                 let doing = match voice {
                     Some(_) if person.user.bot && !playing.is_empty() => format!("♪ {playing}"),
@@ -107,20 +138,8 @@ impl People {
                     None => String::new(),
                 };
                 rows.push(CrowdRow {
-                    heading: "".into(),
-                    user: person.user.id.0 as i32,
-                    name: person.user.name.as_str().into(),
-                    initial,
-                    color: readable(color, light),
-                    picture: pictures.image(person.user.picture, CROWD),
-                    online: person.online,
-                    bot: person.user.bot,
                     doing: doing.into(),
-                    role: match person.user.role {
-                        Role::Member => 0,
-                        Role::Admin => 1,
-                        Role::Owner => 2,
-                    },
+                    ..self.row(person, pictures, CROWD, light)
                 });
             }
         }
@@ -184,5 +203,25 @@ mod tests {
             ["OWNER", "Grook", "ADMINS — 1/1", "max", "MEMBERS — 2/3", "amy", "new", "zed", "BOTS — 1/1", "kun-bot"]
         );
         assert_eq!(crowd.names().get(&UserId(4)).map(String::as_str), Some("max"));
+    }
+
+    #[test]
+    fn people_are_found_by_what_is_typed_of_their_name() {
+        let mut bot = person(6, "maxbot", Role::Member, true);
+        bot.user.bot = true;
+        let crowd = People::new(vec![
+            person(1, "zed", Role::Member, true),
+            person(2, "Maxine", Role::Member, false),
+            bot,
+            person(3, "climax", Role::Member, true),
+            person(4, "max", Role::Admin, true),
+            person(5, "Zoë", Role::Owner, true),
+        ]);
+        let named = |typed| crowd.named(typed, UserId(1)).iter().map(|id| id.0).collect::<Vec<_>>();
+        assert_eq!(named("MAX"), [4, 2, 6, 3]);
+        assert_eq!(named("zoË"), [5]);
+        assert_eq!(named("z"), [5], "not the user");
+        assert_eq!(named(""), [3, 4, 5, 2, 6]);
+        assert!(named("x.").is_empty());
     }
 }

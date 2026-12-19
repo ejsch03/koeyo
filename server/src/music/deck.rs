@@ -232,6 +232,29 @@ impl Deck {
         Some(entry.song.clone())
     }
 
+    /// Moves a song among those that are next, from one place to another: 1 is the next one.
+    /// Returns which it is, if there are such places.
+    pub fn rearrange(&mut self, from: usize, to: usize) -> Option<Song> {
+        let next = 1..self.queue.len().saturating_sub(self.skips);
+        if !next.contains(&from) || !next.contains(&to) {
+            return None;
+        }
+        let entry = self.queue.remove(self.skips + from)?;
+        let song = entry.song.clone();
+        self.queue.insert(self.skips + to, entry);
+        self.unload(self.skips + 2);
+        Some(song)
+    }
+
+    /// Lets go of what was loaded for songs from that place on: they aren't next anymore.
+    fn unload(&mut self, from: usize) {
+        for entry in self.queue.iter_mut().skip(from) {
+            if let Some(tape) = entry.tape.take() {
+                tape.close();
+            }
+        }
+    }
+
     /// Takes out all but what plays. Returns whether there was anything.
     pub fn clear(&mut self) -> bool {
         let keep = (self.skips + 1).min(self.queue.len());
@@ -245,12 +268,7 @@ impl Deck {
         let keep = (self.skips + 1).min(self.queue.len());
         let rest = self.queue.make_contiguous();
         rest[keep..].shuffle(&mut rand::rng());
-        // What was loaded for what was next isn't anymore.
-        for entry in rest.iter_mut().skip(keep) {
-            if let Some(tape) = entry.tape.take() {
-                tape.close();
-            }
-        }
+        self.unload(keep);
     }
 
     /// Returns whether it was playing.
@@ -553,6 +571,35 @@ mod tests {
         assert_eq!(titles(&deck), ["5", "3"]);
         let (loud, _) = play(&mut deck, &tones, 10);
         assert!(loud == 10 && deck.played() > played, "{loud}");
+    }
+
+    #[test]
+    fn songs_move_among_what_is_next() {
+        let (mut deck, tones) = (Deck::new(), Tones::default());
+        deck.add(["1", "2", "3", "4"].map(song).to_vec(), false, None);
+        // All of the first one is loaded, and what's next.
+        play(&mut deck, &tones, 20);
+        assert_eq!(*tones.loaded.lock().unwrap(), ["1", "2"]);
+        assert_eq!(deck.rearrange(3, 1).unwrap().title, "4");
+        assert_eq!(titles(&deck), ["1", "4", "2", "3"]);
+        assert!(deck.queue[2].tape.is_none(), "it isn't next anymore");
+        assert_eq!(deck.rearrange(1, 2).unwrap().title, "4");
+        assert_eq!(titles(&deck), ["1", "2", "4", "3"]);
+        // What plays stays where it is, and there's nothing past the end.
+        for (from, to) in [(0, 1), (1, 0), (4, 1), (1, 4)] {
+            assert!(deck.rearrange(from, to).is_none(), "{from} {to}");
+        }
+        assert_eq!(titles(&deck), ["1", "2", "4", "3"]);
+        // What's next now is what plays next.
+        deck.rearrange(3, 1);
+        play(&mut deck, &tones, 150);
+        assert_eq!(titles(&deck), ["3", "2", "4"]);
+        // While one is skipped, places count from what plays then.
+        deck.skip();
+        assert_eq!(titles(&deck), ["2", "4"]);
+        assert!(deck.rearrange(2, 1).is_none());
+        assert_eq!(deck.rearrange(1, 1).unwrap().title, "4");
+        assert!(Deck::new().rearrange(1, 1).is_none());
     }
 
     #[test]

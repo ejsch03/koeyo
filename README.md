@@ -35,7 +35,8 @@ arrange and remove categories and channels (right-click one, or "Add a category"
 drag one where it should be, into another category too), delete any message, and disconnect
 anyone from voice, the bot too. The list on the right shows who's what, the bots last.
 
-Each chooses a look for themselves, among koeyo's own and Squint's.
+Each chooses a look for themselves, among koeyo's own, Squint's and a few very dark ones,
+one of them black for OLED screens.
 
 ## Voice
 
@@ -48,8 +49,8 @@ gets lost, and plays it.
 
 ## Screen sharing
 
-Someone in a voice channel shares a window or a screen, with its sound if they like, and the
-others there choose to watch. Nothing is captured while nobody does.
+Someone in a voice channel shares a window or a screen, with its sound if they like; the others
+there hear a chime, and choose to watch. Nothing is captured while nobody does.
 
 - **Pictures** are encoded as HEVC on the GPU: by NVENC on NVIDIA's, and else by what Windows
   has for it (`screen/src/encoder`). The viewer's GPU decodes them and draws them straight to the
@@ -96,6 +97,7 @@ works too. The others:
 | `/pause`, `/resume` | `/stop`, `/continue` | |
 | `/queue` | `/q` | Show the queue |
 | `/remove <position>` | `/rm` | Remove a song by its number in the queue; 0 skips the current song |
+| `/move <from to>` | `/mv` | Move a song in the queue, such as `5 1` to play number 5 next |
 | `/seek <time>` | `/jump` | Jump to a time in the current song, such as `1:30`, if you queued it |
 | `/clear`, `/shuffle` | `/clean`, `/mix` | |
 | `/join`, `/leave` | `/j`, `/hop-in`, `/quit`, `/dip` | |
@@ -123,7 +125,8 @@ Links to other music services are turned into Spotify's by [MusicLink](https://m
 the key in `KOEYO_MUSICLINK_KEY`; without one, the bot only takes Spotify's links.
 `KOEYO_BOT_NAME` is what the bot is called when its account is made (`kun-bot` unless it's set);
 the owner may rename it later. Who queued the song that plays may also click along its bar in the
-music channel to jump there. Finding more than
+music channel to jump there, and whoever is in the bot's voice channel may drag the songs that are
+next into another order. Finding more than
 songs in the music channel takes a Spotify app (developer.spotify.com): its id and secret,
 `{"client_id": "…", "client_secret": "…"}`, in `spotify/app.json` there.
 

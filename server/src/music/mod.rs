@@ -263,16 +263,15 @@ impl Music {
             Control::Clear => (Verb::Clear, String::new()),
             Control::Remove(at) => (Verb::Remove, at.to_string()),
             Control::Leave => (Verb::Leave, String::new()),
-            // (Clicked about in the bar, it says nothing of each time.)
-            Control::Seek(ms) => {
-                let _ = self.orders.send(Order {
-                    quiet: true,
-                    ..self.ordered(from, by, Verb::Seek, &format!("{}", f64::from(ms) / 1000.0))
-                });
-                return;
-            }
+            Control::Seek(ms) => (Verb::Seek, (f64::from(ms) / 1000.0).to_string()),
+            Control::Move { from, to } => (Verb::Move, format!("{from} {to}")),
         };
-        self.order(from, by, verb, &args);
+        // (Clicked about in the bar, or dragged about in the queue, it says nothing of each time.)
+        let quiet = matches!(control, Control::Seek(_) | Control::Move { .. });
+        let _ = self.orders.send(Order {
+            quiet,
+            ..self.ordered(from, by, verb, &args)
+        });
     }
 
     fn order(&self, from: SessionId, by: User, verb: Verb, args: &str) {
@@ -616,6 +615,17 @@ impl Bot {
                             None => "There's no song with that number.".into(),
                         },
                     },
+                    Verb::Move => {
+                        let places: Vec<_> = order.args.split_whitespace().map(str::parse::<usize>).collect();
+                        let &[Ok(from), Ok(to)] = &places[..] else {
+                            return self.sorry(told, commands::usage(Verb::Move));
+                        };
+                        match deck.rearrange(from, to) {
+                            Some(_) if order.quiet => return,
+                            Some(song) => format!("Moved {} to number {to}.", describe(&song)),
+                            None => "There's no song with that number.".into(),
+                        }
+                    }
                     _ => unreachable!("handled above"),
                 };
                 self.say(told, said);

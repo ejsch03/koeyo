@@ -1,6 +1,7 @@
 // Messages, and what's typed.
 
 import { Theme, Avatar, BotBadge, Icon, Icons, LinkButton, MenuLine, Sheet, Tip, Tips } from "parts.slint";
+import { CrowdRow } from "crowd.slint";
 
 export struct FileRow {
     id: int,
@@ -89,6 +90,12 @@ export struct GifRow {
     height: length,
 }
 
+// What's typed, and where the cursor is in it, once a mention names someone.
+export struct Named {
+    text: string,
+    cursor: int,
+}
+
 export global Talk {
     // Every picture that shows, by its slot. Those that move change.
     in property <[image]> images;
@@ -111,6 +118,12 @@ export global Talk {
     callback paste() -> bool;
     callback find-gifs(string);
     callback send-gif(int);
+    // Whom the mention that's being typed may name, and which of them Enter picks.
+    in property <[CrowdRow]> people;
+    in-out property <int> chosen;
+    // Names one of them, in what's typed, with the cursor there.
+    callback name(int, string, int) -> Named;
+    callback name-nobody();
     // What's typed while nothing else takes it: whether it goes to the message.
     pure callback is-typing(string) -> bool;
 }
@@ -552,7 +565,7 @@ export component MessageItem inherits Rectangle {
     VerticalLayout {
         if root.message.day != "": DayLine { day: root.message.day; }
         Rectangle {
-            background: root.message.for-me ? Theme.mention.with-alpha(root.hovered ? 16% : 10%) : root.hovered ? Theme.panel.with-alpha(70%) : transparent;
+            background: root.message.for-me ? Theme.mention.with-alpha(root.hovered ? 16% : 10%) : root.hovered ? Theme.hover : transparent;
             if root.message.for-me: Rectangle { x: 0px; width: 2px; background: Theme.mention; }
             // Right-clicked: what can be done with it. (A menu area takes the click before the
             // text does, which takes all the others.)
@@ -877,13 +890,43 @@ component GifPicker inherits Rectangle {
     }
 }
 
+// What's typed may become one of these: above the box.
+component Suggestions inherits Rectangle {
+    in property <string> title;
+
+    y: -self.height - 6px;
+    height: list.preferred-height;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.panel;
+    drop-shadow-blur: 18px;
+    drop-shadow-color: Theme.shadow;
+    list := VerticalLayout {
+        padding: 6px;
+        HorizontalLayout {
+            padding-left: 10px;
+            Text {
+                text: root.title;
+                color: Theme.faint;
+                font-size: 11px;
+                font-weight: 600;
+                height: 22px;
+                vertical-alignment: center;
+            }
+        }
+        @children
+    }
+}
+
 export component Composer inherits Rectangle {
     in-out property <string> draft <=> input.text;
     in property <string> placeholder;
     // Commands that what's typed may become.
     in property <[CommandRow]> suggestions;
     callback post(string) -> bool;
-    callback edited(string);
+    // What's typed, and where the cursor is.
+    callback edited(string, int);
     // What's typed once it's the command with this index.
     callback complete(int) -> string;
 
@@ -900,7 +943,7 @@ export component Composer inherits Rectangle {
         input.text += text;
         input.set-selection-offsets(input.text.character-count + 64, input.text.character-count + 64);
         input.focus();
-        root.edited(input.text);
+        root.edited(input.text, input.cursor-position-byte-offset);
     }
     function take(index: int) {
         input.text = root.complete(index);
@@ -908,56 +951,90 @@ export component Composer inherits Rectangle {
         input.set-selection-offsets(input.text.character-count, input.text.character-count);
         input.focus();
     }
+    function name(index: int) {
+        let named = Talk.name(index, input.text, input.cursor-position-byte-offset);
+        input.text = named.text;
+        input.set-selection-offsets(named.cursor, named.cursor);
+        input.focus();
+    }
 
-    if root.suggestions.length > 0 && input.has-focus: Rectangle {
-        y: -self.height - 6px;
-        height: list.preferred-height;
-        border-radius: 12px;
-        border-width: 1px;
-        border-color: Theme.line;
-        background: Theme.panel;
-        drop-shadow-blur: 18px;
-        drop-shadow-color: Theme.shadow;
-        list := VerticalLayout {
-            padding: 6px;
+    if root.suggestions.length > 0 && input.has-focus: Suggestions {
+        title: "Commands · Tab picks the first";
+        for command[i] in root.suggestions: Rectangle {
+            height: 32px;
+            border-radius: 7px;
+            background: pick.has-hover || i == 0 ? Theme.raised : transparent;
+            pick := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.take(i); }
+            }
             HorizontalLayout {
                 padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
                 Text {
-                    text: "Commands · Tab picks the first";
-                    color: Theme.faint;
-                    font-size: 11px;
+                    text: "/" + command.name + (command.takes != "" ? " <" + command.takes + ">" : "");
+                    color: Theme.text;
+                    font-size: 14px;
                     font-weight: 600;
-                    height: 22px;
                     vertical-alignment: center;
                 }
-            }
-            for command[i] in root.suggestions: Rectangle {
-                height: 32px;
-                border-radius: 7px;
-                background: pick.has-hover || i == 0 ? Theme.raised : transparent;
-                pick := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.take(i); }
+                Text {
+                    text: command.about;
+                    color: Theme.dim;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
                 }
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 8px;
-                    Text {
-                        text: "/" + command.name + (command.takes != "" ? " <" + command.takes + ">" : "");
-                        color: Theme.text;
-                        font-size: 14px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+            }
+        }
+    }
+
+    if Talk.people.length > 0 && input.has-focus: Suggestions {
+        x: 0px;
+        width: min(parent.width, 340px);
+        title: "People · Enter picks, ↑ and ↓ choose";
+        for person[i] in Talk.people: Rectangle {
+            height: 36px;
+            border-radius: 7px;
+            background: i == Talk.chosen ? Theme.raised : who.has-hover ? Theme.raised.with-alpha(50%) : transparent;
+            who := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.name(i); }
+            }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    Avatar {
+                        size: 24px;
+                        corner: 12px;
+                        picture: person.picture;
+                        initial: person.initial;
+                        tint: person.color;
                     }
-                    Text {
-                        text: command.about;
-                        color: Theme.dim;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                    }
+                }
+                Text {
+                    text: person.name;
+                    color: person.color;
+                    font-size: 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if person.bot: VerticalLayout {
+                    alignment: center;
+                    BotBadge { }
+                }
+                if !person.bot && !person.online: Text {
+                    text: "Offline";
+                    color: Theme.faint;
+                    font-size: 12px;
+                    vertical-alignment: center;
                 }
             }
         }
@@ -1086,8 +1163,28 @@ export component Composer inherits Rectangle {
                         font-size: 15px;
                         selection-background-color: Theme.accent.with-alpha(45%);
                         accessible-label: root.placeholder;
-                        edited => { root.edited(self.text); }
+                        edited => { root.edited(self.text, self.cursor-position-byte-offset); }
+                        // (Moving into a mention, or out of it, counts as well.)
+                        changed cursor-position-byte-offset => { root.edited(self.text, self.cursor-position-byte-offset); }
                         key-pressed(event) => {
+                            if (Talk.people.length > 0 && !event.modifiers.shift) {
+                                if (event.text == Key.Return || event.text == Key.Tab) {
+                                    root.name(Talk.chosen);
+                                    return accept;
+                                }
+                                if (event.text == Key.DownArrow) {
+                                    Talk.chosen = mod(Talk.chosen + 1, Talk.people.length);
+                                    return accept;
+                                }
+                                if (event.text == Key.UpArrow) {
+                                    Talk.chosen = mod(Talk.chosen + Talk.people.length - 1, Talk.people.length);
+                                    return accept;
+                                }
+                                if (event.text == Key.Escape) {
+                                    Talk.name-nobody();
+                                    return accept;
+                                }
+                            }
                             if (event.text == Key.Tab && root.suggestions.length > 0) {
                                 root.take(0);
                                 return accept;

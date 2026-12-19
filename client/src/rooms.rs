@@ -77,6 +77,14 @@ impl Rooms {
         self.members.iter().any(|m| m.channel == channel)
     }
 
+    /// Whether it's news that this one shares something, in the channel that the user is in.
+    /// (Not if they only share another thing than before.)
+    pub fn starts_sharing(&self, now: &Member) -> bool {
+        let before = self.member(now.session);
+        let started = before.is_some_and(|b| b.channel == now.channel && b.sharing.is_none());
+        started && now.sharing.is_some() && self.here() == Some(now.channel)
+    }
+
     /// Someone entered a channel, or changed there.
     pub fn entered(&mut self, member: Member) {
         let same = |m: &&mut Member| m.session == member.session;
@@ -236,10 +244,17 @@ mod tests {
             title: "Screen".into(),
             sound: true,
         });
-        rooms.entered(Member {
-            sharing,
-            ..member(2, 3)
-        });
+        let shares = |session, channel| Member {
+            sharing: sharing.clone(),
+            ..member(session, channel)
+        };
+        assert!(rooms.starts_sharing(&shares(2, 3)));
+        assert!(rooms.starts_sharing(&shares(1, 3)), "the user, too");
+        assert!(!rooms.starts_sharing(&member(2, 3)));
+        assert!(!rooms.starts_sharing(&shares(3, 4)), "they're elsewhere");
+        assert!(!rooms.starts_sharing(&shares(4, 3)), "they only just came");
+        rooms.entered(shares(2, 3));
+        assert!(!rooms.starts_sharing(&shares(2, 3)), "they did already");
         rooms.watches(Some(SessionId(2)));
         let row = |i| {
             let row: MemberRow = lounge.row_data(i).unwrap();

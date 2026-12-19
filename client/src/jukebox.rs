@@ -6,9 +6,10 @@ use crate::{
     pictures::{COVER, Pictures},
 };
 use koeyo_common::proto::{ChannelId, Music, MusicKind, Queue, ToServer, UserId};
-use slint::{ModelRc, VecModel};
+use slint::{Model, ModelRc, VecModel};
 use std::{
     collections::HashMap,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -30,6 +31,10 @@ pub struct Jukebox {
     queue: Option<Queue>,
     /// When the queue came, which is when it had played that long.
     since: Instant,
+    /// What's next, as it shows. (It stays the same model, for a song to be dragged in it.)
+    rows: Rc<VecModel<TuneRow>>,
+    /// How often other songs were next, or in another order.
+    changes: i32,
     pages: Vec<Page>,
     at: usize,
     found: HashMap<String, Result<Vec<Music>, String>>,
@@ -41,6 +46,8 @@ impl Default for Jukebox {
         Self {
             queue: None,
             since: Instant::now(),
+            rows: Rc::default(),
+            changes: 0,
             pages: vec![Page::Queue],
             at: 0,
             found: HashMap::new(),
@@ -57,12 +64,21 @@ impl Jukebox {
         }
     }
 
+    /// What's next, which stays up to date.
+    pub fn rows(&self) -> ModelRc<TuneRow> {
+        ModelRc::from(self.rows.clone())
+    }
+
     pub fn page(&self) -> &Page {
         &self.pages[self.at]
     }
 
     /// The server says what plays now.
     pub fn set_queue(&mut self, queue: Queue) {
+        let before = self.queue.iter().flat_map(|q| &q.next).map(|m| &m.uri);
+        if !before.eq(queue.next.iter().map(|m| &m.uri)) {
+            self.changes = self.changes.wrapping_add(1);
+        }
         self.queue = Some(queue);
         self.since = Instant::now();
     }
@@ -178,8 +194,17 @@ impl Jukebox {
         let (page, mut rows, mut opened, mut busy, mut note) = (0, Vec::new(), TuneRow::default(), false, String::new());
         let page = match self.page() {
             Page::Queue => {
-                if let Some(queue) = &self.queue {
-                    rows.extend(queue.next.iter().enumerate().map(|(i, m)| row(m, i as i32, pictures)));
+                let next = self.queue.iter().flat_map(|q| &q.next).enumerate();
+                let next: Vec<_> = next.map(|(i, m)| row(m, i as i32, pictures)).collect();
+                for (i, row) in next.iter().enumerate() {
+                    match self.rows.row_data(i) {
+                        Some(before) if before == *row => {}
+                        Some(_) => self.rows.set_row_data(i, row.clone()),
+                        None => self.rows.push(row.clone()),
+                    }
+                }
+                while self.rows.row_count() > next.len() {
+                    self.rows.remove(next.len());
                 }
                 page
             }
@@ -230,6 +255,7 @@ impl Jukebox {
         };
         tunes.set_page(page);
         tunes.set_rows(ModelRc::new(VecModel::from(rows)));
+        tunes.set_changes(self.changes);
         tunes.set_opened(opened);
         tunes.set_busy(busy);
         tunes.set_note(note.into());
@@ -359,6 +385,31 @@ mod tests {
         assert_eq!(jukebox.seek(1.5), Some(199_000));
         let queue = jukebox.queue.as_ref().unwrap();
         assert!(queue.loading && queue.played_ms == 199_000);
+    }
+
+    #[test]
+    fn it_is_known_when_other_songs_are_next() {
+        let songs = |uris: &[&str]| {
+            let song = |uri: &&str| Music {
+                uri: (*uri).into(),
+                kind: MusicKind::Song,
+                title: (*uri).into(),
+                about: String::new(),
+                length_ms: 1000,
+                picture: None,
+            };
+            uris.iter().map(song).collect::<Vec<_>>()
+        };
+        let mut jukebox = Jukebox::default();
+        let mut changes = |next: &[&str], paused| {
+            jukebox.set_queue(Queue { next: songs(next), paused, ..Queue::default() });
+            jukebox.changes
+        };
+        assert_eq!(changes(&[], false), 0);
+        assert_eq!(changes(&["a", "b"], false), 1);
+        assert_eq!(changes(&["a", "b"], true), 1, "only paused");
+        assert_eq!(changes(&["b", "a"], true), 2);
+        assert_eq!(changes(&["b"], true), 3);
     }
 
     #[test]

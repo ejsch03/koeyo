@@ -1,4 +1,4 @@
-//! How the app looks: koeyo's own colors, or one of the themes that Squint has.
+//! How the app looks: koeyo's own colors, one of the themes that Squint has, or a very dark one.
 
 use crate::{AppWindow, Hub, LookRow, Theme};
 use slint::{Color, ComponentHandle, ModelRc, VecModel};
@@ -25,8 +25,9 @@ pub struct Look {
     live: u32,
 }
 
-/// koeyo's first, then the others as Squint lists them.
-pub const LOOKS: [Look; 15] = [
+/// koeyo's first, then the others as Squint lists them, then the very dark ones. The picker shows
+/// them in threes, and has no room for an eighth row in the smallest window.
+pub const LOOKS: [Look; 21] = [
     look("koeyo", "Koeyo", false, [0x15161c, 0x1b1d25, 0x2a2d39, 0x282b37, 0xe7e9f0, 0xa2a8ba, 0x7c8cff, 0x10121a, 0xff7b7b, 0x4fd18b]),
     look("github-dark", "GitHub Dark", false, [0x0d1117, 0x161b22, 0x30363d, 0x21262d, 0xe6edf3, 0x9198a1, 0x1f6feb, 0xffffff, 0xf85149, 0x3fb950]),
     look("github-light", "GitHub Light", true, [0xf6f8fa, 0xffffff, 0xd1d9e0, 0xeaeef2, 0x1f2328, 0x59636e, 0x0969da, 0xffffff, 0xd1242f, 0x1a7f37]),
@@ -42,6 +43,13 @@ pub const LOOKS: [Look; 15] = [
     look("solarized-light", "Solarized Light", true, [0xfdf6e3, 0xfffbf0, 0xe5dcc3, 0xf2ead5, 0x073642, 0x657b83, 0x2076b3, 0xffffff, 0xdc322f, 0x859900]),
     look("bubblegum-dark", "Bubblegum Dark", false, [0x1a0f16, 0x241722, 0x3d2434, 0x2e1c29, 0xfbe9f3, 0xbd94aa, 0xff5eb0, 0x2a0512, 0xff8a72, 0x5fd38d]),
     look("bubblegum-light", "Bubblegum Light", true, [0xfff0f7, 0xffffff, 0xf5b8d4, 0xffe3f0, 0x3d0d28, 0x8a5f77, 0xd81b7f, 0xffffff, 0xb3261e, 0x1f8a4c]),
+    // Black where nothing is, so that an OLED screen turns those pixels off: lines part things.
+    look("amoled", "AMOLED", false, [0x000000, 0x000000, 0x27272c, 0x1e1e23, 0xf2f2f5, 0xa0a0aa, 0x7c8cff, 0x000000, 0xff6b6b, 0x3ddc84]),
+    look("midnight", "Midnight", false, [0x07090f, 0x0c0f18, 0x1d2335, 0x1a2032, 0xdfe6f5, 0x8f9bb6, 0x5ec8f2, 0x04121a, 0xff7a85, 0x4fd6a0]),
+    look("moonfly", "Moonfly", false, [0x080808, 0x121212, 0x2a2a2a, 0x242424, 0xc6c6c6, 0x949494, 0x80a0ff, 0x080808, 0xff5454, 0x36c692]),
+    look("ayu-dark", "Ayu Dark", false, [0x0b0e14, 0x11151c, 0x232a35, 0x1e242e, 0xd1cec6, 0x8a9199, 0xe6b450, 0x0b0e14, 0xf07178, 0xaad94c]),
+    look("vesper", "Vesper", false, [0x101010, 0x171717, 0x2c2c2c, 0x262626, 0xffffff, 0xa0a0a0, 0xffc799, 0x101010, 0xff8080, 0x99ffe4]),
+    look("night-owl", "Night Owl", false, [0x011627, 0x071f33, 0x173550, 0x153048, 0xd6deeb, 0x89a4bb, 0x82aaff, 0x011627, 0xef5350, 0x22da6e]),
 ];
 
 const fn look(id: &'static str, name: &'static str, light: bool, c: [u32; 10]) -> Look {
@@ -80,6 +88,17 @@ fn between(a: u32, b: u32, part: f32) -> Color {
     Color::from_rgb_u8(channel(16), channel(8), channel(0))
 }
 
+/// What hints are written on: nearly black, unless the window is as dark already.
+fn bubble(look: &Look) -> Color {
+    let part = |shift: u32, weight: u32| ((look.base >> shift) & 0xff) * weight;
+    let brightness = (part(16, 299) + part(8, 587) + part(0, 114)) / 1000;
+    match (look.light, brightness) {
+        (true, _) => color(0x1f2328),
+        (false, 0..15) => color(look.raised),
+        (false, _) => color(0x0b0c10),
+    }
+}
+
 /// Paints the window so.
 pub fn apply(window: &AppWindow, look: &Look) {
     let theme = window.global::<Theme>();
@@ -96,6 +115,12 @@ pub fn apply(window: &AppWindow, look: &Look) {
     theme.set_danger(color(look.danger));
     theme.set_live(color(look.live));
     theme.set_mention(if look.light { color(0xb7791f) } else { color(0xf0b232) });
+    // Lighter than the background, also where panels aren't.
+    theme.set_hover(match look.panel == look.base {
+        true => color(look.raised).with_alpha(0.5),
+        false => color(look.panel).with_alpha(0.7),
+    });
+    theme.set_bubble(bubble(look));
     theme.set_light(look.light);
     window.set_light_scheme(look.light);
     title_bar(window, look);
@@ -163,6 +188,15 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), LOOKS.len());
+    }
+
+    #[test]
+    fn hints_stand_out_from_the_window() {
+        for look in &LOOKS {
+            assert_ne!(bubble(look), color(look.base), "{}", look.name);
+        }
+        assert_eq!(bubble(find("koeyo")), color(0x0b0c10));
+        assert_eq!(bubble(find("amoled")), color(find("amoled").raised));
     }
 
     #[test]

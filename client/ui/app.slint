@@ -2,7 +2,7 @@ import { CheckBox, ComboBox, ListView, Palette } from "std-widgets.slint";
 import { PersonPanel, PersonRow, PersonSize } from "person.slint";
 import { LiveBadge, Picker, SharingNote, SourceRow, StreamView } from "screens.slint";
 import { Theme, Tips, TipBubble, Avatar, BotBadge, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, SmallButton, Tip } from "parts.slint";
-import { Talk, Emoji, MessageRow, CommandRow, Composer, MessageItem, PictureViewer, Viewer } from "chat.slint";
+import { Talk, Named, Emoji, MessageRow, CommandRow, Composer, MessageItem, PictureViewer, Viewer } from "chat.slint";
 import { Places, PlaceItem, PlaceRow, MemberRow, CategoryChoice } from "places.slint";
 import { Crowd, CrowdList, CrowdRow } from "crowd.slint";
 import { Tunes, TunesPanel, TuneRow, NowPlayingCard } from "tunes.slint";
@@ -286,7 +286,7 @@ component Chat inherits Rectangle {
     callback choose-picture;
     callback remove-picture;
     in property <[CommandRow]> suggestions;
-    callback edited(string);
+    callback edited(string, int);
     callback complete(int) -> string;
     // The channel that shows: its name, and whether it's the music channel.
     in property <string> channel;
@@ -833,7 +833,7 @@ component Chat inherits Rectangle {
                         composer := Composer {
                             placeholder: root.music ? "Message #" + root.channel + ", or /play something" : "Message #" + root.channel;
                             suggestions: root.suggestions;
-                            edited(text) => { root.edited(text); }
+                            edited(text, cursor) => { root.edited(text, cursor); }
                             complete(i) => { root.complete(i) }
                             post(body) => {
                                 if (root.post(body)) {
@@ -897,7 +897,7 @@ component Chat inherits Rectangle {
         width: toast-text.preferred-width + 28px;
         height: 34px;
         border-radius: 17px;
-        background: Theme.light ? #1f2328 : #0b0c10;
+        background: Theme.bubble;
         drop-shadow-blur: 12px;
         drop-shadow-color: Theme.shadow;
         toast-text := Text { text: root.toast; color: #f2f3f5; font-size: 13px; font-weight: 500; }
@@ -1054,7 +1054,7 @@ export component AppWindow inherits Window {
     callback remove-picture;
     // Commands that what's typed may become.
     in property <[CommandRow]> suggestions;
-    callback edited(text: string);
+    callback edited(text: string, cursor: int);
     callback complete(index: int) -> string;
     in-out property <string> notice;
     in property <string> toast;
@@ -1181,7 +1181,7 @@ export component AppWindow inherits Window {
         choose-picture => { root.choose-picture(); }
         remove-picture => { root.remove-picture(); }
         suggestions: root.suggestions;
-        edited(text) => { root.edited(text); }
+        edited(text, cursor) => { root.edited(text, cursor); }
         complete(i) => { root.complete(i) }
         channel: root.channel;
         music: root.music;

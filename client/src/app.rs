@@ -5,14 +5,14 @@ mod files;
 mod manage;
 
 use crate::{
-    AppWindow, CommandRow, Crowd, Devices, Hub, MessageRow, Page, Places, Talk, Tunes,
+    AppWindow, CommandRow, Crowd, Devices, Hub, MessageRow, Named, Page, Places, Talk, Tunes,
     chime::{self, Chime},
     crowd::People,
     jukebox::{self, Jukebox},
     log::{self, Change, Log, Shown},
     media::{Decoded, Media},
     net::{self, Command, Event, Login},
-    pictures::{BADGE, ICON, LARGE, Pictures},
+    pictures::{BADGE, ICON, LARGE, MEMBER, Pictures},
     places::{Around, Layout},
     rooms::Rooms,
     settings::{LOUDEST, Settings},
@@ -137,10 +137,12 @@ struct Chat {
     server: String,
     me: User,
     info: ServerInfo,
-    /// What may be typed for the bot to do something, and which of those are suggested for
-    /// what's typed, after what it starts with.
+    /// What may be typed for the bot to do something.
     commands: Vec<proto::Command>,
-    suggested: (String, Vec<usize>),
+    /// What's suggested for what's typed.
+    suggested: Suggested,
+    /// Where the mention starts for which the user wants no suggestions.
+    hushed: Option<usize>,
     rooms: Rooms,
     layout: Layout,
     people: People,
@@ -402,7 +404,16 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     window.on_remove_picture(move || on.borrow().tell(ToServer::SetPicture(None)));
     let on = app.clone();
-    window.on_edited(move |typed| on.borrow_mut().suggest(&typed));
+    window.on_edited(move |typed, cursor| on.borrow_mut().suggest(&typed, cursor as usize));
+    let talk = window.global::<Talk>();
+    let on = app.clone();
+    talk.on_name(move |index, typed, cursor| {
+        let named = on.borrow_mut().name(index, &typed, cursor as usize);
+        let (text, cursor) = named.unwrap_or((typed.into(), cursor as usize));
+        Named { text: text.into(), cursor: cursor as i32 }
+    });
+    let on = app.clone();
+    talk.on_name_nobody(move || on.borrow_mut().name_nobody());
     let on = app.clone();
     window.on_complete(move |index| on.borrow_mut().complete(index).into());
     // Others open files, or who knows what programs.
@@ -506,6 +517,12 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
             _ => Control::Leave,
         };
         on.borrow().tell(ToServer::Control(control));
+    });
+    let on = app.clone();
+    tunes.on_move(move |from, to| {
+        if let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) {
+            on.borrow().tell(ToServer::Control(Control::Move { from, to }));
+        }
     });
     let on = app.clone();
     tunes.on_seek(move |fraction| on.borrow_mut().seek(fraction));
@@ -678,6 +695,7 @@ impl App {
         let talk = window.global::<Talk>();
         talk.set_replying("".into());
         talk.set_pending(ModelRc::default());
+        talk.set_people(ModelRc::default());
         talk.set_gifs_shown(false);
         self.asked = None;
     }
@@ -949,15 +967,28 @@ impl App {
         hub.set_bot_picture(pictures.image(bot.and_then(|b| b.picture), LARGE));
     }
 
-    /// Suggests the commands that what's typed may become.
-    fn suggest(&mut self, typed: &str) {
+    /// Suggests the commands that what's typed may become, or whom an `@` at the cursor may
+    /// name.
+    fn suggest(&mut self, typed: &str, cursor: usize) {
         let window = self.window();
         let Some(chat) = &mut self.chat else { return };
-        let suggested = suggestions(&chat.commands, typed);
+        let naming = log::naming(typed, cursor);
+        if naming.is_none() {
+            chat.hushed = None;
+        }
+        let (start, commands) = suggestions(&chat.commands, typed);
+        let suggested = match naming.filter(|(at, _)| Some(*at) != chat.hushed) {
+            _ if !commands.is_empty() => Suggested::Commands(start, commands),
+            Some((at, name)) => {
+                let people = chat.people.named(name, chat.me.id);
+                Suggested::People(at, people.into_iter().take(MOST_NAMED).collect())
+            }
+            None => Suggested::Nothing,
+        };
         if suggested == chat.suggested {
             return;
         }
-        let row = |&i: &usize| {
+        let command = |&i: &usize| {
             let command: &proto::Command = &chat.commands[i];
             CommandRow {
                 name: command.name.as_str().into(),
@@ -965,9 +996,40 @@ impl App {
                 about: command.about.as_str().into(),
             }
         };
-        let rows: Vec<_> = suggested.1.iter().map(row).collect();
-        window.set_suggestions(ModelRc::new(VecModel::from(rows)));
+        let light = window.global::<crate::Theme>().get_light();
+        let mut pictures = self.pictures.borrow_mut();
+        let person = |&id: &UserId| Some(chat.people.row(chat.people.get(id)?, &mut pictures, MEMBER, light));
+        let (commands, people): (Vec<_>, Vec<_>) = match &suggested {
+            Suggested::Nothing => Default::default(),
+            Suggested::Commands(_, commands) => (commands.iter().map(command).collect(), Vec::new()),
+            Suggested::People(_, people) => (Vec::new(), people.iter().filter_map(person).collect()),
+        };
+        window.set_suggestions(ModelRc::new(VecModel::from(commands)));
+        let talk = window.global::<Talk>();
+        talk.set_chosen(0);
+        talk.set_people(ModelRc::new(VecModel::from(people)));
         chat.suggested = suggested;
+    }
+
+    /// What's typed, and where the cursor is, once the mention there names one of those who are
+    /// suggested.
+    fn name(&mut self, index: i32, typed: &str, cursor: usize) -> Option<(String, usize)> {
+        self.window().global::<Talk>().set_people(ModelRc::default());
+        let chat = self.chat.as_mut()?;
+        let Suggested::People(at, people) = std::mem::take(&mut chat.suggested) else {
+            return None;
+        };
+        let name = chat.people.name(*people.get(usize::try_from(index).ok()?)?)?;
+        log::with_name(typed, at, cursor, name)
+    }
+
+    /// The user wants no suggestions for the mention that they type.
+    fn name_nobody(&mut self) {
+        self.window().global::<Talk>().set_people(ModelRc::default());
+        let Some(chat) = &mut self.chat else { return };
+        if let Suggested::People(at, _) = std::mem::take(&mut chat.suggested) {
+            chat.hushed = Some(at);
+        }
     }
 
     /// What's typed once it's one of the suggested commands.
@@ -976,8 +1038,10 @@ impl App {
         let Some(chat) = &mut self.chat else {
             return String::new();
         };
-        let (start, suggested) = std::mem::take(&mut chat.suggested);
         window.set_suggestions(ModelRc::default());
+        let Suggested::Commands(start, suggested) = std::mem::take(&mut chat.suggested) else {
+            return String::new();
+        };
         let command = usize::try_from(index).ok().and_then(|i| suggested.get(i));
         match command {
             Some(&i) => format!("{start}{} ", chat.commands[i].name),
@@ -1020,6 +1084,7 @@ impl App {
         places.set_rows(welcome.layout.rows());
         places.set_categories(welcome.layout.choices());
         window.global::<Crowd>().set_rows(welcome.people.rows());
+        window.global::<Tunes>().set_queue(welcome.jukebox.rows());
         let hub = window.global::<Hub>();
         hub.set_address(entry.address.as_str().into());
         hub.set_fingerprint(server.as_str().into());
@@ -1031,6 +1096,7 @@ impl App {
             info: welcome.info,
             commands: welcome.commands,
             suggested: Default::default(),
+            hushed: None,
             rooms,
             layout: welcome.layout,
             people: welcome.people,
@@ -1171,7 +1237,7 @@ impl App {
             reply,
             files,
         });
-        self.suggest("");
+        self.suggest("", 0);
         true
     }
 
@@ -1524,6 +1590,7 @@ impl App {
                 let before = chat.rooms.member(member.session).map(|m| m.channel);
                 let me = member.session == chat.rooms.me();
                 let (channel, bot) = (member.channel, member.user.bot);
+                let shares = chat.rooms.starts_sharing(&member);
                 chat.rooms.entered(member);
                 let moved = before != Some(channel);
                 if me && moved {
@@ -1535,6 +1602,8 @@ impl App {
                     self.chime(Chime::Came);
                 } else if moved && here.is_some() && before == here {
                     self.chime(Chime::Went);
+                } else if shares {
+                    self.chime(Chime::Shares);
                 }
                 if bot {
                     self.level_bots();
@@ -1697,6 +1766,20 @@ impl App {
         self.show_voice();
     }
 }
+
+/// What's suggested while the user types.
+#[derive(Debug, Default, PartialEq)]
+enum Suggested {
+    #[default]
+    Nothing,
+    /// Commands, after what starts them.
+    Commands(String, Vec<usize>),
+    /// Whom the mention that starts there may name.
+    People(usize, Vec<UserId>),
+}
+
+/// How many people are suggested at most.
+const MOST_NAMED: usize = 8;
 
 /// What a welcome brings, made ready.
 struct Welcome {

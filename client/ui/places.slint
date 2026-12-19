@@ -265,9 +265,13 @@ export component PlaceItem inherits VerticalLayout {
     private property <bool> draggable: Places.admin && root.place.kind != 3;
     private property <bool> dragged: Places.dragging && Places.drag-kind == root.place.kind && Places.drag-id == root.place.id;
     private property <length> pressed-y;
+    private property <bool> held;
     // So that letting go isn't a click.
     private property <bool> was-dragged;
-    private property <bool> over: Places.dragging && Places.drag-y >= root.absolute-position.y && Places.drag-y < root.absolute-position.y + root.height;
+    // (With the gap below it. What's above all rows or below them counts as the first or the last.)
+    private property <bool> over: Places.dragging
+        && (root.index == 0 || Places.drag-y >= root.absolute-position.y)
+        && (root.index == Places.rows.length - 1 || Places.drag-y < root.absolute-position.y + root.height + 2px);
     private property <bool> upper: Places.drag-y < root.absolute-position.y + 17px;
     private property <bool> line-above: Places.line-at == root.index && !Places.line-below;
     private property <bool> line-below: Places.line-at == root.index && Places.line-below;
@@ -275,10 +279,11 @@ export component PlaceItem inherits VerticalLayout {
     changed upper => { if (self.over) { Places.aim(root.index, root.upper); } }
     function press(y: length) {
         root.pressed-y = y;
+        root.held = true;
         root.was-dragged = false;
     }
     function drag(y: length) {
-        if (root.draggable && !Places.dragging && abs(y - root.pressed-y) > 5px) {
+        if (root.draggable && root.held && !Places.dragging && abs(y - root.pressed-y) > 5px) {
             Places.drag-kind = root.place.kind;
             Places.drag-id = root.place.id;
             Places.dragging = true;
@@ -287,6 +292,7 @@ export component PlaceItem inherits VerticalLayout {
         if (root.dragged) { Places.drag-y = y; }
     }
     function let-go(done: bool) {
+        root.held = false;
         if (root.dragged) {
             Places.dragging = false;
             Places.drop(done);
@@ -379,7 +385,8 @@ export component PlaceItem inherits VerticalLayout {
         opacity: root.dragged ? 0.4 : 1;
         if root.line-above: DropLine { y: -2px; }
         if root.line-below: DropLine { y: parent.height; }
-        text-touch := TouchArea {
+        text-touch := Tip {
+            tip: root.draggable ? "Drag to move · right-click for more" : "";
             mouse-cursor: root.dragged ? MouseCursor.grabbing : pointer;
             clicked => { if (!root.was-dragged) { root.picked(); } }
             moved => { root.drag(self.absolute-position.y + self.mouse-y); }
@@ -431,7 +438,7 @@ export component PlaceItem inherits VerticalLayout {
         if root.line-above: DropLine { y: -2px; }
         if root.line-below && root.place.members.length == 0: DropLine { y: parent.height; }
         voice-touch := Tip {
-            tip: root.place.here ? "" : "Join " + root.place.name;
+            tip: root.draggable ? (root.place.here ? "Drag to move · right-click for more" : "Join " + root.place.name + " · drag to move") : root.place.here ? "" : "Join " + root.place.name;
             mouse-cursor: root.dragged ? MouseCursor.grabbing : root.place.here ? default : pointer;
             clicked => { if (!root.was-dragged) { Places.join(root.place.id); } }
             moved => { root.drag(self.absolute-position.y + self.mouse-y); }
