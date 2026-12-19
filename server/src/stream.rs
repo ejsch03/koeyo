@@ -62,6 +62,8 @@ pub struct Stream<L> {
     arrivals: Arrivals,
     /// What the sharer was asked for: renditions and pictures, and when.
     asked: VecDeque<((u8, u32), Instant)>,
+    /// The viewer who controls it, if the sharer lets one.
+    lent: Option<SessionId>,
 }
 
 struct Viewer<L> {
@@ -86,6 +88,7 @@ impl<L: Line> Stream<L> {
             recent: Recent::default(),
             arrivals: Arrivals::default(),
             asked: VecDeque::new(),
+            lent: None,
         }
     }
 
@@ -115,6 +118,7 @@ impl<L: Line> Stream<L> {
     /// Someone doesn't watch anymore. Returns whether they did.
     pub fn unwatch(&mut self, id: SessionId) -> bool {
         let before = self.viewers.len();
+        self.lent = self.lent.filter(|lent| *lent != id);
         self.viewers.retain(|viewer| viewer.id != id);
         self.viewers.len() < before
     }
@@ -224,6 +228,28 @@ impl<L: Line> Stream<L> {
             let mut asked = self.asked.iter();
             if !asked.any(|(asked, at)| *asked == what && now < *at + takes) {
                 self.ask(&rest, now);
+            }
+        }
+    }
+
+    /// The sharer lets a viewer control it, instead of whom it let before, or nobody. Returns
+    /// who that was.
+    pub const fn lend(&mut self, to: Option<SessionId>) -> Option<SessionId> {
+        std::mem::replace(&mut self.lent, to)
+    }
+
+    /// What someone's mouse and keyboard do, which is for the sharer if it lets them control it.
+    pub fn input(&self, id: SessionId, datagram: &Bytes) {
+        if self.lent == Some(id) {
+            self.line.send(datagram.clone());
+        }
+    }
+
+    /// The sharer tells whoever controls it how the pointer is.
+    pub fn pointer(&self, datagram: &Bytes) {
+        for (id, line) in self.viewers() {
+            if self.lent == Some(id) {
+                line.send(datagram.clone());
             }
         }
     }
@@ -566,6 +592,29 @@ mod tests {
         stream.sound(&sound);
         stream.clock(&Bytes::from_static(b"clock"));
         assert_eq!(viewer.0.take(), ["sound", "clock"]);
+    }
+
+    #[test]
+    fn only_the_one_it_is_lent_to_controls_it() {
+        let (mut stream, sharer, viewer) = watched();
+        let (other, other_line) = (SessionId(3), Kept::default());
+        stream.watch(other, other_line.clone(), false);
+        let (input, pointer) = (Bytes::from_static(b"input"), Bytes::from_static(b"pointer"));
+        let used = |stream: &Stream<Kept>| {
+            stream.input(SessionId(2), &input);
+            stream.input(other, &input);
+            stream.pointer(&pointer);
+            [&sharer, &viewer, &other_line].map(|line| line.0.take().len())
+        };
+        assert_eq!(used(&stream), [0, 0, 0]);
+        assert_eq!(stream.lend(Some(SessionId(2))), None);
+        assert_eq!(used(&stream), [1, 1, 0]);
+        assert_eq!(stream.lend(Some(other)), Some(SessionId(2)));
+        assert_eq!(used(&stream), [1, 0, 1]);
+        // It ends with their watching, for good.
+        stream.unwatch(other);
+        stream.watch(other, other_line.clone(), false);
+        assert_eq!(used(&stream), [0, 0, 0]);
     }
 
     /// From the sharer through the server to a viewer, with losses on both ways, and time

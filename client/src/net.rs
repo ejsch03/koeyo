@@ -65,6 +65,11 @@ pub enum Command {
     /// Watches what someone shares, or goes on with that and other wishes.
     Watch(SessionId, Wishes, Canvas),
     StopWatching,
+    /// Lets someone who watches what's shared control it, or nobody anymore.
+    Lend(Option<SessionId>),
+    /// Hands the user's mouse and keyboard to whoever lets them control what they share, or takes
+    /// them back.
+    Hold(bool),
     /// How loud that is.
     Volume(f32),
     /// The size or the place of what shows it changed.
@@ -102,8 +107,8 @@ pub enum Event {
     Trouble(String),
     /// How it goes with what's shared.
     Shares(share::Event),
-    /// So many watch that.
-    Viewers(usize),
+    /// They watch that.
+    Viewers(Vec<SessionId>),
     /// How it goes with what's watched, and whose that is.
     Watches(SessionId, watch::Event),
     /// What was fetched, or `None` if it couldn't be.
@@ -345,6 +350,8 @@ async fn stay(
                     screens.stop_watching();
                     messages.send(ToServer::Unwatch)?;
                 }
+                Some(Command::Lend(viewer)) => screens.lend(viewer),
+                Some(Command::Hold(hold)) => screens.hold(hold),
                 Some(Command::Volume(volume)) => screens.set_volume(volume),
                 Some(Command::Repaint) => screens.repaint(),
                 Some(Command::Upload { tag, name, content }) => {

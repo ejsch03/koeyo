@@ -145,6 +145,33 @@ fn describe(window: HWND) -> Option<Source> {
     }
 }
 
+impl Target {
+    /// Where it is on the screens, in pixels, if it shows.
+    pub(crate) fn area(self) -> Option<Area> {
+        match self {
+            Self::Window(window) => {
+                let window = HWND(window as _);
+                let is_small = unsafe { IsIconic(window) }.as_bool();
+                frame(window).filter(|_| !is_small)
+            }
+            Self::Screen(screen) => {
+                let mut info = MONITORINFO {
+                    cbSize: size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let found = unsafe { GetMonitorInfoW(HMONITOR(screen as _), &mut info) };
+                let (width, height) = size(&info.rcMonitor);
+                found.as_bool().then_some(Area {
+                    x: info.rcMonitor.left,
+                    y: info.rcMonitor.top,
+                    width,
+                    height,
+                })
+            }
+        }
+    }
+}
+
 /// Where a window is, without its shadow.
 fn frame(window: HWND) -> Option<Area> {
     let mut area = RECT::default();

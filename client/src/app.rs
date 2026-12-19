@@ -5,7 +5,8 @@ mod files;
 mod manage;
 
 use crate::{
-    AppWindow, CommandRow, Crowd, Devices, Hub, MessageRow, Named, Page, Places, Talk, Tunes,
+    AppWindow, CommandRow, Crowd, Devices, Hub, Lending, MessageRow, Named, Page, Places, Talk,
+    Tunes,
     chime::{self, Chime},
     crowd::People,
     jukebox::{self, Jukebox},
@@ -23,6 +24,7 @@ use koeyo_common::{
     net::Fingerprint,
     proto::{self, *},
 };
+use koeyo_screen::share;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
 use std::{
     cell::RefCell,
@@ -335,6 +337,8 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     window.on_stream_moved(move || on.borrow().stage.place());
     let on = app.clone();
     window.on_toggle_full(move || on.borrow().stage.toggle_full());
+    let on = app.clone();
+    window.on_chat_pulled(move || on.borrow_mut().change(Stage::keep_chat_size));
     // Once a slider stays where it is.
     let (on, saving) = (app.clone(), Rc::new(Timer::default()));
     let save_soon = move || {
@@ -369,13 +373,34 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     window.on_rename_person(move || on.borrow_mut().ask_rename_person());
     let (on, weak) = (app.clone(), window.as_weak());
     window.on_set_stream_quality(move |lines| {
-        let fps = weak.unwrap().get_stream_fps();
-        on.borrow_mut().stage.set_quality(lines, fps);
+        let window = weak.unwrap();
+        let (fps, mbps) = (window.get_stream_fps(), window.get_stream_bitrate());
+        on.borrow_mut().stage.set_quality(lines, fps, mbps);
     });
     let (on, weak) = (app.clone(), window.as_weak());
     window.on_set_stream_fps(move |fps| {
-        let lines = weak.unwrap().get_stream_quality();
-        on.borrow_mut().stage.set_quality(lines, fps);
+        let window = weak.unwrap();
+        let (lines, mbps) = (window.get_stream_quality(), window.get_stream_bitrate());
+        on.borrow_mut().stage.set_quality(lines, fps, mbps);
+    });
+    let (on, weak) = (app.clone(), window.as_weak());
+    window.on_set_stream_bitrate(move |mbps| {
+        let window = weak.unwrap();
+        let (lines, fps) = (window.get_stream_quality(), window.get_stream_fps());
+        on.borrow_mut().stage.set_quality(lines, fps, mbps);
+    });
+    let lending = window.global::<Lending>();
+    let on = app.clone();
+    lending.on_hold(move |hold| {
+        let mut app = on.borrow_mut();
+        // (It would take the place of some of the picture.)
+        app.close_person();
+        app.stage.hold(hold);
+    });
+    let on = app.clone();
+    lending.on_lend(move |viewer, lend| {
+        let viewer = u16::try_from(viewer).ok().filter(|_| lend);
+        on.borrow_mut().stage.lend(viewer.map(SessionId));
     });
     let on = app.clone();
     window.on_show_picker(move || look_for_sources(on.clone()));
@@ -898,11 +923,21 @@ impl App {
             }
             Event::Trouble(trouble) => self.window().set_trouble(trouble.into()),
             Event::Shares(event) => {
+                if event == share::Event::TakenBack {
+                    self.toast("You took control back.");
+                }
                 if let Some(why) = self.stage.hear(event) {
                     self.window().set_notice(why.into());
                 }
             }
-            Event::Viewers(viewers) => self.stage.set_viewers(viewers),
+            Event::Viewers(viewers) => {
+                let rooms = self.chat.as_ref().map(|chat| &chat.rooms);
+                let name = |id: SessionId| {
+                    let member = rooms.and_then(|rooms| rooms.member(id));
+                    (id, member.map_or_else(|| "Someone".into(), |m| m.user.name.clone()))
+                };
+                self.stage.set_viewers(viewers.into_iter().map(name).collect());
+            }
             Event::Watches(sharer, event) => self.stage.see(sharer, event),
             Event::Fetched(what, content) => self.fetched(what, content),
             Event::Latency(took) => {
@@ -1682,7 +1717,20 @@ impl App {
             ToClient::Disconnected { by } => {
                 self.toast(&format!("{} disconnected you from the voice channel.", by.name));
             }
-            ToClient::NotDone(why) => window.set_notice(why.to_string().into()),
+            ToClient::NotDone(why) => {
+                if why == Refusal::CannotControl {
+                    self.stage.not_lent();
+                }
+                window.set_notice(why.to_string().into());
+            }
+            ToClient::Lent { sharer, loan } => {
+                if let Some(name) = self.stage.lent(sharer, loan.is_some()) {
+                    self.toast(&match loan {
+                        Some(_) => format!("{name} lets you control what they share."),
+                        None => format!("{name} took control back."),
+                    });
+                }
+            }
             ToClient::Channels {
                 categories,
                 channels,

@@ -36,7 +36,9 @@ use windows::{
                 Graphics::Capture::IGraphicsCaptureItemInterop,
             },
         },
-        UI::WindowsAndMessaging::IsWindow,
+        UI::WindowsAndMessaging::{
+            IsWindow, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, QS_ALLINPUT,
+        },
     },
     core::{HSTRING, Interface, Owned, PCWSTR, factory, h},
 };
@@ -137,6 +139,15 @@ impl Waker {
         let millis = u32::try_from(millis).unwrap_or(u32::MAX - 1);
         unsafe { WaitForSingleObject(*self.0.0, millis) };
     }
+
+    /// The same, or until Windows has something for the calling thread.
+    pub(crate) fn wait_or_message(&self, at_most: Duration) {
+        let millis = at_most.as_micros().div_ceil(1000) as u32;
+        let handles = [*self.0.0];
+        unsafe {
+            MsgWaitForMultipleObjectsEx(Some(&handles), millis, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
+    }
 }
 
 /// A captured picture.
@@ -165,6 +176,8 @@ pub struct Capture {
     session: GraphicsCaptureSession,
     size: SizeInt32,
     ended: Arc<AtomicBool>,
+    /// Whether the pointer is in the pictures.
+    pointer: bool,
 }
 
 // SAFETY: these may be used from any thread.
@@ -220,7 +233,18 @@ impl Capture {
             session,
             size,
             ended,
+            pointer: true,
         })
+    }
+
+    /// Has the pointer in the pictures from now on, or not, where Windows offers that.
+    pub fn show_pointer(&mut self, shown: bool) {
+        if self.pointer != shown {
+            self.pointer = shown;
+            if can_hide_pointer() {
+                let _ = self.session.SetIsCursorCaptureEnabled(shown);
+            }
+        }
     }
 
     /// Whether there will be no more pictures: the window closed. (Windows doesn't always tell.)
@@ -281,6 +305,11 @@ fn at_least_one(size: SizeInt32) -> SizeInt32 {
     }
 }
 
+/// Whether pictures can be had without the pointer.
+pub fn can_hide_pointer() -> bool {
+    has(h!("IsCursorCaptureEnabled"))
+}
+
 /// Whether this Windows' capture sessions have such a property.
 fn has(property: &HSTRING) -> bool {
     let session = h!("Windows.Graphics.Capture.GraphicsCaptureSession");
@@ -297,4 +326,44 @@ fn since(at: i64) -> Duration {
     let now = i128::from(now) * 10_000_000 / i128::from(per_second.max(1));
     let units = (now - i128::from(at)).clamp(0, 10_000_000);
     Duration::from_nanos(units as u64 * 100)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::{
+        Win32::{
+            Foundation::HWND,
+            UI::{HiDpi::*, WindowsAndMessaging::*},
+        },
+        core::w,
+    };
+
+    /// Who controls a window points at places in its picture, which have to be where the window
+    /// has them.
+    #[test]
+    fn pictures_of_windows_are_as_large_as_where_they_are() {
+        start_com().unwrap();
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        // Nobody sees it, and clicks go through it.
+        let quiet = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        for style in [WS_OVERLAPPEDWINDOW, WS_POPUP] {
+            let name = w!("STATIC");
+            let window = unsafe {
+                let made = CreateWindowExW(
+                    quiet, name, name, style, 60, 70, 503, 407, None, None, None, None,
+                );
+                let window: HWND = made.unwrap();
+                SetLayeredWindowAttributes(window, Default::default(), 0, LWA_ALPHA).unwrap();
+                window
+            };
+            let target = Target::Window(window.0 as isize);
+            let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
+            std::thread::sleep(Duration::from_millis(300));
+            let area = target.area().unwrap();
+            let size = target.item().unwrap().Size().unwrap();
+            assert_eq!((size.Width, size.Height), (area.width, area.height));
+            unsafe { DestroyWindow(window) }.unwrap();
+        }
+    }
 }

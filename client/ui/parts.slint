@@ -189,6 +189,45 @@ export component IconButton inherits Rectangle {
     Text { text: root.text; color: Theme.text; font-size: 16px; }
 }
 
+// Between two parts of the window, to give one of them more room by pulling it.
+export component Divider inherits Rectangle {
+    // How wide it's to be (or high), and where in that the line is.
+    out property <length> thickness: 9px;
+    out property <length> line: 3px;
+    // Between left and right, rather than above and below.
+    in property <bool> upright;
+    // The line is to be there in the window.
+    callback pulled(length);
+    callback let-go;
+    private property <bool> held;
+    private property <bool> lit: held || touch.has-hover;
+
+    touch := TouchArea {
+        mouse-cursor: root.upright ? ew-resize : ns-resize;
+        // (It's told of moves with any button.)
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.held = true;
+            } else if (root.held && event.kind != PointerEventKind.move && event.kind != PointerEventKind.down) {
+                root.held = false;
+                root.let-go();
+            }
+        }
+        moved => {
+            if (root.held) {
+                root.pulled(root.line + (root.upright ? self.absolute-position.x + self.mouse-x - self.pressed-x : self.absolute-position.y + self.mouse-y - self.pressed-y));
+            }
+        }
+    }
+    Rectangle {
+        x: root.upright ? root.line : 0px;
+        y: root.upright ? 0px : root.line;
+        width: !root.upright ? root.width : root.lit ? 3px : 1px;
+        height: root.upright ? root.height : root.lit ? 3px : 1px;
+        background: root.lit ? Theme.accent : Theme.line;
+    }
+}
+
 // What's drawn with lines, in a square of 24.
 export global Icons {
     out property <string> microphone: "M12 3 a3 3 0 0 1 3 3 v5 a3 3 0 0 1 -6 0 v-5 a3 3 0 0 1 3 -3 z M6 11 a6 6 0 0 0 12 0 M12 17 v4";

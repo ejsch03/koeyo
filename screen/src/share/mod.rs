@@ -11,7 +11,8 @@ mod renditions;
 
 use crate::{
     CRASHED, IfCrashed, Network,
-    capture::{Capture, Target, Waker},
+    capture::{Capture, Target, Waker, can_hide_pointer},
+    control::act::{self, Controlled, Terms},
     encoder::EncoderConfig,
     lock,
     timer::{Awake, FineTimer},
@@ -19,10 +20,11 @@ use crate::{
 use anyhow::{Context as _, Result};
 use audience::Audience;
 use broadcast::Wire;
+use bytes::Bytes;
 use head_start::HeadStart;
 use koeyo_common::{
     datagram::{self, Kind},
-    proto::{SessionId, Wishes},
+    proto::{Loan, SessionId, Wishes},
     video::{Clock, Missing, Report},
 };
 use picture::Picture;
@@ -72,6 +74,10 @@ pub enum Event {
     Goes(Stats),
     /// It ended by itself: the window closed, or this went wrong.
     Ended(Option<String>),
+    /// Whether the mouse and keyboard of the viewer who controls it do something here now.
+    Held(bool),
+    /// The user took control back, with the keys that do so.
+    TakenBack,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -89,10 +95,15 @@ pub struct Share {
     audience: Arc<Audience>,
     wire: Arc<Wire>,
     orders: Arc<Orders>,
+    tell: Arc<dyn Fn(Event) + Send + Sync>,
+    /// The viewer who controls it.
+    lent: Mutex<Option<(SessionId, Controlled)>>,
 }
 
 struct Orders {
     settings: Mutex<Settings>,
+    /// Whether the pointer is to be in the pictures.
+    pictured: AtomicBool,
     over: AtomicBool,
 }
 
@@ -104,18 +115,19 @@ impl Share {
         network: Arc<dyn Network>,
         tell: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let tell = Arc::new(tell);
+        let tell: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(tell);
         let audience = Arc::new(Audience::new(Waker::new()?));
         let wire = Arc::new(Wire::new(me, network, tell.clone()));
         let orders = Arc::new(Orders {
             settings: Mutex::new(settings),
+            pictured: AtomicBool::new(true),
             over: AtomicBool::new(false),
         });
         let sharer = Sharer {
             audience: audience.clone(),
             wire: wire.clone(),
             orders: orders.clone(),
-            tell,
+            tell: tell.clone(),
         };
         thread::Builder::new()
             .name("share".into())
@@ -124,11 +136,14 @@ impl Share {
             audience,
             wire,
             orders,
+            tell,
+            lent: Mutex::default(),
         })
     }
 
-    /// Shares something else from now on, or another way.
+    /// Shares something else from now on, or another way. Nobody controls that yet.
     pub fn set(&self, settings: Settings) {
+        self.take_back();
         *lock(&self.orders.settings) = settings;
         self.audience.waker().wake();
     }
@@ -140,12 +155,59 @@ impl Share {
 
     /// Someone doesn't watch anymore.
     pub fn unwatch(&self, viewer: SessionId) {
+        lock(&self.lent).take_if(|(lent, _)| *lent == viewer);
         self.audience.unwatch(viewer);
     }
 
-    /// How many watch.
-    pub fn viewers(&self) -> usize {
-        self.audience.len()
+    /// Lets someone who watches control it, instead of whom it let before. Returns whether they
+    /// watch.
+    pub fn lend(&self, viewer: SessionId, loan: Loan) -> Result<bool> {
+        let mut lent = lock(&self.lent);
+        *lent = None;
+        if !self.audience.has(viewer) {
+            return Ok(false);
+        }
+        let settings = *lock(&self.orders.settings);
+        let terms = Terms {
+            me: self.wire.me,
+            loan,
+            target: settings.target,
+            game: settings.game,
+        };
+        let audience = self.audience.clone();
+        let alone = move || audience.len() == 1 && can_hide_pointer();
+        let (tell, orders) = (self.tell.clone(), self.orders.clone());
+        let waker = self.audience.waker().clone();
+        let heard = move |event| match event {
+            act::Event::Held(held) => tell(Event::Held(held)),
+            act::Event::TakenBack => tell(Event::TakenBack),
+            act::Event::Pictured(pictured) => {
+                orders.pictured.store(pictured, Ordering::Relaxed);
+                waker.wake();
+            }
+        };
+        let controlled = Controlled::start(terms, self.wire.network.clone(), alone, heard)?;
+        *lent = Some((viewer, controlled));
+        Ok(true)
+    }
+
+    /// Nobody controls it once this returns.
+    pub fn take_back(&self) {
+        *lock(&self.lent) = None;
+    }
+
+    /// What a viewer's mouse and keyboard do, if they control it.
+    pub fn input(&self, viewer: SessionId, content: Bytes) {
+        if let Some((lent, controlled)) = &*lock(&self.lent)
+            && *lent == viewer
+        {
+            controlled.input(content);
+        }
+    }
+
+    /// They watch.
+    pub fn viewers(&self) -> Vec<SessionId> {
+        self.audience.all()
     }
 
     /// Whether anyone wants to hear something.
@@ -171,6 +233,7 @@ impl Share {
 
 impl Drop for Share {
     fn drop(&mut self) {
+        self.take_back();
         self.orders.over.store(true, Ordering::Relaxed);
         self.audience.waker().wake();
     }
@@ -260,6 +323,7 @@ impl Sharer {
             if self.is_over() || self.audience.len() == 0 || self.settings() != settings {
                 return Ok(Stop::ForNow);
             }
+            capture.show_pointer(self.orders.pictured.load(Ordering::Relaxed));
             if let Some(frame) = capture.take()? {
                 // (Windows being resized may be as small as that.)
                 if frame.size.0 >= 2 && frame.size.1 >= 2 {

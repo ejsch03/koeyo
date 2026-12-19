@@ -304,6 +304,8 @@ impl Session<'_> {
             ToServer::Watch { sharer, wishes } => seat.watch(sharer, wishes),
             ToServer::Unwatch => seat.unwatch(),
             ToServer::Give { viewer, rendition } => seat.give(viewer, rendition),
+            ToServer::CanControl => seat.can_control(),
+            ToServer::Lend(to) => self.settle(seat.lend(to)).await?,
             ToServer::SetPicture(picture) => {
                 if let Err(why) = shared.set_picture(seat.user().id, picture).await {
                     self.outbox.tell(&ToClient::PictureRefused(why)).await?;

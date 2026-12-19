@@ -1,7 +1,7 @@
 // Sharing the screen, and watching what others share.
 
 import { CheckBox, Slider } from "std-widgets.slint";
-import { Theme, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton } from "parts.slint";
+import { Theme, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, Tip } from "parts.slint";
 
 // Something to share.
 export struct SourceRow {
@@ -9,6 +9,27 @@ export struct SourceRow {
     detail: string,
     // Empty until it's there.
     picture: image,
+}
+
+// Someone who watches what the user shares.
+export struct ViewerRow {
+    session: int,
+    name: string,
+    // They may control it, and do just now.
+    lent: bool,
+    holds: bool,
+}
+
+// Controlling what someone shares, or letting others do that.
+export global Lending {
+    // The user may control what they watch, and their mouse and keyboard are the sharer's.
+    in property <bool> lent;
+    in property <bool> holds;
+    callback hold(bool);
+    // Who watches what the user shares, and whether that's a whole screen.
+    in property <[ViewerRow]> viewers;
+    in property <bool> whole;
+    callback lend(int, bool);
 }
 
 // Choices beside each other, of which one is chosen.
@@ -262,6 +283,11 @@ export component Picker inherits Rectangle {
     }
 }
 
+component BitrateChoice inherits Segments {
+    label: "Mbps at most";
+    choices: ["All Mbps", "20", "10", "5"];
+}
+
 // What someone shares. Where the picture goes, it's shown by another window that lies on top of
 // this one: nothing here can cover it, so what's around it makes room.
 export component StreamView inherits Rectangle {
@@ -276,12 +302,14 @@ export component StreamView inherits Rectangle {
     in property <float> volume;
     in property <int> quality;
     in property <int> fps;
+    in property <int> bitrate;
     in property <bool> full;
     in-out property <bool> beside;
     callback stop;
     callback set-volume(float);
     callback set-quality(int);
     callback set-fps(int);
+    callback set-bitrate(int);
     callback toggle-full;
 
     private property <bool> options;
@@ -289,6 +317,10 @@ export component StreamView inherits Rectangle {
     private property <bool> awake: true;
     private property <bool> bar-shown: !full || awake || options;
     private property <float> before-mute: 1;
+    // Not all choices fit beside each other.
+    private property <bool> narrow: root.width < 760px;
+    private property <bool> lent: Lending.lent;
+    private property <bool> holds: Lending.holds;
 
     // Where the picture has room, from this one's top left, and how much of that the bar covers.
     out property <length> top: full ? 0px : bar.height;
@@ -305,17 +337,24 @@ export component StreamView inherits Rectangle {
         wake();
         take-focus();
     }
+    // That the sharer lets the user control it is to be seen, also in full screen.
+    changed lent => { wake(); }
+    // Once it's read what gives the mouse back, the bar makes way for all of the picture.
+    changed holds => {
+        options = false;
+        wake();
+    }
 
     doze := Timer {
         interval: 2.5s;
         running: root.full && root.awake;
         triggered => {
-            if (!bar-touch.has-hover) { root.awake = false; }
+            if (!bar-touch.has-hover || root.holds) { root.awake = false; }
         }
     }
     keys := FocusScope {
         key-pressed(event) => {
-            if (event.text == Key.Escape && root.full) {
+            if ((event.text == Key.Escape && root.full) || event.text == Key.F11 || (event.text == Key.Return && event.modifiers.alt)) {
                 root.toggle-full();
                 return accept;
             }
@@ -349,7 +388,7 @@ export component StreamView inherits Rectangle {
 
         bar := Rectangle {
             y: root.bar-shown ? 0px : -self.height;
-            height: root.options ? 100px : 56px;
+            height: !root.options ? 56px : root.narrow ? 142px : 100px;
             background: Theme.panel;
             bar-touch := TouchArea { }
             VerticalLayout {
@@ -369,13 +408,23 @@ export component StreamView inherits Rectangle {
                     }
                     Text {
                         min-width: 0px;
-                        text: root.title;
-                        color: Theme.dim;
+                        text: root.holds ? "Ctrl+Alt+Shift+Z gives you your mouse and keyboard back" : root.title;
+                        color: root.holds ? Theme.mention : Theme.dim;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if root.trouble || root.width > 760px: Text {
+                    if Lending.lent && !root.holds: VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            width: 112px;
+                            height: 32px;
+                            text: "Take control";
+                            tip: "Use it with your mouse and keyboard (Ctrl+Alt+Shift+Z)";
+                            clicked => { Lending.hold(true); }
+                        }
+                    }
+                    if root.trouble || root.width > (Lending.lent ? 880px : 760px): Text {
                         text: root.stats;
                         color: root.trouble ? Theme.danger : Theme.faint;
                         font-size: 12px;
@@ -465,6 +514,20 @@ export component StreamView inherits Rectangle {
                         current: root.fps;
                         picked(i) => { root.set-fps(i); }
                     }
+                    if !root.narrow: BitrateChoice {
+                        current: root.bitrate;
+                        picked(i) => { root.set-bitrate(i); }
+                    }
+                }
+                if root.options && root.narrow: HorizontalLayout {
+                    height: 42px;
+                    padding-left: 20px;
+                    padding-bottom: 12px;
+                    alignment: start;
+                    BitrateChoice {
+                        current: root.bitrate;
+                        picked(i) => { root.set-bitrate(i); }
+                    }
                 }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
@@ -472,7 +535,29 @@ export component StreamView inherits Rectangle {
     }
 }
 
-// That the user shares something.
+// Someone who watches, whom the user may let control what they share.
+component ViewerLine inherits HorizontalLayout {
+    in property <ViewerRow> viewer;
+
+    height: 28px;
+    spacing: 4px;
+    Text {
+        min-width: 0px;
+        text: root.viewer.name;
+        color: root.viewer.lent ? Theme.text : Theme.dim;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+    LinkButton {
+        text: root.viewer.lent ? "Take back" : "Give control";
+        tip: root.viewer.lent ? "They can't use your mouse and keyboard anymore" : Lending.whole ? "Lets them use your computer with their mouse and keyboard" : "Lets them use this window with their mouse and keyboard";
+        clicked => { Lending.lend(root.viewer.session, !root.viewer.lent); }
+    }
+}
+
+// That the user shares something, and who watches.
 export component SharingNote inherits VerticalLayout {
     in property <string> title;
     in property <string> stats;
@@ -509,5 +594,34 @@ export component SharingNote inherits VerticalLayout {
         color: Theme.faint;
         font-size: 12px;
         overflow: elide;
+    }
+    if Lending.viewers.length <= 5: VerticalLayout {
+        for viewer in Lending.viewers: ViewerLine { viewer: viewer; }
+    }
+    // More than that scroll, so that the channels have room.
+    if Lending.viewers.length > 5: Rectangle {
+        height: 5.5 * 28px;
+        Flickable {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            content-width: self.width;
+            content-height: Lending.viewers.length * 28px;
+            for viewer[i] in Lending.viewers: ViewerLine {
+                x: 0px;
+                y: i * 28px;
+                width: parent.width;
+                viewer: viewer;
+            }
+        }
+    }
+    for viewer in Lending.viewers: VerticalLayout {
+        if viewer.lent: Text {
+            text: viewer.name + (viewer.holds ? " is using your " : " can use your ") + (Lending.whole ? "computer" : "window") + ". Ctrl+Alt+Shift+Z takes control back.";
+            color: viewer.holds ? Theme.mention : Theme.dim;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
     }
 }

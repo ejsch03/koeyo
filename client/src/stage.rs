@@ -2,7 +2,7 @@
 //! network for it is up to [`crate::screens`].)
 
 use crate::{
-    AppWindow, SourceRow, net::Command, rooms::Rooms, screens::Wanted, settings::ScreenSettings,
+    AppWindow, Lending, SourceRow, ViewerRow, net::Command, rooms::Rooms, screens::Wanted, settings::ScreenSettings,
 };
 use anyhow::{Context, Result, bail};
 use koeyo_common::proto::*;
@@ -30,6 +30,7 @@ const SHARED_FPS: [u32; 3] = [30, 60, 120];
 const SHARED_MBPS: [u32; 4] = [5, 10, 20, 40];
 const WATCHED_LINES: [u16; 4] = [0, 1080, 720, 480];
 const WATCHED_FPS: [u16; 3] = [0, 30, 15];
+const WATCHED_MBPS: [u32; 4] = [0, 20, 10, 5];
 
 /// The size of the small pictures of what there is to share: enough for sharp screens.
 const THUMBNAIL: (u32, u32) = (480, 270);
@@ -76,6 +77,8 @@ struct Watched {
     size: Option<(u32, u32)>,
     /// How many times in a row there were none.
     silent: u32,
+    /// The sharer lets the user control it.
+    lent: bool,
 }
 
 /// What the user shares.
@@ -83,7 +86,10 @@ struct Shared {
     what: Wanted,
     /// The server knows of it.
     is_known: bool,
-    viewers: usize,
+    /// Who watches, and their names.
+    viewers: Vec<(SessionId, String)>,
+    /// Whom of them the user lets control it, and whether they do just now.
+    lent: Option<(SessionId, bool)>,
     stats: share::Stats,
 }
 
@@ -136,6 +142,15 @@ impl Stage {
         window.set_share_sound(settings.sound);
         window.set_share_game(settings.game);
         window.set_volume(settings.volume);
+        window.set_chat_wide(settings.chat_width);
+        window.set_chat_share(settings.chat_share);
+    }
+
+    /// The user gave the chat more or less room beside the picture.
+    pub fn keep_chat_size(&mut self) {
+        let window = self.window();
+        self.settings.chat_width = window.get_chat_wide();
+        self.settings.chat_share = window.get_chat_share();
     }
 
     /// The user wants to watch what someone shares. Returns the channel to join for that, if
@@ -199,6 +214,7 @@ impl Stage {
         let window = self.window();
         window.set_stream_quality(0);
         window.set_stream_fps(0);
+        window.set_stream_bitrate(0);
         window.set_stream_stats("".into());
         window.set_stream_trouble(false);
         window.set_sharer(name.into());
@@ -215,6 +231,7 @@ impl Stage {
             wishes,
             size: None,
             silent: 0,
+            lent: false,
         });
         if let Some(surface) = &self.surface {
             surface.hide(); // what was shown before
@@ -285,7 +302,29 @@ impl Stage {
             self.toggle_full();
         }
         window.set_watching(false);
+        self.show_lent(false);
         self.command(Command::StopWatching);
+    }
+
+    /// Someone lets the user control what they share, or not anymore. Returns their name, if
+    /// that's news.
+    pub fn lent(&mut self, sharer: SessionId, lent: bool) -> Option<String> {
+        let watched = self.watched.as_mut().filter(|w| w.sharer == sharer)?;
+        let was_lent = std::mem::replace(&mut watched.lent, lent);
+        self.show_lent(lent);
+        (was_lent != lent).then(|| self.window().get_sharer().into())
+    }
+
+    fn show_lent(&self, lent: bool) {
+        let window = self.window();
+        let lending = window.global::<Lending>();
+        lending.set_lent(lent);
+        lending.set_holds(false);
+    }
+
+    /// Hands the user's mouse and keyboard to the sharer, or takes them back.
+    pub fn hold(&self, hold: bool) {
+        self.command(Command::Hold(hold));
     }
 
     /// Puts the picture where there's room for it.
@@ -295,7 +334,7 @@ impl Stage {
             return;
         };
         let window = self.window();
-        if window.get_picker_shown() {
+        if window.get_stream_behind() {
             return surface.hide(); // it would cover that
         }
         let scale = window.window().scale_factor();
@@ -349,17 +388,18 @@ impl Stage {
     }
 
     /// The user wants it with other choices of those the window shows.
-    pub fn set_quality(&mut self, lines: i32, fps: i32) {
+    pub fn set_quality(&mut self, lines: i32, fps: i32, mbps: i32) {
         let window = self.window();
         window.set_stream_quality(lines);
         window.set_stream_fps(fps);
+        window.set_stream_bitrate(mbps);
         let Some(watched) = &mut self.watched else {
             return;
         };
         watched.wishes.quality = Quality {
             lines: WATCHED_LINES.get(lines as usize).copied().unwrap_or(0),
             fps: WATCHED_FPS.get(fps as usize).copied().unwrap_or(0),
-            kbps: 0,
+            kbps: 1000 * WATCHED_MBPS.get(mbps as usize).copied().unwrap_or(0),
         };
         self.tell_wishes();
     }
@@ -395,6 +435,10 @@ impl Stage {
             watch::Event::Failed(why) => {
                 watched.size = None;
                 self.cannot_show(&why);
+            }
+            watch::Event::Holds(holds) => {
+                // (It may have ended meanwhile.)
+                window.global::<Lending>().set_holds(holds && watched.lent);
             }
         }
     }
@@ -488,12 +532,14 @@ impl Stage {
         };
         self.command(Command::Share(what.clone()));
         match &mut self.shared {
-            Some(shared) => shared.what = what,
+            // Nobody controls that yet.
+            Some(shared) => (shared.what, shared.lent) = (what, None),
             none => {
                 *none = Some(Shared {
                     what,
                     is_known: false,
-                    viewers: 0,
+                    viewers: Vec::new(),
+                    lent: None,
                     stats: share::Stats::default(),
                 });
             }
@@ -535,13 +581,44 @@ impl Stage {
                 self.stop_sharing();
                 why.map(|why| format!("Your screen can't be shared: {why}."))
             }
+            share::Event::Held(held) => {
+                if let Some((_, holds)) = &mut shared.lent {
+                    *holds = held;
+                }
+                self.show_shared();
+                None
+            }
+            share::Event::TakenBack => {
+                self.lend(None);
+                None
+            }
             share::Event::Give(..) => None,
         }
     }
 
-    pub fn set_viewers(&mut self, viewers: usize) {
+    /// They watch what the user shares.
+    pub fn set_viewers(&mut self, viewers: Vec<(SessionId, String)>) {
         if let Some(shared) = &mut self.shared {
+            let watches = |(lent, _): &(SessionId, bool)| viewers.iter().any(|(id, _)| id == lent);
+            shared.lent = shared.lent.filter(watches);
             shared.viewers = viewers;
+            self.show_shared();
+        }
+    }
+
+    /// The user lets someone who watches control what they share, or nobody anymore.
+    pub fn lend(&mut self, viewer: Option<SessionId>) {
+        if let Some(shared) = &mut self.shared {
+            shared.lent = viewer.map(|viewer| (viewer, false));
+            self.command(Command::Lend(viewer));
+            self.show_shared();
+        }
+    }
+
+    /// The server says that whom the user lent control to can't have it.
+    pub fn not_lent(&mut self) {
+        if let Some(shared) = &mut self.shared {
+            shared.lent = None;
             self.show_shared();
         }
     }
@@ -561,6 +638,15 @@ impl Stage {
         };
         window.set_shared(title.into());
         window.set_shared_stats(stats.into());
+        let rows = self.shared.iter().flat_map(Shared::rows);
+        let lending = window.global::<Lending>();
+        // (It's told twice per second how it goes, and buttons are to stay while they're used.)
+        let rows: Vec<ViewerRow> = rows.collect();
+        if !lending.get_viewers().iter().eq(rows.iter().cloned()) {
+            lending.set_viewers(ModelRc::new(VecModel::from(rows)));
+        }
+        let whole = |shared: &Shared| matches!(shared.what.target, Target::Screen(_));
+        lending.set_whole(self.shared.as_ref().is_some_and(whole));
     }
 
     /// There's no connection anymore, which ends all of it.
@@ -572,9 +658,22 @@ impl Stage {
 }
 
 impl Shared {
+    /// Who watches, as the window shows it.
+    fn rows(&self) -> impl Iterator<Item = ViewerRow> {
+        self.viewers.iter().map(|(id, name)| {
+            let lent = self.lent.filter(|(lent, _)| lent == id);
+            ViewerRow {
+                session: id.0.into(),
+                name: name.as_str().into(),
+                lent: lent.is_some(),
+                holds: lent.is_some_and(|(_, holds)| holds),
+            }
+        })
+    }
+
     fn describe(&self) -> String {
         let Self { viewers, stats, .. } = self;
-        match viewers {
+        match viewers.len() {
             0 => "No viewers yet".into(),
             1 => format!("1 viewer · {}", rates(stats.fps, stats.bitrate)),
             n => format!("{n} viewers · {}", rates(stats.fps, stats.bitrate)),

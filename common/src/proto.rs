@@ -81,6 +81,10 @@ pub struct FileId(pub i64);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SessionId(pub u16);
 
+/// Each time that someone lends a viewer control of what they share has another one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Loan(pub u32);
+
 /// Later messages have greater ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MessageId(pub i64);
@@ -547,6 +551,13 @@ pub enum ToServer {
     },
     /// For the owner: renames a bot.
     RenameBot { bot: UserId, name: String },
+    /// This client can control what others share, and understands [`ToClient::Lent`]. (Older ones
+    /// don't say so.)
+    CanControl,
+    /// Lets someone who watches what this client shares control it with their mouse and keyboard
+    /// (see [`crate::input`]), instead of whom it let before. Or nobody anymore. That also ends
+    /// with their watching, and when something else is shared.
+    Lend(Option<(SessionId, Loan)>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -656,6 +667,12 @@ pub enum ToClient {
         words: String,
         found: Result<Vec<Gif>, String>,
     },
+    /// Someone lets this client control what they share, or not anymore. (When that ends because
+    /// this client doesn't watch it anymore, it knows by itself.)
+    Lent {
+        sharer: SessionId,
+        loan: Option<Loan>,
+    },
 }
 
 /// Why the server doesn't do what it's asked.
@@ -701,6 +718,8 @@ pub enum Refusal {
     NotSent,
     #[error("A message has up to {MAX_REACTIONS} kinds of reactions.")]
     TooManyReactions,
+    #[error("Their koeyo is too old to control yours: it takes an update.")]
+    CannotControl,
 }
 
 pub fn check_name(name: &str) -> Result<(), Refusal> {

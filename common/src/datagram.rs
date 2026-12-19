@@ -27,6 +27,11 @@ pub enum Kind {
     Music,
     /// Goes back to whoever sent it, which tells how long that takes.
     Ping,
+    /// What a viewer's mouse and keyboard do (see [`crate::input`]), for the sharer who lent them
+    /// control.
+    Input,
+    /// A [`crate::input::Pointer`], for the viewer to whom control is lent.
+    Pointer,
 }
 
 /// The bytes before what's in it.
@@ -66,6 +71,8 @@ pub fn open(datagram: &Bytes) -> Option<(Kind, SessionId, Bytes)> {
         5 => Kind::Missing,
         6 => Kind::Music,
         7 => Kind::Ping,
+        8 => Kind::Input,
+        9 => Kind::Pointer,
         _ => return None,
     };
     let from = SessionId(u16::from_le_bytes([a, b]));
@@ -79,7 +86,9 @@ mod tests {
     #[test]
     fn datagrams_arrive_as_sent() {
         use Kind::*;
-        let kinds = [Voice, Video, Sound, Clock, Report, Missing, Music, Ping];
+        let kinds = [
+            Voice, Video, Sound, Clock, Report, Missing, Music, Ping, Input, Pointer,
+        ];
         for (kind, from) in kinds.into_iter().zip((700..).map(SessionId)) {
             let datagram = encode(kind, from, &(7u32, "hi"));
             let (seen, who, content) = open(&datagram).unwrap();
@@ -87,7 +96,7 @@ mod tests {
             assert_eq!(decode(&content), Some((7u32, String::from("hi"))));
             assert_eq!(decode::<(u32, String)>(&content[..2]), None);
         }
-        for nonsense in [&b""[..], b"\0\0", b"\x08\0\0\0"] {
+        for nonsense in [&b""[..], b"\0\0", b"\x0a\0\0\0"] {
             assert_eq!(open(&Bytes::from_static(nonsense)), None);
         }
     }

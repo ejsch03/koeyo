@@ -1,7 +1,7 @@
 import { CheckBox, ComboBox, ListView, Palette } from "std-widgets.slint";
 import { PersonPanel, PersonRow, PersonSize } from "person.slint";
-import { LiveBadge, Picker, SharingNote, SourceRow, StreamView } from "screens.slint";
-import { Theme, Tips, TipBubble, Avatar, BotBadge, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, SmallButton, Tip } from "parts.slint";
+import { Lending, LiveBadge, Picker, SharingNote, SourceRow, StreamView, ViewerRow } from "screens.slint";
+import { Theme, Tips, TipBubble, Avatar, BotBadge, Divider, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, SmallButton, Tip } from "parts.slint";
 import { Talk, Named, Emoji, MessageRow, CommandRow, Composer, MessageItem, PictureViewer, Viewer } from "chat.slint";
 import { Places, PlaceItem, PlaceRow, MemberRow, CategoryChoice } from "places.slint";
 import { Crowd, CrowdList, CrowdRow } from "crowd.slint";
@@ -9,7 +9,7 @@ import { Tunes, TunesPanel, TuneRow, NowPlayingCard } from "tunes.slint";
 import { Hub, Ask, AskDialog, LooksPanel, LookRow, ServerPanel, Updates } from "hub.slint";
 
 export { Tray } from "tray.slint";
-export { Theme, Tips, Talk, Emoji, Places, Crowd, Tunes, Hub, Ask, Viewer, Updates }
+export { Theme, Tips, Talk, Emoji, Places, Crowd, Tunes, Hub, Ask, Viewer, Updates, Lending, ViewerRow }
 
 export enum Page { form, chat }
 
@@ -347,12 +347,14 @@ component Chat inherits Rectangle {
     in property <float> volume;
     in property <int> stream-quality;
     in property <int> stream-fps;
+    in property <int> stream-bitrate;
     in property <bool> full;
     in-out property <bool> beside: true;
     callback stop-watching;
     callback set-volume(float);
     callback set-stream-quality(int);
     callback set-stream-fps(int);
+    callback set-stream-bitrate(int);
     callback toggle-full;
     out property <length> stream-x: stream.x;
     out property <length> stream-y: stream.y + stream.top;
@@ -367,8 +369,16 @@ component Chat inherits Rectangle {
 
     // With enough room, the chat is beside the picture, or else below it.
     private property <bool> wide: main.width >= 800px;
-    private property <length> chat-width: !watching || !wide ? main.width : beside ? 340px : 0px;
-    private property <length> chat-height: !watching || wide ? main.height : beside ? main.height * 45% : 0px;
+    // How wide the user wants it beside that, and which share of the height it's to have below it.
+    in-out property <length> chat-wide: 340px;
+    in-out property <float> chat-share: 0.45;
+    // The user chose another one.
+    callback chat-pulled;
+    // All emoji fit in the narrowest, and what's in the bar above the picture has room.
+    private property <length> widest-chat: min(main.width * 60%, main.width - 440px);
+    private property <length> highest-chat: min(main.height * 70%, main.height - 240px);
+    private property <length> chat-width: !watching || !wide ? main.width : beside ? clamp(chat-wide, 300px, widest-chat) : 0px;
+    private property <length> chat-height: !watching || wide ? main.height : beside ? clamp(main.height * chat-share, 240px, highest-chat) : 0px;
     // What's on the right: who's on the server, or the music.
     private property <bool> crowd-there: Crowd.shown && !music && !watching && root.width >= 900px;
     private property <bool> roomy: root.width >= 1000px;
@@ -425,6 +435,10 @@ component Chat inherits Rectangle {
         key-pressed(event) => {
             if (event.modifiers.control && (event.text == "v" || event.text == "V")) {
                 if (!Talk.paste()) { composer.paste-text(); }
+                return accept;
+            }
+            if (root.watching && (event.text == Key.F11 || (event.text == Key.Return && event.modifiers.alt))) {
+                root.toggle-full();
                 return accept;
             }
             if (!event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && root.chat-there && Talk.is-typing(event.text)) {
@@ -783,11 +797,13 @@ component Chat inherits Rectangle {
                                 link-clicked(link) => { root.link-clicked(link); }
                             }
                         }
-                        // The newest message still shows when there's less room, and while rows
-                        // that just came get their size.
+                        // The newest message still shows when there's less room, or rows wrap
+                        // another way, and while rows that just came get their size.
                         property <length> room: list.visible-height;
+                        property <length> across: list.width;
                         property <length> content: list.content-height;
                         changed room => { root.follow(); }
+                        changed across => { root.follow(); }
                         changed content => {
                             if (root.settling) { root.show-newest(); }
                         }
@@ -831,6 +847,8 @@ component Chat inherits Rectangle {
                             }
                         }
                         composer := Composer {
+                            // (With some room around it.)
+                            room: root.chat-height - self.height - 32px;
                             placeholder: root.music ? "Message #" + root.channel + ", or /play something" : "Message #" + root.channel;
                             suggestions: root.suggestions;
                             edited(text, cursor) => { root.edited(text, cursor); }
@@ -877,18 +895,30 @@ component Chat inherits Rectangle {
         volume: root.volume;
         quality: root.stream-quality;
         fps: root.stream-fps;
+        bitrate: root.stream-bitrate;
         full: root.full;
         beside <=> root.beside;
         stop => { root.stop-watching(); }
         set-volume(volume) => { root.set-volume(volume); }
         set-quality(i) => { root.set-stream-quality(i); }
         set-fps(i) => { root.set-stream-fps(i); }
+        set-bitrate(i) => { root.set-stream-bitrate(i); }
         toggle-full => { root.toggle-full(); }
     }
-    if root.watching && root.wide && root.beside && !root.full: Rectangle {
-        x: root.width - root.chat-width;
-        width: 1px;
-        background: Theme.line;
+    if root.watching && root.beside && !root.full: Divider {
+        x: root.wide ? root.width - root.chat-width - self.line : main.x;
+        y: root.wide ? 0px : root.height - root.chat-height - self.line;
+        width: root.wide ? self.thickness : main.width;
+        height: root.wide ? root.height : self.thickness;
+        upright: root.wide;
+        pulled(to) => {
+            if (root.wide) {
+                root.chat-wide = clamp(root.width - to, 300px, root.widest-chat);
+            } else {
+                root.chat-share = clamp(root.height - to, 240px, root.highest-chat) / main.height;
+            }
+        }
+        let-go => { root.chat-pulled(); }
     }
 
     if root.toast != "": Rectangle {
@@ -1119,12 +1149,18 @@ export component AppWindow inherits Window {
     in property <float> volume;
     in property <int> stream-quality;
     in property <int> stream-fps;
+    in property <int> stream-bitrate;
     in property <bool> full;
+    // How much of the window the chat has then (see `Chat`).
+    in-out property <length> chat-wide <=> chat.chat-wide;
+    in-out property <float> chat-share <=> chat.chat-share;
+    callback chat-pulled <=> chat.chat-pulled;
     callback watch(session: int);
     callback stop-watching;
     callback set-volume(volume: float);
     callback set-stream-quality(index: int);
     callback set-stream-fps(index: int);
+    callback set-stream-bitrate(index: int);
     callback toggle-full;
     // Where the picture has room in the window, and how much is covered at the top of that.
     out property <length> stream-x: chat.stream-x;
@@ -1135,6 +1171,9 @@ export component AppWindow inherits Window {
     callback stream-moved;
     property <length> place: stream-x + stream-y * 3 + stream-width * 7 + stream-height * 11 + stream-covered * 13 + (person-shown ? person-y * 17 + 1px : 0px);
     changed place => { stream-moved(); }
+    // Something takes all of the window, which the picture would be in front of.
+    out property <bool> stream-behind: picker-shown || Viewer.shown || Ask.shown;
+    changed stream-behind => { stream-moved(); }
 
     // What the user shares, if anything.
     in property <string> shared;
@@ -1233,11 +1272,13 @@ export component AppWindow inherits Window {
         volume: root.volume;
         stream-quality: root.stream-quality;
         stream-fps: root.stream-fps;
+        stream-bitrate: root.stream-bitrate;
         full: root.full;
         stop-watching => { root.stop-watching(); }
         set-volume(volume) => { root.set-volume(volume); }
         set-stream-quality(i) => { root.set-stream-quality(i); }
         set-stream-fps(i) => { root.set-stream-fps(i); }
+        set-stream-bitrate(i) => { root.set-stream-bitrate(i); }
         toggle-full => { root.toggle-full(); }
         shared: root.shared;
         shared-stats: root.shared-stats;

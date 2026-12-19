@@ -16,6 +16,10 @@ const SILENT_INTERVAL: Duration = Duration::from_millis(250);
 /// What's news is told this soon after the last report.
 const URGENT_INTERVAL: Duration = Duration::from_millis(5);
 
+/// And it's told again this long after: the datagram that told it may have been lost as well, and
+/// the next would only come a regular report later.
+const AGAIN: Duration = Duration::from_millis(5);
+
 /// While pictures come, it's looked this often whether something is missing.
 const LOOK: Duration = Duration::from_millis(1);
 
@@ -40,6 +44,8 @@ pub struct Reception {
     latest: u64,
     /// When the sharer was told last, and of what needs.
     reported: Option<(u64, Needs)>,
+    /// When to tell that again, if it was news.
+    again: Option<u64>,
     /// Something came since.
     active: bool,
     /// Bytes that came since they were counted last.
@@ -66,6 +72,7 @@ impl Reception {
             newest: HashMap::new(),
             latest: 0,
             reported: None,
+            again: None,
             active: false,
             bytes: 0,
             loss: 0.0,
@@ -139,20 +146,28 @@ impl Reception {
             keyframe: self.assembler.needs_keyframe(now),
             lost: self.assembler.lost(now, rtt + trip),
         };
-        let interval = match self.reported {
+        let told = self.reported.map(|(_, told)| told);
+        let is_news = needs != Needs::default() && told != Some(needs);
+        let interval = match told {
             None => Duration::ZERO,
-            Some((_, told)) if needs != told && needs != Needs::default() => URGENT_INTERVAL,
+            Some(_) if is_news => URGENT_INTERVAL,
             _ if self.active => INTERVAL,
             _ => SILENT_INTERVAL,
         };
-        if self.reported.is_some_and(|(at, _)| now < at + us(interval)) {
+        let is_due = (self.reported).is_none_or(|(at, _)| now >= at + us(interval));
+        let is_again = self.again.take_if(|at| now >= *at).is_some() && told == Some(needs);
+        if !is_due && !is_again {
             return;
         }
-        self.reported = Some((now, needs));
-        self.active = false;
-        let loss = self.assembler.take_loss();
-        if let Some(loss) = loss {
-            self.loss = loss;
+        let (mut loss, mut congestion) = (None, None);
+        if is_due {
+            // (What's only told again isn't about how it goes, and delays nothing.)
+            self.reported = Some((now, needs));
+            self.again = is_news.then_some(now + us(AGAIN));
+            self.active = false;
+            loss = self.assembler.take_loss();
+            self.loss = loss.unwrap_or(self.loss);
+            congestion = self.meter.report(now);
         }
         let report = Report {
             to: self.sharer,
@@ -161,7 +176,7 @@ impl Reception {
             lost: needs.lost,
             newest: self.assembler.newest(),
             loss,
-            congestion: self.meter.report(now),
+            congestion,
         };
         send(datagram::encode(Kind::Report, self.me, &report));
     }
@@ -179,7 +194,9 @@ impl Reception {
         } else {
             SILENT_INTERVAL
         };
-        Duration::from_micros((at + us(interval)).saturating_sub(now))
+        let next = at + us(interval);
+        let next = self.again.map_or(next, |again| again.min(next));
+        Duration::from_micros(next.saturating_sub(now))
     }
 
     /// The bytes that came since the last call.
@@ -273,6 +290,11 @@ mod tests {
             panic!("no report")
         };
         assert!(report.keyframe && report.to == SHARER);
+        // It's told again soon, in case that got lost, but only once.
+        assert_eq!(reports(&mut reception, 4_000), []);
+        assert_eq!(reception.rest(4_000), Duration::from_millis(1));
+        let again = reports(&mut reception, 5_000);
+        assert!(again.len() == 1 && again[0].keyframe);
         assert_eq!(reports(&mut reception, 100_000), []);
         assert_eq!(reports(&mut reception, 250_000).len(), 1);
         reception.packet(packet(0, 0, 0), 260_000);
@@ -293,5 +315,9 @@ mod tests {
         };
         assert_eq!(report.lost, Some((1, 2)));
         assert!((350_000..375_000).contains(&now), "{now}");
+        assert_eq!(reports(&mut reception, now + 4_000), []);
+        let again = reports(&mut reception, now + 5_000);
+        assert!(again.len() == 1 && again[0].lost == report.lost);
+        assert_eq!(reports(&mut reception, now + 11_000), []);
     }
 }

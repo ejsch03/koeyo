@@ -66,6 +66,8 @@ pub struct Screens {
     me: SessionId,
     shared: Option<Shared>,
     watched: Option<Watched>,
+    /// How many times control was lent.
+    loans: u32,
 }
 
 struct Shared {
@@ -94,13 +96,19 @@ impl Screens {
             me: SessionId::default(),
             shared: None,
             watched: None,
+            loans: 0,
         }
     }
 
     /// Takes note of what the server says.
     pub fn heard(&mut self, message: &ToClient) {
-        if let ToClient::Welcome { session, .. } = message {
-            self.me = *session;
+        match message {
+            ToClient::Welcome { session, .. } => {
+                self.me = *session;
+                let _ = self.messages.send(ToServer::CanControl);
+            }
+            ToClient::Lent { sharer, loan } => self.lent(*sharer, *loan),
+            _ => {}
         }
         let Some(Shared { share, .. }) = &self.shared else {
             return;
@@ -108,9 +116,47 @@ impl Screens {
         match *message {
             ToClient::Watched { viewer, wishes } => share.watch(viewer, wishes),
             ToClient::Unwatched(viewer) => share.unwatch(viewer),
+            ToClient::NotDone(Refusal::CannotControl) => return share.take_back(),
             _ => return,
         }
         let _ = self.events.send(Event::Viewers(share.viewers()));
+    }
+
+    /// Someone lets the user control what they share, or not anymore.
+    fn lent(&mut self, sharer: SessionId, loan: Option<Loan>) {
+        if let Some(watched) = self.watched.as_mut().filter(|w| w.sharer == sharer)
+            && let Err(e) = watched.watch.lend(loan)
+        {
+            warn!("can't control what's shared: {e:#}");
+        }
+    }
+
+    /// Lets someone who watches what's shared control it, or nobody anymore.
+    pub fn lend(&mut self, viewer: Option<SessionId>) {
+        let Some(Shared { share, .. }) = &self.shared else {
+            return;
+        };
+        // (It's over here before anyone hears of it.)
+        share.take_back();
+        let to = viewer.map(|viewer| {
+            self.loans += 1;
+            (viewer, Loan(self.loans))
+        });
+        if let Some((viewer, loan)) = to {
+            match share.lend(viewer, loan) {
+                Ok(true) => {}
+                Ok(false) => return, // they just left, which the window hears of
+                Err(e) => warn!("can't lend control: {e:#}"),
+            }
+        }
+        let _ = self.messages.send(ToServer::Lend(to));
+    }
+
+    /// Hands the user's mouse and keyboard to the sharer, or takes them back.
+    pub fn hold(&self, hold: bool) {
+        if let Some(watched) = &self.watched {
+            watched.watch.hold(hold);
+        }
     }
 
     /// Shares something, or another thing than before, or in another way. Returns what to tell
@@ -219,7 +265,7 @@ impl Screens {
     /// Takes what came in a datagram of someone's, except what's said.
     pub fn take(&self, kind: Kind, from: SessionId, content: Bytes) {
         match kind {
-            Kind::Video | Kind::Clock | Kind::Sound => {
+            Kind::Video | Kind::Clock | Kind::Sound | Kind::Pointer => {
                 let Some(watched) = self.watched.as_ref().filter(|w| w.sharer == from) else {
                     return; // what was on its way when it ended
                 };
@@ -239,6 +285,11 @@ impl Screens {
                     }
                 } else if let Some(report) = datagram::decode(&content) {
                     share.report(from, &report);
+                }
+            }
+            Kind::Input => {
+                if let Some(Shared { share, .. }) = &self.shared {
+                    share.input(from, content);
                 }
             }
             Kind::Voice | Kind::Music | Kind::Ping => {}

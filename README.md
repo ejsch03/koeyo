@@ -74,6 +74,23 @@ there hear a chime, and choose to watch. Nothing is captured while nobody does.
   its 53 frames a second went out instead of 39, and 20 ms from screen to screen instead of 28;
   at 125 frames a second, 110 instead of 92. The game lost 1 to 3 % of its frames.
 
+The one who shares sees who watches, and may give one of them **control**: that viewer then uses
+what's shared with their own mouse and keyboard, after "Take control" or Ctrl+Alt+Shift+Z.
+
+- **It ends** when the one who shares takes it back (with the button, or with Ctrl+Alt+Shift+Z
+  wherever they are), shares something else or stops, and when the viewer stops watching. The
+  viewer's Ctrl+Alt+Shift+Z gives them their own mouse and keyboard back.
+- **A window** takes clicks and keys only while they're for it, and the Windows key, Alt+Tab,
+  Alt+Esc and Ctrl+Esc do nothing. **A whole screen** means the whole computer: give that only to
+  someone you'd let sit at it.
+- **What's done** goes in datagrams that each say all of how things stand, again until it's
+  surely there (`common/src/input.rs`): a lost one delays nothing, and leaves no key pressed. If
+  the viewer isn't heard for 2 seconds, everything is released.
+- **The pointer** is the viewer's own while only they watch, so it moves without a delay. In games
+  that hide it, they get how the mouse moved, rather than where it is.
+- **Not possible**: apps that run as administrator, and Windows' own questions about that, don't
+  take it, as Windows keeps other apps from using them. Gamepads aren't passed on.
+
 ## Pictures
 
 Everyone may choose a picture, by clicking their own in the corner at the bottom left. The

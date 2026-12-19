@@ -5,6 +5,7 @@ mod reception;
 
 use crate::{
     CRASHED, IfCrashed, Network,
+    control::take::Controller,
     decoder::Decoder,
     gpu::Gpu,
     surface::{Canvas, Painter},
@@ -14,7 +15,7 @@ use anyhow::{Context as _, Result};
 use bytes::Bytes;
 use koeyo_common::{
     datagram::{self, Kind},
-    proto::SessionId,
+    proto::{Loan, SessionId},
     video::Clock,
 };
 use reception::Reception;
@@ -44,6 +45,8 @@ pub enum Event {
     Goes(Stats),
     /// This went wrong, and it's over.
     Failed(String),
+    /// Whether the user's mouse and keyboard are the sharer's now.
+    Holds(bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -66,6 +69,12 @@ enum Message {
 /// A stream that's watched. It ends when this is dropped.
 pub struct Watch {
     inbox: Sender<Message>,
+    me: SessionId,
+    canvas: Canvas,
+    network: Arc<dyn Network>,
+    tell: Arc<dyn Fn(Event) + Send + Sync>,
+    /// While the sharer lets the user control it.
+    controller: Option<Controller>,
 }
 
 impl Watch {
@@ -78,11 +87,12 @@ impl Watch {
         tell: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self> {
         let (inbox, messages) = mpsc::channel();
+        let tell: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(tell);
         let watcher = Watcher {
             messages,
-            canvas,
-            network,
-            tell: Arc::new(tell),
+            canvas: canvas.clone(),
+            network: network.clone(),
+            tell: tell.clone(),
             epoch: Instant::now(),
             reception: Reception::new(me, sharer),
             size: None,
@@ -92,11 +102,44 @@ impl Watch {
         thread::Builder::new()
             .name("watch".into())
             .spawn(move || watcher.run())?;
-        Ok(Self { inbox })
+        Ok(Self {
+            inbox,
+            me,
+            canvas,
+            network,
+            tell,
+            controller: None,
+        })
     }
 
-    /// Takes what's in a datagram from the sharer: of [`Kind::Video`] or [`Kind::Clock`].
+    /// The sharer lets the user control it, or not anymore.
+    pub fn lend(&mut self, loan: Option<Loan>) -> Result<()> {
+        self.controller = None;
+        if let Some(loan) = loan {
+            let (canvas, network) = (self.canvas.clone(), self.network.clone());
+            let tell = self.tell.clone();
+            let holds = move |holds| tell(Event::Holds(holds));
+            self.controller = Some(Controller::start(self.me, loan, canvas, network, holds)?);
+        }
+        Ok(())
+    }
+
+    /// Hands the user's mouse and keyboard to the sharer, or takes them back, if they let them.
+    pub fn hold(&self, hold: bool) {
+        if let Some(controller) = &self.controller {
+            controller.hold(hold);
+        }
+    }
+
+    /// Takes what's in a datagram from the sharer: of [`Kind::Video`], [`Kind::Clock`] or
+    /// [`Kind::Pointer`].
     pub fn datagram(&self, kind: Kind, content: Bytes) {
+        if kind == Kind::Pointer {
+            if let Some(controller) = &self.controller {
+                controller.pointer(content);
+            }
+            return;
+        }
         // If it failed, nobody's there.
         let _ = self
             .inbox

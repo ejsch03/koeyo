@@ -1,0 +1,808 @@
+//! The viewer's side: once they're lent control, their mouse and keyboard are the sharer's
+//! whenever they say so, until they take them back. Ctrl+Alt+Shift+Z does either.
+//!
+//! Meanwhile the mouse stays on the picture, and neither it nor the keyboard does anything here:
+//! that goes for Alt+Tab and the Windows key too. Only what Windows keeps to itself still works,
+//! such as Ctrl+Alt+Delete. When another window gets in front, nothing stays pressed, and it goes
+//! on once the app is back.
+//!
+//! A thread of its own does it, so it waits for nothing that the app does.
+
+use super::{MARK, keys::*};
+use crate::{
+    Network,
+    capture::Waker,
+    surface::{Area, Canvas},
+};
+use anyhow::{Context as _, Result};
+use bytes::Bytes;
+use koeyo_common::{
+    datagram,
+    input::{Button, InputSender, Look, Pointer, Press, Shape},
+    proto::{Loan, SessionId},
+    video::is_newer,
+};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    mem::size_of,
+    sync::{
+        Arc, OnceLock,
+        mpsc::{self, Receiver, Sender, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+use windows::{
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST},
+        },
+        UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
+            Input::{KeyboardAndMouse::VIRTUAL_KEY, *},
+            WindowsAndMessaging::*,
+        },
+    },
+    core::w,
+};
+
+/// It's looked this often whether the window is still in front, and where it is.
+const LOOK: Duration = Duration::from_millis(50);
+
+enum Order {
+    /// The viewer hands their mouse and keyboard to the sharer, or takes them back.
+    Hold(bool),
+    /// How the sharer's pointer is.
+    Pointer(Bytes),
+}
+
+/// The viewer may control what they watch, until this is dropped.
+pub struct Controller {
+    /// Gone once it's over.
+    orders: Option<Sender<Order>>,
+    waker: Waker,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Controller {
+    /// `canvas` is where the picture shows. Whether the viewer's mouse and keyboard are the
+    /// sharer's goes to `tell`.
+    pub fn start(
+        me: SessionId,
+        loan: Loan,
+        canvas: Canvas,
+        network: Arc<dyn Network>,
+        tell: impl Fn(bool) + Send + 'static,
+    ) -> Result<Self> {
+        let (orders, inbox) = mpsc::channel();
+        let waker = Waker::new()?;
+        let wakes = waker.clone();
+        let start = move || {
+            let hands = Hands {
+                app: unsafe { GetAncestor(canvas.window(), GA_ROOT) },
+                canvas,
+                sender: InputSender::new(me, loan),
+                loan,
+                network,
+                tell: Box::new(tell),
+                wants: false,
+                at_work: None,
+                down: HashSet::new(),
+                kept: HashSet::new(),
+                look: Look::Own(Shape::Arrow),
+                at: (0, 0),
+                newest: None,
+            };
+            if let Err(e) = run(hands, &inbox, &wakes) {
+                tracing::error!("can't control what's shared: {e:#}");
+            }
+        };
+        let thread = thread::Builder::new().name("hands".into()).spawn(start)?;
+        Ok(Self {
+            orders: Some(orders),
+            waker,
+            thread: Some(thread),
+        })
+    }
+
+    fn order(&self, order: Order) {
+        if let Some(orders) = &self.orders {
+            let _ = orders.send(order);
+            self.waker.wake();
+        }
+    }
+
+    /// Hands the viewer's mouse and keyboard to the sharer, or takes them back.
+    pub fn hold(&self, hold: bool) {
+        self.order(Order::Hold(hold));
+    }
+
+    /// Takes what's in a datagram of [`koeyo_common::datagram::Kind::Pointer`].
+    pub fn pointer(&self, content: Bytes) {
+        self.order(Order::Pointer(content));
+    }
+}
+
+impl Drop for Controller {
+    /// The mouse and the keyboard are the viewer's own once this returns.
+    fn drop(&mut self) {
+        self.orders = None;
+        self.waker.wake();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+thread_local! {
+    /// For what Windows calls on that thread.
+    static HANDS: RefCell<Option<Hands>> = const { RefCell::new(None) };
+}
+
+/// Does something with them, unless something is being done with them already: what Windows
+/// calls may come from within.
+fn with<T>(act: impl FnOnce(&mut Hands) -> T) -> Option<T> {
+    HANDS.with(|hands| hands.try_borrow_mut().ok()?.as_mut().map(act))
+}
+
+fn run(hands: Hands, inbox: &Receiver<Order>, waker: &Waker) -> Result<()> {
+    unsafe {
+        // (In pixels, whatever the app is.)
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+    HANDS.set(Some(hands));
+    let _keyboard = Hook::new(WH_KEYBOARD_LL, on_key).context("catching the keyboard")?;
+    loop {
+        let more = with(|hands| {
+            loop {
+                match inbox.try_recv() {
+                    Ok(order) => hands.follow(order),
+                    Err(TryRecvError::Empty) => return true,
+                    Err(TryRecvError::Disconnected) => return false,
+                }
+            }
+        });
+        if more != Some(true) {
+            break;
+        }
+        let wait = with(|hands| {
+            hands.keep_up();
+            hands.send();
+            hands.wait()
+        });
+        waker.wait_or_message(wait.unwrap_or(LOOK));
+        let mut message = MSG::default();
+        // (This is what calls the hooks.)
+        while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            unsafe { DispatchMessageW(&message) };
+        }
+    }
+    with(|hands| {
+        hands.set_at_work(false);
+        hands.send();
+    });
+    HANDS.set(None);
+    Ok(())
+}
+
+/// Something that Windows calls for all that's typed, or done with the mouse, before any app
+/// gets it.
+struct Hook(HHOOK);
+
+type HookProc = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
+
+impl Hook {
+    fn new(what: WINDOWS_HOOK_ID, proc: HookProc) -> Result<Self> {
+        let hook = unsafe {
+            let module = GetModuleHandleW(None)?;
+            SetWindowsHookExW(what, Some(proc), Some(module.into()), 0)?
+        };
+        Ok(Self(hook))
+    }
+}
+
+impl Drop for Hook {
+    fn drop(&mut self) {
+        let _ = unsafe { UnhookWindowsHookEx(self.0) };
+    }
+}
+
+extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: that's what it is, for this hook.
+        let key = unsafe { *(l.0 as *const KBDLLHOOKSTRUCT) };
+        if key.dwExtraInfo != MARK && with(|hands| hands.key(&key)) == Some(true) {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+extern "system" fn on_mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 {
+        // SAFETY: that's what it is, for this hook.
+        let mouse = unsafe { *(l.0 as *const MSLLHOOKSTRUCT) };
+        let what = w.0 as u32;
+        if mouse.dwExtraInfo != MARK && with(|hands| hands.mouse(what, &mouse)) == Some(true) {
+            return LRESULT(1);
+        }
+    }
+    unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+/// What the thread works with.
+struct Hands {
+    app: HWND,
+    canvas: Canvas,
+    sender: InputSender,
+    loan: Loan,
+    network: Arc<dyn Network>,
+    tell: Box<dyn Fn(bool) + Send>,
+    /// The viewer wants their mouse and keyboard to be the sharer's.
+    wants: bool,
+    /// They are, as the app is in front.
+    at_work: Option<AtWork>,
+    /// Keys that are held here, whoever they're for...
+    down: HashSet<u8>,
+    /// ...and those of them that nothing here knows of.
+    kept: HashSet<u8>,
+    /// The sharer's pointer, as they said last.
+    look: Look,
+    at: (u16, u16),
+    /// The number of what they said.
+    newest: Option<u32>,
+}
+
+// SAFETY: windows may be known to any thread.
+unsafe impl Send for Hands {}
+
+/// What's only there while the mouse and keyboard are the sharer's.
+struct AtWork {
+    _mouse: Hook,
+    /// While only its motion counts.
+    motion: Option<Motion>,
+    /// Where the mouse is kept.
+    clip: RECT,
+}
+
+impl Hands {
+    fn follow(&mut self, order: Order) {
+        match order {
+            Order::Hold(hold) => self.hold(hold),
+            Order::Pointer(content) => {
+                let pointer = datagram::decode::<Pointer>(&content);
+                let Some(pointer) = pointer.filter(|pointer| pointer.loan == self.loan) else {
+                    return;
+                };
+                if (self.newest).is_none_or(|newest| is_newer(pointer.number, newest)) {
+                    self.newest = Some(pointer.number);
+                    self.at = pointer.at;
+                    self.set_look(pointer.look);
+                }
+            }
+        }
+    }
+
+    fn hold(&mut self, hold: bool) {
+        if self.wants != hold {
+            self.wants = hold;
+            (self.tell)(hold);
+            self.keep_up();
+        }
+    }
+
+    /// Whether the app is in front, and the picture shows.
+    fn is_ready(&self) -> bool {
+        unsafe {
+            GetForegroundWindow() == self.app && IsWindowVisible(self.canvas.window()).as_bool()
+        }
+    }
+
+    /// Goes by how things are now.
+    fn keep_up(&mut self) {
+        let ready = self.is_ready();
+        if !ready {
+            // What's released elsewhere may never be heard of here.
+            self.down.clear();
+            self.kept.clear();
+        }
+        self.set_at_work(self.wants && ready);
+        self.keep_mouse_in();
+    }
+
+    /// The mouse and the keyboard are the sharer's now, or the viewer's again.
+    fn set_at_work(&mut self, at_work: bool) {
+        if self.at_work.is_some() == at_work {
+            return;
+        }
+        let now = Instant::now();
+        if at_work {
+            let mouse = match Hook::new(WH_MOUSE_LL, on_mouse) {
+                Ok(mouse) => mouse,
+                Err(e) => {
+                    tracing::error!("can't catch the mouse: {e:#}");
+                    self.wants = false;
+                    return (self.tell)(false);
+                }
+            };
+            self.at_work = Some(AtWork {
+                _mouse: mouse,
+                motion: None,
+                clip: RECT::default(),
+            });
+            self.sender.hold(true, now);
+            self.keep_mouse_in();
+            if let Some(at) = pointer_at() {
+                self.point(at, now);
+            }
+            self.set_look(Look::Own(Shape::Arrow));
+        } else {
+            // (The motion's end may move the pointer, which is for the sharer no more.)
+            self.at_work = None;
+            self.sender.hold(false, now);
+            let _ = unsafe { ClipCursor(None) };
+            self.canvas.look(None);
+        }
+    }
+
+    /// Where the picture is on the screen, and what of it shows.
+    fn places(&self) -> Option<(Area, Area)> {
+        let (seen, picture) = self.canvas.on_screen()?;
+        let right = (seen.x + seen.width).min(picture.x + picture.width);
+        let bottom = (seen.y + seen.height).min(picture.y + picture.height);
+        let (x, y) = (seen.x.max(picture.x), seen.y.max(picture.y));
+        let shown = Area {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        };
+        (shown.width > 0 && shown.height > 0).then_some((picture, shown))
+    }
+
+    /// Keeps the mouse on what shows of the picture, wherever that is by now; or where it is, if
+    /// only its motion counts.
+    fn keep_mouse_in(&mut self) {
+        let Some((_, shown)) = self.places() else {
+            return;
+        };
+        let Some(AtWork { motion, clip, .. }) = &mut self.at_work else {
+            return;
+        };
+        let wanted = match motion {
+            Some(motion) => motion.kept_at,
+            None => RECT {
+                left: shown.x,
+                top: shown.y,
+                right: shown.x + shown.width,
+                bottom: shown.y + shown.height,
+            },
+        };
+        // (Windows lets it go by itself now and then. What it keeps it to is within the screens.)
+        let mut now = RECT::default();
+        let _ = unsafe { GetClipCursor(&mut now) };
+        if now != *clip || *clip == RECT::default() || *clip != wanted {
+            let _ = unsafe { ClipCursor(Some(&wanted)) };
+            *clip = wanted;
+        }
+    }
+
+    /// The pointer is there on the screen.
+    fn point(&mut self, at: POINT, now: Instant) {
+        if let Some((picture, _)) = self.places() {
+            let share =
+                |at: i32, start: i32, length: i32| (at - start) as f32 / (length - 1).max(1) as f32;
+            let x = share(at.x, picture.x, picture.width);
+            let y = share(at.y, picture.y, picture.height);
+            self.sender.point(x, y, now);
+        }
+    }
+
+    /// The sharer's pointer looks like this now.
+    fn set_look(&mut self, look: Look) {
+        self.look = look;
+        let Some(at_work) = &mut self.at_work else {
+            return;
+        };
+        if at_work.motion.is_some() != (look == Look::Hidden) {
+            // (The one before ends first.)
+            let ended = at_work.motion.take().is_some();
+            if look == Look::Hidden {
+                at_work.motion = (Motion::start())
+                    .inspect_err(|e| tracing::warn!("can't follow the mouse's motion: {e:#}"))
+                    .ok();
+            }
+            self.keep_mouse_in();
+            if ended && let Some((picture, _)) = self.places() {
+                // It comes back where the sharer's is, so that doesn't jump.
+                let at = |share: u16, start: i32, length: i32| {
+                    start + (i64::from(share) * i64::from(length - 1) / 65535) as i32
+                };
+                let x = at(self.at.0, picture.x, picture.width);
+                let y = at(self.at.1, picture.y, picture.height);
+                let _ = unsafe { SetCursorPos(x, y) };
+            }
+        }
+        self.canvas.look(Some(look));
+    }
+
+    /// Takes what a hook tells of a key. Returns whether nothing here is to get it.
+    fn key(&mut self, key: &KBDLLHOOKSTRUCT) -> bool {
+        if !self.is_ready() {
+            return false;
+        }
+        let is_at_work = self.at_work.is_some();
+        // With AltGr, Windows makes up a Ctrl, which the sharer's does by itself.
+        if key.scanCode & 0x200 != 0 {
+            return is_at_work;
+        }
+        let extended = key.flags.contains(LLKHF_EXTENDED);
+        let name = VIRTUAL_KEY(key.vkCode as u16);
+        let Some(usage) = usage(name, key.scanCode, extended) else {
+            return is_at_work;
+        };
+        let now = Instant::now();
+        if key.flags.contains(LLKHF_UP) {
+            self.down.remove(&usage);
+            self.sender.press(Press::Key(usage), false, now);
+            self.send();
+            return self.kept.remove(&usage);
+        }
+        // (It tells of them again and again while they're held.)
+        let is_new = self.down.insert(usage);
+        if is_new && usage == Z && self.has_modifiers() {
+            self.hold(!self.wants);
+            self.kept.insert(usage);
+            self.send();
+            return true;
+        }
+        if is_new && is_at_work {
+            self.kept.insert(usage);
+            self.sender.press(Press::Key(usage), true, now);
+            self.send();
+        }
+        self.kept.contains(&usage)
+    }
+
+    /// Whether Ctrl, Alt and Shift are held.
+    fn has_modifiers(&self) -> bool {
+        let held = |one, other| self.down.contains(&one) || self.down.contains(&other);
+        held(LEFT_CONTROL, RIGHT_CONTROL)
+            && held(LEFT_ALT, RIGHT_ALT)
+            && held(LEFT_SHIFT, RIGHT_SHIFT)
+    }
+
+    /// Takes what a hook tells of the mouse. Returns whether nothing here is to get it.
+    fn mouse(&mut self, what: u32, mouse: &MSLLHOOKSTRUCT) -> bool {
+        let Some(at_work) = &self.at_work else {
+            return false;
+        };
+        let has_motion = at_work.motion.is_some();
+        if !self.is_ready() {
+            return false;
+        }
+        let now = Instant::now();
+        if !has_motion {
+            self.point(mouse.pt, now);
+        }
+        let data = (mouse.mouseData >> 16) as u16;
+        let side = match data {
+            XBUTTON1 => Button::Back,
+            _ => Button::Forward,
+        };
+        let button = match what {
+            WM_LBUTTONDOWN | WM_LBUTTONUP => Some(Button::Left),
+            WM_RBUTTONDOWN | WM_RBUTTONUP => Some(Button::Right),
+            WM_MBUTTONDOWN | WM_MBUTTONUP => Some(Button::Middle),
+            WM_XBUTTONDOWN | WM_XBUTTONUP => Some(side),
+            _ => None,
+        };
+        let turned = i32::from(data.cast_signed());
+        match what {
+            WM_MOUSEWHEEL => self.sender.turn(turned, 0, now),
+            WM_MOUSEHWHEEL => self.sender.turn(0, turned, now),
+            _ => {}
+        }
+        if let Some(button) = button {
+            let down = matches!(
+                what,
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+            );
+            self.sender.press(Press::Button(button), down, now);
+        }
+        self.send();
+        // The pointer itself moves.
+        what != WM_MOUSEMOVE
+    }
+
+    /// The mouse moved so far, in its own counts.
+    fn moved(&mut self, right: i32, down: i32) {
+        if self.at_work.is_some() && self.is_ready() {
+            self.sender.nudge(right, down, Instant::now());
+            self.send();
+        }
+    }
+
+    /// Tells the sharer what there is to tell by now.
+    fn send(&mut self) {
+        if let Some(datagram) = self.sender.take(Instant::now()) {
+            self.network.send(datagram);
+        }
+    }
+
+    /// How long there's nothing to do, if nothing happens.
+    fn wait(&self) -> Duration {
+        let now = Instant::now();
+        let due = self.sender.due(now);
+        due.map_or(LOOK, |due| due.saturating_duration_since(now).min(LOOK))
+    }
+}
+
+fn pointer_at() -> Option<POINT> {
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at) }.ok()?;
+    Some(at)
+}
+
+/// Mice, as Windows has them.
+const MOUSE: RAWINPUTDEVICE = RAWINPUTDEVICE {
+    usUsagePage: 1,
+    usUsage: 2,
+    dwFlags: RIDEV_INPUTSINK,
+    hwndTarget: HWND(std::ptr::null_mut()),
+};
+
+/// Follows the mouse's own motion, however the pointer moves: for games that take the mouse. The
+/// pointer stays where it is.
+struct Motion {
+    window: HWND,
+    /// Who followed it before: an app has one that does.
+    before: Option<RAWINPUTDEVICE>,
+    kept_at: RECT,
+}
+
+impl Motion {
+    fn start() -> Result<Self> {
+        static CLASS: OnceLock<u16> = OnceLock::new();
+        let at = pointer_at().unwrap_or_default();
+        unsafe {
+            let module = GetModuleHandleW(None)?;
+            CLASS.get_or_init(|| {
+                RegisterClassW(&WNDCLASSW {
+                    lpfnWndProc: Some(on_motion),
+                    hInstance: module.into(),
+                    lpszClassName: w!("koeyo motion"),
+                    ..Default::default()
+                })
+            });
+            let window = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("koeyo motion"),
+                None,
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                Some(module.into()),
+                None,
+            )?;
+            let motion = Self {
+                window,
+                before: follower(),
+                kept_at: RECT {
+                    left: at.x,
+                    top: at.y,
+                    right: at.x + 1,
+                    bottom: at.y + 1,
+                },
+            };
+            follow(RAWINPUTDEVICE {
+                hwndTarget: window,
+                ..MOUSE
+            })?;
+            Ok(motion)
+        }
+    }
+}
+
+impl Drop for Motion {
+    fn drop(&mut self) {
+        let nobody = RAWINPUTDEVICE {
+            dwFlags: RIDEV_REMOVE,
+            ..MOUSE
+        };
+        let _ = follow(nobody);
+        if let Some(before) = self.before {
+            let _ = follow(before);
+        }
+        let _ = unsafe { DestroyWindow(self.window) };
+    }
+}
+
+fn follow(how: RAWINPUTDEVICE) -> windows::core::Result<()> {
+    unsafe { RegisterRawInputDevices(&[how], size_of::<RAWINPUTDEVICE>() as u32) }
+}
+
+/// Who follows the mouse's motion in this app now.
+fn follower() -> Option<RAWINPUTDEVICE> {
+    let mut all = [RAWINPUTDEVICE::default(); 16];
+    let mut room = all.len() as u32;
+    let size = size_of::<RAWINPUTDEVICE>() as u32;
+    let count = unsafe { GetRegisteredRawInputDevices(Some(all.as_mut_ptr()), &mut room, size) };
+    let there = all.get(..count as usize)?;
+    let is_mouse = |device: &&RAWINPUTDEVICE| {
+        (device.usUsagePage, device.usUsage) == (MOUSE.usUsagePage, MOUSE.usUsage)
+    };
+    there.iter().find(is_mouse).copied()
+}
+
+extern "system" fn on_motion(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if message == WM_INPUT {
+        let mut input = RAWINPUT::default();
+        let mut size = size_of::<RAWINPUT>() as u32;
+        let header = size_of::<RAWINPUTHEADER>() as u32;
+        let to = Some((&raw mut input).cast());
+        let from = HRAWINPUT(l.0 as _);
+        let got = unsafe { GetRawInputData(from, RID_INPUT, to, &mut size, header) };
+        if got != u32::MAX && input.header.dwType == RIM_TYPEMOUSE.0 {
+            // SAFETY: that's what it is, for mice.
+            let mouse = unsafe { input.data.mouse };
+            // (Those that tell where they are, such as tablets, have no motion to speak of.)
+            let moves = mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0;
+            if moves
+                && (mouse.lLastX, mouse.lLastY) != (0, 0)
+                && mouse.ulExtraInformation as usize != MARK
+            {
+                with(|hands| hands.moved(mouse.lLastX, mouse.lLastY));
+            }
+        }
+    }
+    unsafe { DefWindowProcW(window, message, w, l) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{lock, surface::Surface};
+    use koeyo_common::{
+        datagram::Kind,
+        input::{Action, InputReceiver},
+    };
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Kept(Mutex<Vec<Bytes>>);
+
+    impl Network for Kept {
+        fn send(&self, datagram: Bytes) {
+            lock(&self.0).push(datagram);
+        }
+
+        fn rtt(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    const ME: SessionId = SessionId(2);
+    const LOAN: Loan = Loan(5);
+
+    /// Hands that nobody's mouse and keyboard come to, with a window that isn't shown.
+    fn hands(network: Arc<Kept>, told: Arc<Mutex<Vec<bool>>>) -> (Hands, Surface) {
+        let module = unsafe { GetModuleHandleW(None) }.unwrap();
+        let app = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                100,
+                100,
+                640,
+                360,
+                None,
+                None,
+                Some(module.into()),
+                None,
+            )
+        };
+        let app = app.unwrap();
+        let surface = Surface::new(app).unwrap();
+        let hands = Hands {
+            app,
+            canvas: surface.canvas(),
+            sender: InputSender::new(ME, LOAN),
+            loan: LOAN,
+            network,
+            tell: Box::new(move |holds| lock(&told).push(holds)),
+            wants: false,
+            at_work: None,
+            down: HashSet::new(),
+            kept: HashSet::new(),
+            look: Look::Pictured,
+            at: (0, 0),
+            newest: None,
+        };
+        (hands, surface)
+    }
+
+    fn key(scan: u32, up: bool) -> KBDLLHOOKSTRUCT {
+        KBDLLHOOKSTRUCT {
+            scanCode: scan,
+            flags: KBDLLHOOKSTRUCT_FLAGS(if up { LLKHF_UP.0 } else { 0 }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn nothing_is_caught_while_the_app_is_not_in_front() {
+        let (network, told) = (Arc::<Kept>::default(), Arc::default());
+        let (mut hands, _surface) = hands(network.clone(), told);
+        hands.hold(true);
+        assert!(hands.wants && hands.at_work.is_none());
+        assert!(!hands.key(&key(0x1e, false)));
+        assert!(!hands.mouse(WM_LBUTTONDOWN, &MSLLHOOKSTRUCT::default()));
+        hands.send();
+        assert!(lock(&network.0).is_empty());
+    }
+
+    #[test]
+    fn the_pointer_is_where_the_picture_is() {
+        let network = Arc::<Kept>::default();
+        let (mut hands, surface) = hands(network.clone(), Arc::default());
+        // The top of the picture is covered.
+        let picture = Area {
+            x: 20,
+            y: 10,
+            width: 601,
+            height: 301,
+        };
+        let seen = Area {
+            y: 60,
+            height: 251,
+            ..picture
+        };
+        surface.place(seen, picture);
+        let (whole, shown) = hands.places().unwrap();
+        assert_eq!((whole.y, whole.height), (110, 301));
+        assert_eq!((shown.x, shown.y), (120, 160));
+        assert_eq!((shown.width, shown.height), (601, 251));
+        let now = Instant::now();
+        hands.point(POINT { x: 420, y: 260 }, now);
+        hands.send();
+        let datagram = lock(&network.0).pop().unwrap();
+        let (kind, from, content) = datagram::open(&datagram).unwrap();
+        assert_eq!((kind, from), (Kind::Input, ME));
+        let mut actions = Vec::new();
+        InputReceiver::new(LOAN).receive(&content, |action| actions.push(action));
+        assert_eq!(actions, [Action::Point(32768, 32768)]);
+    }
+
+    #[test]
+    fn only_news_of_this_loan_count() {
+        let (mut hands, _surface) = hands(Arc::default(), Arc::default());
+        let mut say = |loan, number, look| {
+            let pointer = Pointer {
+                loan,
+                number,
+                at: (1, 2),
+                look,
+            };
+            let datagram = datagram::encode(Kind::Pointer, SessionId(1), &pointer);
+            let (_, _, content) = datagram::open(&datagram).unwrap();
+            hands.follow(Order::Pointer(content));
+            hands.look
+        };
+        let text = Look::Own(Shape::Text);
+        assert_eq!(say(LOAN, 4, text), text);
+        assert_eq!(say(LOAN, 3, Look::Hidden), text);
+        assert_eq!(say(Loan(6), 9, Look::Hidden), text);
+        assert_eq!(say(LOAN, 5, Look::Hidden), Look::Hidden);
+    }
+}

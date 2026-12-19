@@ -202,8 +202,18 @@ impl Audience {
             .collect()
     }
 
+    /// Everyone.
+    pub fn all(&self) -> Vec<SessionId> {
+        self.viewers().iter().map(|viewer| viewer.id).collect()
+    }
+
     pub fn len(&self) -> usize {
         self.viewers().len()
+    }
+
+    /// Whether someone watches.
+    pub fn has(&self, id: SessionId) -> bool {
+        self.viewers().iter().any(|viewer| viewer.id == id)
     }
 
     /// Whether anyone wants to hear something.

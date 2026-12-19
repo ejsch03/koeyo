@@ -667,6 +667,108 @@ async fn others_in_the_channel_watch_what_is_shared(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn one_viewer_at_a_time_controls_what_is_shared(pool: PgPool) {
+    let state = VoiceState::default();
+    let addr = start(pool).await;
+    let (mut zoe, _, channels) = Client::join(addr, "zoe").await;
+    let (mut max, _, _) = Client::join(addr, "max").await;
+    let (mut ada, _, _) = Client::join(addr, "ada").await;
+    let lounge = channels[2].id;
+    for client in [&mut zoe, &mut max, &mut ada] {
+        client.enter(lounge, state).await;
+    }
+    let sharing = Sharing {
+        title: "a screen".into(),
+        sound: false,
+    };
+    let sharer = zoe.session;
+    zoe.tell(ToServer::Share(sharing.clone())).await;
+    let wishes = Wishes::default();
+    for client in [&mut max, &mut ada] {
+        while client.sees_shared(sharer).await.is_none() {}
+        client.tell(ToServer::Watch { sharer, wishes }).await;
+        let viewer = client.session;
+        while zoe.hear().await != (ToClient::Watched { viewer, wishes }) {}
+    }
+
+    // Older clients wouldn't understand it, so they never hear of it.
+    let lend = |viewer, loan| ToServer::Lend(Some((viewer, Loan(loan))));
+    zoe.tell(lend(max.session, 1)).await;
+    assert_eq!(zoe.hear().await, ToClient::NotDone(Refusal::CannotControl));
+    let text = channels[0].id;
+    for client in [&mut max, &mut ada] {
+        client.tell(ToServer::CanControl).await;
+        all_heard(client, text).await;
+    }
+
+    /// Once this is answered, the server heard all that came before.
+    async fn all_heard(client: &mut Client, channel: ChannelId) {
+        let before = None;
+        client.tell(ToServer::History { channel, before }).await;
+        let answer = |heard| matches!(heard, ToClient::History { .. }).then_some(());
+        client.wait_for(answer).await;
+    }
+    async fn lent(client: &mut Client) -> (SessionId, Option<Loan>) {
+        client
+            .wait_for(|heard| match heard {
+                ToClient::Lent { sharer, loan } => Some((sharer, loan)),
+                _ => None,
+            })
+            .await
+    }
+    let input = |from: &Client, what: u8| datagram::encode(Kind::Input, from.session, &what);
+    let pointer = datagram::encode(Kind::Pointer, sharer, &1u8);
+    zoe.tell(lend(max.session, 2)).await;
+    assert_eq!(lent(&mut max).await, (sharer, Some(Loan(2))));
+    ada.send(input(&ada, 1));
+    ada.send(input(&max, 2)); // which isn't who she is
+    max.send(input(&max, 3));
+    let (kind, from, content) = zoe.datagram().await;
+    assert_eq!((kind, from), (Kind::Input, max.session));
+    assert_eq!(datagram::decode(&content), Some(3u8));
+    zoe.send(pointer.clone());
+    assert_eq!(max.datagram().await.0, Kind::Pointer);
+
+    // It goes from one to the other, and back to nobody.
+    zoe.tell(lend(ada.session, 3)).await;
+    assert_eq!(lent(&mut max).await, (sharer, None));
+    assert_eq!(lent(&mut ada).await, (sharer, Some(Loan(3))));
+    max.send(input(&max, 4));
+    ada.send(input(&ada, 5));
+    let (_, from, content) = zoe.datagram().await;
+    assert_eq!((from, datagram::decode(&content)), (ada.session, Some(5u8)));
+    zoe.tell(ToServer::Lend(None)).await;
+    assert_eq!(lent(&mut ada).await, (sharer, None));
+
+    // It ends when something else is shared...
+    zoe.tell(lend(max.session, 4)).await;
+    assert_eq!(lent(&mut max).await, (sharer, Some(Loan(4))));
+    zoe.tell(ToServer::Share(sharing)).await;
+    assert_eq!(lent(&mut max).await, (sharer, None));
+    // ...and for good when they stop watching.
+    zoe.tell(lend(max.session, 5)).await;
+    assert_eq!(lent(&mut max).await, (sharer, Some(Loan(5))));
+    max.tell(ToServer::Unwatch).await;
+    max.tell(ToServer::Watch { sharer, wishes }).await;
+    all_heard(&mut max, text).await;
+    max.send(input(&max, 6));
+    // Nor does anyone control it who doesn't watch.
+    ada.tell(ToServer::Unwatch).await;
+    while zoe.hear().await != ToClient::Unwatched(ada.session) {}
+    zoe.tell(lend(ada.session, 6)).await;
+    all_heard(&mut zoe, text).await;
+    ada.send(input(&ada, 7));
+    // (Connections don't wait for each other, so hers gets time to overtake his.)
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let report = Report {
+        to: sharer,
+        ..Default::default()
+    };
+    max.send(datagram::encode(Kind::Report, max.session, &report));
+    assert_eq!(zoe.datagram().await.0, Kind::Report);
+}
+
+#[sqlx::test]
 async fn channels_are_for_text_or_for_voice(pool: PgPool) {
     let addr = start(pool).await;
     let (mut zoe, _, channels) = Client::join(addr, "zoe").await;

@@ -8,6 +8,7 @@ use crate::{
 use bytes::Bytes;
 use koeyo_common::{
     datagram::{self, Kind},
+    input::MAX_INPUT,
     net::{self, set_video},
     proto::*,
     sound,
@@ -29,8 +30,10 @@ use tokio::sync::{broadcast, mpsc};
 const VOICE: (f32, f32) = (100.0, 50.0);
 /// - bytes of what it shares: more than anyone's connection takes,
 const SHARED: (f32, f32) = (50e6, 16e6);
-/// - and what it tells of what it watches, or shares.
+/// - what it tells of what it watches, or shares,
 const REPORTS: (f32, f32) = (1000.0, 500.0);
+/// - and what its mouse and keyboard do: one that's told of a thousand times a second.
+const INPUT: (f32, f32) = (2000.0, 500.0);
 
 #[derive(Default)]
 pub struct Voice(Mutex<Sessions>);
@@ -52,6 +55,8 @@ struct Sessions {
 struct Client {
     user: User,
     place: Option<Place>,
+    /// It said so (see [`ToServer::CanControl`]).
+    can_control: bool,
 }
 
 /// A client in a voice channel.
@@ -247,6 +252,23 @@ impl Sessions {
         self.place(id)?.stream.clone()
     }
 
+    /// Someone lets a viewer control what they share from now on, instead of whom they let
+    /// before, or nobody. Both hear of it.
+    fn lend(&self, sharer: SessionId, to: Option<(SessionId, Loan)>) {
+        let Some(stream) = self.stream(sharer) else {
+            return;
+        };
+        let before = stream.lock().unwrap().lend(to.map(|(viewer, _)| viewer));
+        let ended = before.filter(|before| to.is_none_or(|(viewer, _)| viewer != *before));
+        let ended = ended.map(|viewer| (viewer, None));
+        let begins = to.map(|(viewer, loan)| (viewer, Some(loan)));
+        for (viewer, loan) in ended.into_iter().chain(begins) {
+            if let Some(place) = self.place(viewer) {
+                place.tell(ToClient::Lent { sharer, loan });
+            }
+        }
+    }
+
     /// A client shares nothing anymore. (Others hear of it some other way.)
     fn stop_sharing(&mut self, id: SessionId) {
         let Some(place) = self.place_mut(id) else {
@@ -318,7 +340,12 @@ impl<'a> Seat<'a> {
             let online = ToClient::Online { user: user.id, online: true };
             shared.tell_everyone(&online);
         }
-        sessions.all.insert(id, Client { user, place: None });
+        let client = Client {
+            user,
+            place: None,
+            can_control: false,
+        };
+        sessions.all.insert(id, client);
         let in_voice = sessions.places().map(|place| &place.member);
         let in_voice = in_voice.chain(&sessions.bot).cloned().collect();
         let online = sessions.all.values().map(|client| client.user.id).collect();
@@ -410,9 +437,11 @@ impl<'a> Seat<'a> {
         self.shared.voice.disconnect(self.shared, &by, who)
     }
 
-    /// Shares something. Those who watch what it shared before go on with that.
+    /// Shares something. Those who watch what it shared before go on with that, but whoever
+    /// controlled that doesn't control this.
     pub fn share(&self, sharing: &Sharing) {
         let mut sessions = self.shared.voice.sessions();
+        sessions.lend(self.id, None);
         let Some(place) = sessions.place_mut(self.id) else {
             return; // it isn't in a voice channel
         };
@@ -476,11 +505,35 @@ impl<'a> Seat<'a> {
         }
     }
 
+    /// The client understands what it takes to control what others share.
+    pub fn can_control(&self) {
+        if let Some(client) = self.shared.voice.sessions().all.get_mut(&self.id) {
+            client.can_control = true;
+        }
+    }
+
+    /// Lets someone who watches what this client shares control it, or nobody anymore.
+    pub fn lend(&self, to: Option<(SessionId, Loan)>) -> Result<(), Refusal> {
+        let sessions = self.shared.voice.sessions();
+        if let Some((viewer, _)) = to {
+            let watches = sessions.place(viewer).and_then(|place| place.watches);
+            if watches != Some(self.id) {
+                return Ok(()); // it just ended, which the client hears of
+            }
+            if !sessions.all[&viewer].can_control {
+                return Err(Refusal::CannotControl);
+            }
+        }
+        sessions.lend(self.id, to);
+        Ok(())
+    }
+
     /// Passes on what the client says and shares, as long as it's connected.
     pub async fn relay(&self) -> Infallible {
         let now = Instant::now();
         let allowance = |(per_second, at_once)| Allowance::new(per_second, at_once, now);
-        let [mut voice, mut shared, mut reports] = [VOICE, SHARED, REPORTS].map(allowance);
+        let [mut voice, mut shared, mut reports, mut input] =
+            [VOICE, SHARED, REPORTS, INPUT].map(allowance);
         while let Ok(datagram) = self.connection.read_datagram().await {
             let Some((kind, from, content)) = datagram::open(&datagram) else {
                 continue;
@@ -489,7 +542,8 @@ impl<'a> Seat<'a> {
             let allowed = match kind {
                 Kind::Voice => datagram.len() <= MAX_PACKET && voice.take(1.0, now),
                 Kind::Video | Kind::Sound | Kind::Clock => shared.take(datagram.len() as f32, now),
-                Kind::Report | Kind::Missing | Kind::Ping => reports.take(1.0, now),
+                Kind::Report | Kind::Missing | Kind::Ping | Kind::Pointer => reports.take(1.0, now),
+                Kind::Input => datagram.len() <= MAX_INPUT && input.take(1.0, now),
                 Kind::Music => false,
             };
             // (Others believe who it's from.)
@@ -509,7 +563,7 @@ impl<'a> Seat<'a> {
         match kind {
             Kind::Voice => self.say(&sessions, datagram),
             Kind::Music | Kind::Ping => {}
-            Kind::Video | Kind::Sound | Kind::Clock => {
+            Kind::Video | Kind::Sound | Kind::Clock | Kind::Pointer => {
                 let Some(stream) = sessions.stream(self.id) else {
                     return;
                 };
@@ -518,17 +572,20 @@ impl<'a> Seat<'a> {
                 match kind {
                     Kind::Video => stream.video(datagram, content, now),
                     Kind::Sound => stream.sound(datagram),
+                    Kind::Pointer => stream.pointer(datagram),
                     _ => stream.clock(datagram),
                 }
             }
-            Kind::Report | Kind::Missing => {
+            Kind::Report | Kind::Missing | Kind::Input => {
                 let sharer = sessions.place(self.id).and_then(|place| place.watches);
                 let Some(stream) = sharer.and_then(|sharer| sessions.stream(sharer)) else {
                     return;
                 };
                 drop(sessions);
                 let mut stream = stream.lock().unwrap();
-                if kind == Kind::Report {
+                if kind == Kind::Input {
+                    stream.input(self.id, datagram);
+                } else if kind == Kind::Report {
                     let report = datagram::decode::<Report>(&content);
                     if let Some(report) = report.filter(|report| Some(report.to) == sharer) {
                         stream.report(self.id, datagram, &report);

@@ -2,12 +2,14 @@
 //! as soon as a picture is decoded, whatever the app is busy with.
 
 use crate::{
+    control::cursor,
     decoder::{Color, Picture},
     gpu::Gpu,
     lock,
     shader::Program,
 };
 use anyhow::{Context as _, Result};
+use koeyo_common::input::Look;
 use std::{
     cell::Cell,
     sync::{Arc, Mutex, OnceLock},
@@ -16,13 +18,13 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{E_ACCESSDENIED, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{E_ACCESSDENIED, HWND, LPARAM, LRESULT, POINT, WPARAM},
         Graphics::{
             Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D,
             Direct3D11::*,
             Dxgi::{Common::*, *},
             Gdi::{
-                CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject,
+                ClientToScreen, CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject,
                 MONITOR_DEFAULTTONEAREST, MonitorFromWindow, RGN_DIFF, SetWindowRgn,
             },
         },
@@ -101,6 +103,41 @@ impl Canvas {
     /// The GPU that shows it.
     pub fn gpu(&self) -> Result<Gpu> {
         Gpu::of_monitor(unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) })
+    }
+
+    pub(crate) const fn window(&self) -> HWND {
+        self.window
+    }
+
+    /// Where the window is on the screen, and the picture, which may be larger.
+    pub(crate) fn on_screen(&self) -> Option<(Area, Area)> {
+        let Place { size, picture } = *lock(&self.place);
+        let mut corner = POINT::default();
+        (unsafe { ClientToScreen(self.window, &mut corner) }.as_bool()).then(|| {
+            let seen = Area {
+                x: corner.x,
+                y: corner.y,
+                width: size.0 as i32,
+                height: size.1 as i32,
+            };
+            let picture = Area {
+                x: corner.x + picture.x,
+                y: corner.y + picture.y,
+                ..picture
+            };
+            (seen, picture)
+        })
+    }
+
+    /// While the viewer's mouse is the sharer's, it's for this window, where the pointer looks
+    /// like the sharer's. `None` once it's the app's again.
+    pub(crate) fn look(&self, look: Option<Look>) {
+        let pointer = match look {
+            None => WPARAM(0),
+            Some(Look::Own(shape)) => cursor(shape).map_or(NO_POINTER, |it| WPARAM(it.0 as usize)),
+            Some(_) => NO_POINTER,
+        };
+        let _ = unsafe { PostMessageW(Some(self.window), LOOK, pointer, LPARAM(0)) };
     }
 }
 
@@ -216,10 +253,40 @@ impl Drop for Surface {
     }
 }
 
-/// What the window does by itself: nothing. The mouse goes to the app's window.
+/// Tells the window which pointer it has, until it's told 0: then it has none of its own.
+const LOOK: u32 = WM_APP;
+
+/// It doesn't show.
+const NO_POINTER: WPARAM = WPARAM(1);
+
+/// Shows the pointer that the window was told.
+fn show_pointer(pointer: isize) {
+    let pointer = (pointer != NO_POINTER.0 as isize).then_some(HCURSOR(pointer as _));
+    unsafe { SetCursor(pointer) };
+}
+
+/// What the window does by itself: nothing. The mouse goes to the app's window, unless it's the
+/// sharer's (see [`Canvas::look`]).
 extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let pointer = unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) };
     match message {
-        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_NCHITTEST if pointer == 0 => LRESULT(HTTRANSPARENT as isize),
+        WM_NCHITTEST => LRESULT(HTCLIENT as isize),
+        WM_SETCURSOR if pointer != 0 => {
+            show_pointer(pointer);
+            LRESULT(1)
+        }
+        LOOK => {
+            let mut at = POINT::default();
+            unsafe {
+                SetWindowLongPtrW(window, GWLP_USERDATA, w.0 as isize);
+                let is_here = GetCursorPos(&mut at).is_ok() && WindowFromPoint(at) == window;
+                if w.0 != 0 && is_here {
+                    show_pointer(w.0 as isize);
+                }
+            }
+            LRESULT(0)
+        }
         WM_ERASEBKGND => LRESULT(1),
         _ => unsafe { DefWindowProcW(window, message, w, l) },
     }

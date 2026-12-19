@@ -26,6 +26,9 @@ pub struct ScreenSettings {
     pub game: bool,
     /// How loud what others share is, from 0 to 1.
     pub volume: f32,
+    /// How wide the chat is beside that, and which share of the height it has below it.
+    pub chat_width: f32,
+    pub chat_share: f32,
 }
 
 impl Default for ScreenSettings {
@@ -36,6 +39,8 @@ impl Default for ScreenSettings {
             sound: true,
             game: false,
             volume: 1.0,
+            chat_width: 340.0,
+            chat_share: 0.45,
         }
     }
 }
