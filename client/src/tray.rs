@@ -5,11 +5,19 @@ use anyhow::{Context, Result};
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
 };
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 use tracing::warn;
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+        Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0},
+        Graphics::{
+            Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
+            Gdi::GdiFlush,
+        },
         System::Threading::{
             CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
         },
@@ -25,6 +33,14 @@ const SHOW: PCWSTR = w!("Local\\koeyo, show yourself");
 
 /// How often a hidden one looks whether it was told.
 const LOOK: Duration = Duration::from_millis(200);
+
+/// How long nobody sees the window at most while it waits to be drawn.
+const DRAWN: Duration = Duration::from_millis(400);
+
+thread_local! {
+    /// The window, while it's there but Windows doesn't show it yet.
+    static COVERED: Cell<Option<HWND>> = const { Cell::new(None) };
+}
 
 /// Shows the koeyo that's hidden, if there is one: whoever starts it again means that one.
 pub fn show_hidden() -> bool {
@@ -105,8 +121,44 @@ pub fn start(window: &AppWindow) -> Result<Tray> {
     Ok(tray)
 }
 
+/// Whether Windows shows the window, even if it's there.
+fn cover(handle: HWND, covered: bool) {
+    let covered = i32::from(covered);
+    // SAFETY: it points at what lives through the call, of the size given.
+    let done = unsafe {
+        DwmSetWindowAttribute(handle, DWMWA_CLOAK, (&raw const covered).cast(), size_of::<i32>() as u32)
+    };
+    if let Err(e) = done {
+        warn!("can't cover the window: {e}");
+    }
+}
+
+fn uncover() {
+    if let Some(handle) = COVERED.take() {
+        // What's drawn may still wait for more to be drawn with it.
+        let _ = unsafe { GdiFlush() };
+        cover(handle, false);
+    }
+}
+
+/// The window is being drawn: once it is, it may be seen.
+pub fn drawing() {
+    if COVERED.get().is_some() {
+        Timer::single_shot(Duration::ZERO, uncover);
+    }
+}
+
 fn bring_up(window: &AppWindow) {
+    // Windows has nothing but white for what was hidden, until that's drawn again.
+    if !window.window().is_visible()
+        && let Ok(handle) = stage::handle(window)
+    {
+        cover(handle, true);
+        COVERED.set(Some(handle));
+        Timer::single_shot(DRAWN, uncover);
+    }
     if let Err(e) = window.show() {
+        uncover();
         return warn!("can't show the window: {e}");
     }
     window.window().set_minimized(false);

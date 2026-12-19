@@ -13,7 +13,7 @@ use koeyo_common::{
 };
 use koeyo_server::{
     Bot, Db, Options, Server,
-    music::{Finding, Found, Library, RATE, Sample, Song, Sorry, Tape},
+    music::{Finding, Found, Library, RATE, Sample, Song, Sorry, Spotify, Tape},
 };
 use quinn::{Connection, ConnectionError, Endpoint, SendStream};
 use sqlx::PgPool;
@@ -944,6 +944,7 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
         bot: Some(Bot {
             name: "kun-bot".into(),
             library: std::sync::Arc::new(Tones),
+            spotify: None,
             pictures: None,
         }),
         ..Options::default()
@@ -1370,4 +1371,210 @@ async fn tokens_log_in_until_logging_out(pool: PgPool) {
     let mut fifth = Client::connect(addr).await;
     let made_up = welcome(fifth.ask(ToServer::Resume(Token("0".repeat(64)))).await);
     assert_eq!(*made_up.unwrap_err(), ToClient::Refused(Refusal::WrongLogin));
+}
+
+/// What a client that understands everything hears next of what older ones aren't told.
+async fn newer(addr: SocketAddr, name: &str) -> (Client, User, Vec<Channel>) {
+    let (mut client, user, channels) = Client::join(addr, name).await;
+    client.tell(ToServer::CanControl).await;
+    (client, user, channels)
+}
+
+#[sqlx::test]
+async fn messages_are_edited_by_who_wrote_them(pool: PgPool) {
+    let addr = start(pool.clone()).await;
+    let (mut ada, _, channels) = newer(addr, "ada").await;
+    let (mut bob, ..) = newer(addr, "bob").await;
+    let (mut old, ..) = Client::join(addr, "old").await;
+    let channel = channels[0].id;
+    let edit = |message, body: &str| ToServer::Edit { message, body: body.into() };
+    ada.tell(post(channel, "helo")).await;
+    let message = ada.posted().await.id;
+    // Right away, that doesn't show.
+    ada.tell(edit(message, "  hello ")).await;
+    let edited = |body: &str, shows| ToClient::Edited { channel, message, body: body.into(), shows };
+    assert_eq!(ada.hear().await, edited("hello", false));
+    bob.posted().await;
+    assert_eq!(bob.hear().await, edited("hello", false));
+    assert_eq!(bob.refused(edit(message, "bye")).await, Refusal::NotAllowed);
+    assert_eq!(ada.refused(edit(message, " ")).await, Refusal::BadBody);
+    assert_eq!(ada.refused(edit(message, &"a".repeat(MAX_BODY + 1))).await, Refusal::BadBody);
+    assert_eq!(ada.refused(edit(MessageId(99), "hi")).await, Refusal::NoSuchMessage);
+    assert_eq!(ada.history(channel, None).await.0[0].body, "hello");
+    // Later, it does, if it says something else.
+    sqlx::query("UPDATE messages SET sent = sent - interval '16 seconds'").execute(&pool).await.unwrap();
+    ada.tell(edit(message, "hello")).await;
+    assert_eq!(ada.hear().await, edited("hello", false));
+    ada.tell(edit(message, "hello all")).await;
+    assert_eq!(ada.hear().await, edited("hello all", true));
+    ada.tell(post(channel, "and then")).await;
+    ada.posted().await;
+    ada.tell(ToServer::History { channel, before: None }).await;
+    assert_eq!(ada.hear().await, ToClient::WereEdited(vec![message]));
+    let ToClient::History { messages, .. } = ada.hear().await else { panic!("no history") };
+    assert_eq!(messages[0].body, "hello all");
+    // Older clients hear nothing that they wouldn't understand.
+    assert_eq!(old.posted().await.body, "helo");
+    assert_eq!(old.posted().await.body, "and then");
+    assert_eq!(old.history(channel, None).await.0[0].body, "hello all");
+}
+
+#[sqlx::test]
+async fn users_rename_themselves(pool: PgPool) {
+    let options = || Options {
+        sign_up_password: Some(SIGN_UP_PASSWORD.into()),
+        owner: Some("Zoe".into()),
+        ..Options::default()
+    };
+    let addr = serve(pool.clone(), options()).await;
+    let (mut zoe, me, _) = Client::join(addr, "zoe").await;
+    assert_eq!(me.role, Role::Owner);
+    let (mut ada, ada_is, _) = Client::join(addr, "ada").await;
+    ada.tell(ToServer::Rename(" Lovelace ".into())).await;
+    let renamed = ada.wait_for(|heard| match heard {
+        ToClient::Changed(user) if user.id == ada_is.id => Some(user.name),
+        _ => None,
+    });
+    assert_eq!(renamed.await, "Lovelace");
+    let refused = [("zoe", Refusal::NameTaken), ("l o", Refusal::BadName), ("x", Refusal::BadName)];
+    for (name, why) in refused {
+        assert_eq!(ada.refused(ToServer::Rename(name.into())).await, why, "{name}");
+    }
+    // The owner is the owner by any name, also after the server starts again. And nobody
+    // becomes it by taking the name they had.
+    zoe.tell(ToServer::Rename("boss".into())).await;
+    zoe.wait_for(|heard| matches!(heard, ToClient::Changed(user) if user.name == "boss").then_some(())).await;
+    assert_eq!(ada.refused(ToServer::Rename("ZOE".into())).await, Refusal::NameTaken);
+    let addr = serve(pool.clone(), options()).await;
+    let mut other = Client::connect(addr).await;
+    assert_eq!(other.ask(register("zoe", PASSWORD)).await, ToClient::Refused(Refusal::NameTaken));
+    let mut zoe = Client::connect(addr).await;
+    let ToClient::Welcome { you, people, .. } = zoe.ask(ToServer::LogIn(login("Boss", PASSWORD))).await else {
+        panic!("not welcome")
+    };
+    assert_eq!((you.name.as_str(), you.role), ("boss", Role::Owner));
+    assert_eq!(people.iter().filter(|person| person.user.role == Role::Owner).count(), 1);
+    // Unless the settings name someone else.
+    let addr = serve(pool, Options { owner: Some("lovelace".into()), ..options() }).await;
+    let mut ada = Client::connect(addr).await;
+    let ToClient::Welcome { you, people, .. } = ada.ask(ToServer::LogIn(login("lovelace", PASSWORD))).await else {
+        panic!("not welcome")
+    };
+    assert_eq!(you.role, Role::Owner);
+    assert_eq!(people.iter().filter(|person| person.user.role == Role::Owner).count(), 1);
+}
+
+#[sqlx::test]
+async fn the_owner_kicks_and_bans(pool: PgPool) {
+    let options = Options {
+        sign_up_password: Some(SIGN_UP_PASSWORD.into()),
+        owner: Some("zoe".into()),
+        ..Options::default()
+    };
+    let addr = serve(pool, options).await;
+    let (mut zoe, me, channels) = newer(addr, "zoe").await;
+    let (mut ada, ada_is, _) = newer(addr, "ada").await;
+    let mut bob = Client::connect(addr).await;
+    let ToClient::Welcome { you: bob_is, token, .. } = bob.ask(register("bob", PASSWORD)).await else {
+        panic!("not welcome")
+    };
+    let channel = channels[0].id;
+    bob.tell(post(channel, "hi")).await;
+    bob.posted().await;
+    // Only the owner, and not themselves.
+    zoe.tell(ToServer::SetAdmin { user: ada_is.id, admin: true }).await;
+    for what in [ToServer::Kick(bob_is.id), ToServer::Ban { user: me.id, banned: true }, ToServer::GetBans] {
+        assert_eq!(ada.refused(what).await, Refusal::NotAllowed);
+    }
+    assert_eq!(zoe.refused(ToServer::Kick(me.id)).await, Refusal::NotAllowed);
+    assert_eq!(zoe.refused(ToServer::Kick(UserId(99))).await, Refusal::NotAllowed);
+    // They're thrown out, and everyone hears that they're gone. What they wrote stays.
+    let gone = |who| move |heard| matches!(heard, ToClient::Gone(user) if user == who).then_some(());
+    zoe.tell(ToServer::Kick(bob_is.id)).await;
+    assert!(bob.end().await.contains("You were removed from this server."));
+    ada.wait_for(gone(bob_is.id)).await;
+    zoe.wait_for(gone(bob_is.id)).await;
+    assert_eq!(zoe.history(channel, None).await.0[0].author.name, "bob");
+    // They can't come back by themselves, but with the sign-up password.
+    let mut bob = Client::connect(addr).await;
+    assert_eq!(bob.ask(ToServer::Resume(token)).await, ToClient::Refused(Refusal::WrongLogin));
+    let login = || ToServer::LogIn(login("bob", PASSWORD));
+    assert_eq!(bob.ask(login()).await, ToClient::Refused(Refusal::WrongSignUpPassword));
+    let other = register("bob", "another password");
+    assert_eq!(bob.ask(other).await, ToClient::Refused(Refusal::NameTaken));
+    let ToClient::Welcome { you, people, token, .. } = bob.ask(register("bob", PASSWORD)).await else {
+        panic!("not welcome")
+    };
+    assert_eq!(you, bob_is);
+    assert_eq!(people.len(), 3);
+    // Those who are banned can't at all...
+    zoe.tell(ToServer::Ban { user: bob_is.id, banned: true }).await;
+    assert!(bob.end().await.contains("You were banned from this server."));
+    let bans = zoe.wait_for(|heard| if let ToClient::Bans(bans) = heard { Some(bans) } else { None });
+    assert_eq!(bans.await, std::slice::from_ref(&bob_is));
+    let mut bob = Client::connect(addr).await;
+    assert_eq!(bob.ask(ToServer::Resume(token)).await, ToClient::Refused(Refusal::WrongLogin));
+    assert_eq!(bob.ask(login()).await, ToClient::Refused(Refusal::NotAllowed));
+    assert_eq!(bob.ask(register("bob", PASSWORD)).await, ToClient::Refused(Refusal::NotAllowed));
+    // ...until they aren't banned anymore. (That kicks nobody.)
+    zoe.tell(ToServer::Ban { user: bob_is.id, banned: false }).await;
+    let bans = zoe.wait_for(|heard| if let ToClient::Bans(bans) = heard { Some(bans) } else { None });
+    assert_eq!(bans.await, []);
+    assert_eq!(zoe.refused(ToServer::Ban { user: ada_is.id, banned: false }).await, Refusal::NotAllowed);
+    assert!(matches!(bob.ask(register("bob", PASSWORD)).await, ToClient::Welcome { .. }));
+}
+
+#[sqlx::test]
+async fn admins_set_up_the_bot(pool: PgPool) {
+    let folder = std::env::temp_dir().join(format!("koeyo-bot-{}", rand::random::<u64>()));
+    let spotify = Spotify::new(&folder, None, None).unwrap();
+    let options = Options {
+        sign_up_password: Some(SIGN_UP_PASSWORD.into()),
+        owner: Some("zoe".into()),
+        bot: Some(Bot {
+            name: "kun-bot".into(),
+            library: std::sync::Arc::new(spotify.clone()),
+            spotify: Some(spotify),
+            pictures: None,
+        }),
+        ..Options::default()
+    };
+    let addr = serve(pool, options).await;
+    let (mut zoe, _, channels) = newer(addr, "zoe").await;
+    let nothing = MusicSetup::default();
+    assert_eq!(zoe.hear().await, ToClient::MusicSetup { has: nothing, wanted: false });
+    let (mut ada, ..) = newer(addr, "ada").await;
+    assert_eq!(ada.hear().await, ToClient::MusicSetup { has: nothing, wanted: false });
+    let of = |kind| channels.iter().find(|channel| channel.kind == kind).unwrap().id;
+    let (text, voice) = (of(ChannelKind::Text), of(ChannelKind::Voice));
+    // Whoever asks for a song is told what's missing; an admin is asked for it.
+    let state = VoiceState { muted: false, deafened: false };
+    for (client, asked) in [(&mut ada, false), (&mut zoe, true)] {
+        client.enter(voice, state).await;
+        client.tell(post(text, "/play something")).await;
+        let mut wanted = false;
+        let said = client.wait_for(|heard| match heard {
+            ToClient::MusicSetup { wanted: true, .. } => {
+                wanted = true;
+                None
+            }
+            ToClient::Posted(message) => Some(message.body),
+            _ => None,
+        });
+        assert!(said.await.contains("I'm not connected to Spotify."));
+        assert_eq!(wanted, asked);
+    }
+    let begin = || ToServer::SetUpMusic(SetUpMusic::Begin);
+    assert_eq!(ada.refused(begin()).await, Refusal::NotAllowed);
+    zoe.tell(begin()).await;
+    let page = zoe.wait_for(|heard| if let ToClient::SpotifyPage(page) = heard { Some(page) } else { None });
+    assert!(page.await.starts_with(SPOTIFY_PAGES));
+    // Not an app's, and no login that was begun.
+    zoe.tell(ToServer::SetUpMusic(SetUpMusic::App { id: "?".into(), secret: "?".into() })).await;
+    assert!(matches!(zoe.hear().await, ToClient::MusicSetUp(Err(_))));
+    let mut other = Client::connect(addr).await;
+    other.ask(ToServer::LogIn(login("zoe", PASSWORD))).await;
+    other.tell(ToServer::SetUpMusic(SetUpMusic::Finish { code: "x".into() })).await;
+    assert!(matches!(other.hear().await, ToClient::MusicSetUp(Err(_))));
+    let _ = std::fs::remove_dir_all(folder);
 }

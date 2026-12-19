@@ -46,6 +46,9 @@ const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
 /// per second with video, and it's not QUIC that makes up for lost ones.
 const ACKNOWLEDGED: VarInt = VarInt::from_u32(10);
 
+/// What the server closes a connection with whose user was taken off it.
+pub const REMOVED: VarInt = VarInt::from_u32(4);
+
 type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
 
 /// Whoever hears nothing from the other side for this long takes it for gone...

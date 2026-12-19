@@ -23,7 +23,10 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
+};
 
 /// What there is to choose from, as the window shows it.
 const SHARED_FPS: [u32; 3] = [30, 60, 120];
@@ -50,6 +53,13 @@ pub fn handle(window: &AppWindow) -> Result<HWND> {
         bail!("this isn't one of Windows' windows");
     };
     Ok(HWND(handle.hwnd.get() as _))
+}
+
+/// Whether koeyo is the app that's used now.
+pub fn is_used() -> bool {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
+    process == std::process::id()
 }
 
 pub struct Stage {

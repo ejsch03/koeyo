@@ -1,5 +1,5 @@
 //! Pictures in messages, and GIFs: fetched once they show, made as large as they show, and
-//! moving, if they do.
+//! moving, if they do, while enough of them is on the screen.
 //!
 //! They'd soon take more memory than everything else, so little of them is kept: a still picture
 //! as large as it shows, and of a GIF its file, what shows, and what shows next. Once they take
@@ -195,6 +195,8 @@ struct Slot {
     /// How many bytes what shows takes, if something does.
     shows: Option<usize>,
     moves: Option<Moves>,
+    /// Too little of it is on the screen for it to move.
+    rests: bool,
     /// What's still on its way from an earlier one isn't for it anymore.
     round: u32,
     /// Whether it was asked for, and whether it came.
@@ -217,6 +219,7 @@ impl Slot {
             size,
             shows: None,
             moves: None,
+            rests: false,
             round: 0,
             asked: false,
             done: false,
@@ -478,6 +481,14 @@ impl Media {
         }
     }
 
+    /// Whether enough of a picture is on the screen for it to move. Whether something may move
+    /// now that didn't.
+    pub fn show_enough(&mut self, slot: usize, enough: bool) -> bool {
+        let Some(state) = self.state.get_mut(slot) else { return false };
+        state.rests = !enough;
+        enough && state.moves.is_some()
+    }
+
     /// Whether anything moves, if it's on the screen.
     pub fn is_moving(&self) -> bool {
         self.state.iter().any(|state| state.moves.is_some())
@@ -489,6 +500,10 @@ impl Media {
         let mut awake = false;
         for (slot, state) in self.state.iter_mut().enumerate() {
             let Some(moves) = &mut state.moves else { continue };
+            // (Until then, its first picture shows.)
+            if state.rests && state.shows.is_some() {
+                continue;
+            }
             if now < moves.until || state.shows.is_none() {
                 awake = true;
                 continue;
@@ -904,6 +919,15 @@ mod tests {
         assert_eq!(looks(&media, slot).0, 60);
         assert!(media.tick(later + Duration::from_secs(1)));
         assert_eq!(looks(&media, slot).0, 0);
+        // Too little of it shows, until more does.
+        media.decoded(decoded.blocking_recv().unwrap());
+        let later = later + Duration::from_secs(2);
+        assert!(!media.show_enough(slot, false));
+        assert!(!media.tick(later));
+        assert_eq!(looks(&media, slot).0, 0);
+        assert!(media.show_enough(slot, true));
+        assert!(media.tick(later));
+        assert_eq!(looks(&media, slot).0, 60);
     }
 
     #[test]

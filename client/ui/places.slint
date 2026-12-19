@@ -31,28 +31,21 @@ export struct PlaceRow {
     kind: int,
     id: int,
     name: string,
-    // The channel that shows, one with messages the user hasn't seen, the voice channel they're in.
+    // The channel that shows, one with messages the user hasn't seen, one they don't care for, the
+    // voice channel they're in.
     current: bool,
     unread: bool,
+    muted: bool,
     here: bool,
     // How long a voice channel has had people in it.
     active: string,
     // A category whose channels don't show.
     collapsed: bool,
-    // Where it is among those beside it, for moving it.
-    first: bool,
-    last: bool,
     members: [MemberRow],
-}
-
-export struct CategoryChoice {
-    id: int,
-    name: string,
 }
 
 export global Places {
     in property <[PlaceRow]> rows;
-    in property <[CategoryChoice]> categories;
     // Whether the user may change the channels.
     in property <bool> admin;
     callback pick(int);
@@ -68,8 +61,8 @@ export global Places {
     // What kind of place (as in PlaceRow), and its id.
     callback rename(int, int);
     callback remove(int, int);
-    callback move(int, int, int);
-    callback move-to(int, int);
+    // Mutes the channel with that id, or not anymore.
+    callback mute(int);
     // What an admin drags (a row's kind and id), and where the pointer is, in the window.
     in-out property <bool> dragging;
     in-out property <int> drag-kind;
@@ -188,11 +181,10 @@ component MemberItem inherits Rectangle {
     }
 }
 
-// What an admin can do with a channel or a category.
+// What can be done with a channel, or by admins with a category.
 // (Each of its lines does what it does before it closes it: closed, it forgets its place.)
 component PlaceMenu inherits PopupWindow {
     in property <PlaceRow> place;
-    private property <bool> moving;
 
     width: 230px;
     close-policy: close-on-click-outside;
@@ -210,42 +202,18 @@ component PlaceMenu inherits PopupWindow {
                 icon: Icons.speaker;
                 clicked => { Places.add-channel(root.place.id, true); root.close(); }
             }
-            if root.place.kind == 0: MenuGap { }
-            if root.place.kind != 3: MenuLine {
+            if root.place.kind != 0: MenuLine {
+                text: root.place.muted ? "Unmute channel" : "Mute channel";
+                icon: Icons.bell;
+                clicked => { Places.mute(root.place.id); root.close(); }
+            }
+            if Places.admin && root.place.kind != 3: MenuGap { }
+            if Places.admin && root.place.kind != 3: MenuLine {
                 text: root.place.kind == 0 ? "Rename category" : "Rename channel";
                 icon: Icons.pencil;
                 clicked => { Places.rename(root.place.kind, root.place.id); root.close(); }
             }
-            MenuLine {
-                text: "Move up";
-                icon: Icons.up;
-                enabled: !root.place.first;
-                clicked => { Places.move(root.place.kind, root.place.id, -1); root.close(); }
-            }
-            MenuLine {
-                text: "Move down";
-                icon: Icons.down;
-                enabled: !root.place.last;
-                clicked => { Places.move(root.place.kind, root.place.id, 1); root.close(); }
-            }
-            if root.place.kind == 1 || root.place.kind == 2: MenuLine {
-                text: "Move to category";
-                icon: Icons.folder;
-                clicked => { root.moving = !root.moving; }
-            }
-            if root.moving && (root.place.kind == 1 || root.place.kind == 2): VerticalLayout {
-                padding-left: 12px;
-                for category in Places.categories: MenuLine {
-                    text: category.name;
-                    clicked => { Places.move-to(root.place.id, category.id); root.close(); }
-                }
-                MenuLine {
-                    text: "No category";
-                    clicked => { Places.move-to(root.place.id, -1); root.close(); }
-                }
-            }
-            if root.place.kind != 3: MenuGap { }
-            if root.place.kind != 3: MenuLine {
+            if Places.admin && root.place.kind != 3: MenuLine {
                 text: root.place.kind == 0 ? "Delete category" : "Delete channel";
                 icon: Icons.trash;
                 danger: true;
@@ -272,7 +240,11 @@ export component PlaceItem inherits VerticalLayout {
     private property <bool> over: Places.dragging
         && (root.index == 0 || Places.drag-y >= root.absolute-position.y)
         && (root.index == Places.rows.length - 1 || Places.drag-y < root.absolute-position.y + root.height + 2px);
-    private property <bool> upper: Places.drag-y < root.absolute-position.y + 17px;
+    // Categories are further from what's above them.
+    private property <length> gap: root.place.kind == 0 && root.index > 0 ? 10px : 0px;
+    private property <bool> upper: Places.drag-y < root.absolute-position.y + root.gap + 17px;
+    // Channels that the user doesn't care for are a bit gray, unless they're looked at.
+    private property <float> strength: root.dragged ? 0.4 : root.place.muted && !root.place.current && !root.place.here ? 0.45 : 1;
     private property <bool> line-above: Places.line-at == root.index && !Places.line-below;
     private property <bool> line-below: Places.line-at == root.index && Places.line-below;
     changed over => { if (self.over) { Places.aim(root.index, root.upper); } }
@@ -315,7 +287,7 @@ export component PlaceItem inherits VerticalLayout {
 
     // A category.
     if root.place.kind == 0: Rectangle {
-        height: 34px;
+        height: 34px + root.gap;
         accessible-role: button;
         accessible-label: root.place.name + (root.place.collapsed ? ", collapsed" : "");
         accessible-action-default => { Places.toggle(root.place.id); }
@@ -337,7 +309,7 @@ export component PlaceItem inherits VerticalLayout {
         HorizontalLayout {
             padding-left: 4px;
             padding-right: 4px;
-            padding-top: 8px;
+            padding-top: 8px + root.gap;
             spacing: 2px;
             VerticalLayout {
                 alignment: center;
@@ -366,7 +338,7 @@ export component PlaceItem inherits VerticalLayout {
                     size: 14px;
                     icon: Icons.plus;
                     tip: "Add a channel here";
-                    clicked => { root.open-menu(root.width - 236px, 30px); }
+                    clicked => { root.open-menu(root.width - 236px, 30px + root.gap); }
                 }
             }
         }
@@ -379,10 +351,10 @@ export component PlaceItem inherits VerticalLayout {
         background: root.place.current ? Theme.raised : text-touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
         animate background { duration: 90ms; }
         accessible-role: tab;
-        accessible-label: root.place.name;
+        accessible-label: root.place.name + (root.place.muted ? ", muted" : "");
         accessible-item-selected: root.place.current;
         accessible-action-default => { root.picked(); }
-        opacity: root.dragged ? 0.4 : 1;
+        opacity: root.strength;
         if root.line-above: DropLine { y: -2px; }
         if root.line-below: DropLine { y: parent.height; }
         text-touch := Tip {
@@ -392,7 +364,7 @@ export component PlaceItem inherits VerticalLayout {
             moved => { root.drag(self.absolute-position.y + self.mouse-y); }
             pointer-event(event) => {
                 root.pointed(event, self.absolute-position.y + self.mouse-y);
-                if (Places.admin && event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
                     root.open-menu(self.mouse-x, self.mouse-y);
                 }
             }
@@ -434,7 +406,7 @@ export component PlaceItem inherits VerticalLayout {
         accessible-role: button;
         accessible-label: (root.place.here ? "In voice channel " : "Join voice channel ") + root.place.name;
         accessible-action-default => { Places.join(root.place.id); }
-        opacity: root.dragged ? 0.4 : 1;
+        opacity: root.strength;
         if root.line-above: DropLine { y: -2px; }
         if root.line-below && root.place.members.length == 0: DropLine { y: parent.height; }
         voice-touch := Tip {
@@ -444,7 +416,7 @@ export component PlaceItem inherits VerticalLayout {
             moved => { root.drag(self.absolute-position.y + self.mouse-y); }
             pointer-event(event) => {
                 root.pointed(event, self.absolute-position.y + self.mouse-y);
-                if (Places.admin && event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
                     root.open-menu(self.mouse-x, self.mouse-y);
                 }
             }

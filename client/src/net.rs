@@ -117,6 +117,8 @@ pub enum Event {
     Latency(Duration),
     /// There's no connection (anymore), for this reason.
     Ended(String),
+    /// That's because the user was taken off the server, which says so.
+    Removed(String),
 }
 
 pub struct Network {
@@ -168,7 +170,10 @@ async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSender<E
         match command {
             Command::Connect(login) => {
                 if let Err(why) = visit(login, &mut commands, &events).await {
-                    let _ = events.send(Event::Ended(why.to_string()));
+                    let _ = events.send(match why.downcast::<Removed>() {
+                        Ok(Removed(why)) => Event::Removed(why),
+                        Err(why) => Event::Ended(why.to_string()),
+                    });
                 }
             }
             Command::Quit => return,
@@ -446,8 +451,16 @@ async fn read_datagram(connection: &Connection) -> Bytes {
 }
 
 /// What to tell the user once the connection doesn't work anymore.
+/// The user was taken off the server: what it says of that.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Removed(String);
+
 fn why_gone(connection: &Connection) -> anyhow::Error {
     match connection.close_reason() {
+        Some(ConnectionError::ApplicationClosed(close)) if close.error_code == net::REMOVED => {
+            Removed(String::from_utf8_lossy(&close.reason).into_owned()).into()
+        }
         Some(ConnectionError::ApplicationClosed(close)) if !close.reason.is_empty() => {
             let reason = String::from_utf8_lossy(&close.reason);
             anyhow!(

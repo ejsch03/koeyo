@@ -6,7 +6,7 @@ use super::{
     files::{self, Whose},
 };
 use crate::{
-    AppWindow, Ask, Hub, PersonRow, Places, Theme,
+    About, AppWindow, Ask, BanRow, Hub, PersonRow, Places, Theme,
     log,
     net::Command,
     pictures::PERSON,
@@ -15,7 +15,7 @@ use crate::{
     theme::{self, LOOKS},
 };
 use koeyo_common::proto::*;
-use slint::ComponentHandle;
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
 /// What the question in the middle of the window is for.
@@ -32,6 +32,9 @@ pub enum Asked {
     RemoveChannel(ChannelId),
     Delete(MessageId),
     RenameBot(UserId),
+    Nickname(UserId),
+    Kick(UserId),
+    Ban(UserId),
 }
 
 /// What the question looks like.
@@ -65,6 +68,31 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     hub.on_rename_bot(move |name| on.borrow().rename_bot(&name));
     let on = app.clone();
     hub.on_log_out(move || on.borrow_mut().log_out());
+    let on = app.clone();
+    hub.on_rename_me(move |name| on.borrow().rename_me(&name));
+    let on = app.clone();
+    hub.on_connect_bot(move || on.borrow_mut().open_setup());
+    let on = app.clone();
+    hub.on_opened(move || {
+        let app = on.borrow();
+        if app.chat.as_ref().is_some_and(|chat| chat.me.role == Role::Owner) {
+            app.tell(ToServer::GetBans);
+        }
+    });
+    let on = app.clone();
+    hub.on_unban(move |user| {
+        on.borrow().tell(ToServer::Ban { user: UserId(user.into()), banned: false });
+    });
+
+    let about = window.global::<About>();
+    let on = app.clone();
+    about.on_nickname(move || on.borrow_mut().ask_nickname());
+    let on = app.clone();
+    about.on_kick(move || on.borrow_mut().ask_to_remove(false));
+    let on = app.clone();
+    about.on_ban(move || on.borrow_mut().ask_to_remove(true));
+    let on = app.clone();
+    about.on_connect(move || on.borrow_mut().open_setup());
 }
 
 impl App {
@@ -94,6 +122,14 @@ impl App {
         };
         let named = || clean_channel_name(text);
         let message = match asked {
+            // (Only the user sees those.)
+            Asked::Nickname(user) => {
+                self.asked = None;
+                ask.set_shown(false);
+                return self.set_nickname(user, text);
+            }
+            Asked::Kick(user) => Ok(ToServer::Kick(user)),
+            Asked::Ban(user) => Ok(ToServer::Ban { user, banned: true }),
             Asked::AddCategory => named().map(ToServer::AddCategory),
             Asked::AddChannel { category, voice } => named().map(|name| ToServer::AddChannel {
                 name,
@@ -224,22 +260,94 @@ impl App {
         self.ask(Asked::Delete(message), &question);
     }
 
-    /// Moves a category or a channel up or down by `by`.
-    pub(super) fn move_place(&mut self, kind: i32, id: i64, by: i32) {
-        let Some(chat) = &self.chat else { return };
-        let message = match kind {
-            places::CATEGORY => chat
-                .layout
-                .move_category(CategoryId(id), by)
-                .map(ToServer::ArrangeCategories),
-            _ => chat
-                .layout
-                .move_channel(ChannelId(id), by)
-                .map(ToServer::ArrangeChannels),
+    /// Whom the person panel is about, which closes.
+    fn taken_up(&mut self) -> Option<User> {
+        let chat = self.chat.as_ref()?;
+        let user = chat.people.get(self.person?.user)?.user.clone();
+        self.close_person();
+        Some(user)
+    }
+
+    fn ask_nickname(&mut self) {
+        let Some(user) = self.taken_up() else { return };
+        let nicknames = self.chat.as_ref().map(|chat| &chat.nicknames);
+        let nickname = nicknames.and_then(|names| names.get(&user.id)).cloned().unwrap_or_default();
+        let title = format!("What do you call {}?", user.name);
+        let question = Question {
+            title: &title,
+            about: "It shows beside their name in the list of who's here, and only to you. Leave it empty for none.",
+            field: Some((&nickname, "Nickname")),
+            confirm: "Save",
+            danger: false,
         };
-        if let Some(message) = message {
-            self.tell(message);
+        self.ask(Asked::Nickname(user.id), &question);
+    }
+
+    fn set_nickname(&mut self, user: UserId, typed: &str) {
+        let Some(chat) = &mut self.chat else { return };
+        self.settings.set_nickname(&chat.server, user, typed);
+        chat.nicknames = self.settings.nicknames(&chat.server);
+        self.save();
+        self.show_crowd();
+    }
+
+    /// Asks the owner whether someone is to go, for good or not.
+    fn ask_to_remove(&mut self, ban: bool) {
+        let Some(user) = self.taken_up() else { return };
+        let (asked, title, about, confirm) = match ban {
+            false => (
+                Asked::Kick(user.id),
+                format!("Kick {}?", user.name),
+                "They're taken off the server. Their messages stay. With the sign-up password they can come back, \
+                 as who they were.",
+                "Kick",
+            ),
+            true => (
+                Asked::Ban(user.id),
+                format!("Ban {}?", user.name),
+                "They're taken off the server, and their account can't come back until you unban it, in the server's \
+                 settings. Their messages stay. If they know the sign-up password, change it: whoever has it can \
+                 make another account.",
+                "Ban",
+            ),
+        };
+        let question = Question { title: &title, about, field: None, confirm, danger: true };
+        self.ask(asked, &question);
+    }
+
+    /// Someone isn't on the server anymore.
+    pub(super) fn gone(&mut self, user: UserId) {
+        if let Some(chat) = &mut self.chat {
+            chat.people.gone(user);
         }
+        if self.person.is_some_and(|who| who.user == user) {
+            self.close_person();
+        }
+        self.show_crowd();
+        self.refresh();
+    }
+
+    pub(super) fn show_bans(&self, bans: Vec<User>) {
+        let row = |user: User| BanRow { user: user.id.0 as i32, name: user.name.into() };
+        let rows: Vec<_> = bans.into_iter().map(row).collect();
+        self.window().global::<Hub>().set_bans(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn rename_me(&self, typed: &str) {
+        let name = typed.trim();
+        match check_name(name) {
+            Ok(()) => self.tell(ToServer::Rename(name.to_owned())),
+            Err(why) => self.window().set_notice(why.to_string().into()),
+        }
+    }
+
+    /// Mutes a channel for the user, or not anymore.
+    pub(super) fn mute(&mut self, channel: ChannelId) {
+        let Some(chat) = &mut self.chat else { return };
+        self.settings.toggle_muted(&chat.server, channel);
+        chat.muted = self.settings.muted(&chat.server);
+        self.save();
+        self.show_places();
     }
 
     /// What an admin drags is over a row: where it would go shows.
@@ -268,28 +376,34 @@ impl App {
         }
     }
 
-    pub(super) fn move_to(&mut self, channel: ChannelId, category: Option<CategoryId>) {
-        let Some(chat) = &self.chat else { return };
-        if let Some(order) = chat.layout.move_to(channel, category) {
-            self.tell(ToServer::ArrangeChannels(order));
-        }
-    }
-
     fn choose_look(&mut self, index: i32) {
         let Some(look) = usize::try_from(index).ok().and_then(|i| LOOKS.get(i)) else {
             return;
         };
         self.settings.theme = look.id.into();
         self.save();
-        theme::apply(&self.window(), look);
+        theme::apply(&self.window(), look, self.settings.intensity(look.id));
+        self.repaint();
+    }
+
+    /// Has the theme's colors be this strong, in percent.
+    pub(super) fn set_intensity(&mut self, percent: i32) {
+        let look = theme::find(&self.settings.theme);
+        self.settings.set_intensity(look.id, u32::try_from(percent).unwrap_or(0));
+        theme::apply(&self.window(), look, self.settings.intensity(look.id));
+    }
+
+    /// What's made in the theme's colors is made again.
+    pub(super) fn repaint(&mut self) {
         // Names are darker on light themes.
         self.refresh();
         self.show_crowd();
         self.fill_person();
     }
 
-    /// Shows someone: `right` if it's from the list on the right, `at` how far down.
-    pub(super) fn show_person(&mut self, user: UserId, right: bool, at: f32) {
+    /// Shows someone: `right` if it's from the list on the right, `at` how far down. `more` if
+    /// that's what the user asked for, with a right click.
+    pub(super) fn show_person(&mut self, user: UserId, right: bool, at: f32, more: bool) {
         let Some(chat) = &self.chat else { return };
         let window = self.window();
         if user == chat.me.id {
@@ -297,6 +411,10 @@ impl App {
             return;
         }
         let session = chat.rooms.session_of(user).map(|member| member.session);
+        // What the bot needs comes first: it can't do anything without.
+        if !more && chat.people.get(user).is_some_and(|p| p.user.bot) && self.bot_is_mute() && self.may_set_up() {
+            return self.open_setup();
+        }
         self.person = Some(Who { user, session });
         window.set_person_right(right);
         window.set_person_at(at);
@@ -339,6 +457,10 @@ impl App {
             can_promote: mine == Role::Owner && !user.bot && user.role != Role::Owner,
             can_rename: mine == Role::Owner && user.bot,
             admin: user.role == Role::Admin,
+            nickname: chat.nicknames.get(&user.id).map_or("", String::as_str).into(),
+            can_kick: mine == Role::Owner && !user.bot && user.role != Role::Owner,
+            mute_bot: user.bot && self.bot_is_mute(),
+            can_connect: user.bot && self.may_set_up(),
         });
     }
 

@@ -9,6 +9,7 @@ use windows::Win32::{
     },
 };
 
+#[derive(Clone)]
 pub struct Look {
     pub id: &'static str,
     pub name: &'static str,
@@ -99,8 +100,91 @@ fn bubble(look: &Look) -> Color {
     }
 }
 
-/// Paints the window so.
-pub fn apply(window: &AppWindow, look: &Look) {
+/// A color as how light it is and how far from gray, along two axes: in OKLab, where equal steps
+/// look alike.
+fn lab(rgb: u32) -> [f32; 3] {
+    let linear = |shift: u32| {
+        let c = ((rgb >> shift) & 0xff) as f32 / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let (r, g, b) = (linear(16), linear(8), linear(0));
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
+/// The color that is, unless screens have none like it.
+fn from_lab([light, a, b]: [f32; 3]) -> Option<u32> {
+    let l = (light + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let m = (light - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+    let s = (light - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    let linear = [
+        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
+        -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+    ];
+    if linear.iter().any(|c| !(-0.002..=1.002).contains(c)) {
+        return None;
+    }
+    let part = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        let c = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (c * 255.0).round() as u32
+    };
+    Some(part(linear[0]) << 16 | part(linear[1]) << 8 | part(linear[2]))
+}
+
+/// A color that's so many times as far from gray and as light as before, so that what's written on
+/// it can be read as well; or as far as screens go. It may lean toward another first.
+fn stronger(rgb: u32, times: f32, lean: [f32; 2]) -> u32 {
+    let [light, a, b] = lab(rgb);
+    // (Toward the opposite, it would only get weaker.)
+    let lean = if a * lean[0] + b * lean[1] < -1e-5 { [0.0, 0.0] } else { lean };
+    let (a, b) = (a * times + lean[0], b * times + lean[1]);
+    let found = (0..=20).rev().find_map(|part| {
+        let part = part as f32 / 20.0;
+        from_lab([light, a * part, b * part])
+    });
+    found.unwrap_or(rgb)
+}
+
+impl Look {
+    /// The theme with its colors this strong, in percent: without any at 0, as it comes at 100.
+    /// Stronger than that, what's behind everything takes on some of the accent too.
+    pub fn at(&self, percent: u32) -> Self {
+        if percent == 100 {
+            return self.clone();
+        }
+        let times = percent as f32 / 100.0;
+        let [_, a, b] = lab(self.accent);
+        let far = a.hypot(b).max(0.001);
+        let lean = (times - 1.0).max(0.0) * 0.022 / far;
+        let behind = |rgb| stronger(rgb, times, [a * lean, b * lean]);
+        let plain = |rgb| stronger(rgb, times, [0.0, 0.0]);
+        // (What's dangerous and who talks stays as it is: that's what their colors say.)
+        Self {
+            base: behind(self.base),
+            panel: behind(self.panel),
+            line: behind(self.line),
+            raised: behind(self.raised),
+            text: plain(self.text),
+            dim: plain(self.dim),
+            accent: plain(self.accent),
+            on_accent: plain(self.on_accent),
+            ..self.clone()
+        }
+    }
+}
+
+/// Paints the window so, with colors this strong, in percent.
+pub fn apply(window: &AppWindow, look: &Look, percent: u32) {
+    window.global::<Hub>().set_intensity(percent as i32);
+    let look = &look.at(percent);
     let theme = window.global::<Theme>();
     theme.set_base(color(look.base));
     theme.set_panel(color(look.panel));
@@ -197,6 +281,37 @@ mod tests {
         }
         assert_eq!(bubble(find("koeyo")), color(0x0b0c10));
         assert_eq!(bubble(find("amoled")), color(find("amoled").raised));
+    }
+
+    #[test]
+    fn colors_get_stronger_and_weaker() {
+        let gray = |rgb: u32| {
+            let [_, a, b] = lab(rgb);
+            a.hypot(b)
+        };
+        for look in &LOOKS {
+            for rgb in [look.base, look.text, look.accent, look.danger] {
+                assert_eq!(from_lab(lab(rgb)), Some(rgb), "{}", look.name);
+            }
+            let (none, strong) = (look.at(0), look.at(200));
+            assert_eq!(look.at(100).base, look.base);
+            for (as_it_is, none, strong) in [
+                (look.base, none.base, strong.base),
+                (look.panel, none.panel, strong.panel),
+                (look.accent, none.accent, strong.accent),
+                (look.text, none.text, strong.text),
+            ] {
+                assert!(gray(none) < 0.006, "{}: {none:06x}", look.name);
+                assert!(gray(strong) >= gray(as_it_is) - 0.004, "{}: {as_it_is:06x} {strong:06x}", look.name);
+                // As light as ever, so it's as easy to read.
+                for other in [none, strong] {
+                    assert!((lab(other)[0] - lab(as_it_is)[0]).abs() < 0.012, "{}: {as_it_is:06x} {other:06x}", look.name);
+                }
+            }
+            assert_eq!((none.danger, strong.live), (look.danger, look.live));
+        }
+        // Black stays black, for screens that turn it off.
+        assert_eq!(find("amoled").at(200).base, 0);
     }
 
     #[test]

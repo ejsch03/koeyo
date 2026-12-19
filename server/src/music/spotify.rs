@@ -5,11 +5,12 @@ use super::{
     web::Web,
     links::{Query, parse_query},
     musiclink::MusicLink,
+    setup::{self, Account},
     tape::{Sample, Tape},
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, stream};
-use koeyo_common::proto::{Music, PictureId};
+use koeyo_common::proto::{Music, MusicSetup, PictureId};
 use librespot_core::{
     FileId, Session, SessionConfig, SpotifyId, SpotifyUri, cache::Cache,
 };
@@ -23,14 +24,17 @@ use librespot_playback::{
     player::{Player, PlayerEvent},
 };
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicU32, Ordering},
     },
     time::Duration,
 };
-use tokio::{sync::Mutex, time::timeout};
+use tokio::{
+    sync::{Mutex, watch},
+    time::timeout,
+};
 
 /// The most songs that one album or playlist adds.
 const MOST_SONGS: usize = 500;
@@ -39,7 +43,7 @@ const MOST_SONGS: usize = 500;
 const AT_ONCE: usize = 16;
 
 /// How long it may take to connect.
-const CONNECT_FOR: Duration = Duration::from_secs(30);
+pub(super) const CONNECT_FOR: Duration = Duration::from_secs(30);
 
 /// Songs in a row that loaded nothing, before the session is taken for broken. It may say it's
 /// fine for a minute and more after it stopped working.
@@ -48,48 +52,68 @@ const MOST_DRY: u32 = 2;
 /// What users are told when Spotify doesn't answer.
 const NO_ANSWER: &str = "Spotify doesn't answer. Try again in a minute.";
 
-#[derive(Clone)]
-pub struct Spotify(Arc<Inner>);
+/// And as long as there's no account to play it with.
+const NO_ACCOUNT: &str = "I'm not connected to Spotify. An admin of this server can do that: click on me.";
 
-struct Inner {
-    cache: Cache,
-    session: Mutex<Option<Session>>,
-    dry: AtomicU32,
+#[derive(Clone)]
+pub struct Spotify(pub(super) Arc<Inner>);
+
+pub(super) struct Inner {
+    /// Where the account and the app are kept.
+    pub folder: PathBuf,
+    pub cache: Cache,
+    pub session: Mutex<Option<Session>>,
+    pub dry: AtomicU32,
     musiclink: Option<MusicLink>,
+    pub account: RwLock<Account>,
     /// For searching for more than songs, if there's an app.
-    web: Option<Web>,
+    pub web: RwLock<Option<Arc<Web>>>,
+    /// What of it there is, for whoever wants to know when that changes.
+    pub has: watch::Sender<MusicSetup>,
+    /// The server itself, which tries accounts in a process of its own. Without it, that's done
+    /// here, where an account without Premium ends everything.
+    pub program: Option<PathBuf>,
+    /// Held while an admin changes that.
+    pub changing: Mutex<()>,
 }
 
 impl Spotify {
     /// Logs in with the credentials that librespot keeps in `folder` (`credentials.json`), once
-    /// it's needed. Links from other services are converted with a MusicLink key, if there's one.
-    /// The music channel searches with a Spotify app's id and secret, from `app.json` there.
-    pub fn new(folder: &Path, musiclink_key: Option<String>) -> Result<Self> {
-        // librespot doesn't say which cryptography it uses, which those that use the same
-        // library differently need to know.
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    /// it's needed. An admin gives them if there are none (see [`super::setup`]). Links from other
+    /// services are converted with a MusicLink key, if there's one. The music channel searches with
+    /// a Spotify app's id and secret, from `app.json` there.
+    /// Accounts are tried by `program`, which is the server (see [`super::setup::TRY`]).
+    pub fn new(folder: &Path, musiclink_key: Option<String>, program: Option<PathBuf>) -> Result<Self> {
+        choose_cryptography();
         let cache = Cache::new(Some(folder), None, None, None)?;
-        if cache.credentials().is_none() {
-            bail!("there are no credentials in {}", folder.join("credentials.json").display());
-        }
+        let account = match cache.credentials() {
+            Some(_) => Account::Untried,
+            None => Account::Missing,
+        };
         let musiclink = musiclink_key.map(MusicLink::new).transpose()?;
         let app = folder.join("app.json");
         let web = match app.exists() {
             true => Some(Web::from_file(&app).with_context(|| format!("can't read {}", app.display()))?),
             false => None,
         };
-        Ok(Self(Arc::new(Inner {
+        let spotify = Self(Arc::new(Inner {
+            folder: folder.to_owned(),
             cache,
             session: Mutex::default(),
             dry: AtomicU32::new(0),
             musiclink,
-            web,
-        })))
+            account: RwLock::new(account),
+            web: RwLock::new(web.map(Arc::new)),
+            has: watch::Sender::default(),
+            program,
+            changing: Mutex::default(),
+        }));
+        spotify.look();
+        Ok(spotify)
     }
 
-    /// Whether the music channel can search for more than songs.
-    pub fn has_app(&self) -> bool {
-        self.0.web.is_some()
+    fn web(&self) -> Option<Arc<Web>> {
+        self.0.web.read().unwrap().clone()
     }
 
     /// A session that works, as far as anyone can tell.
@@ -104,6 +128,19 @@ impl Spotify {
             // What waits for it then fails, instead of waiting forever.
             broken.shutdown();
         }
+        let account = *self.0.account.read().unwrap();
+        match account {
+            Account::Works => {}
+            Account::Untried => match self.try_account(&self.0.folder, None).await {
+                Ok(()) => self.set_account(Account::Works),
+                Err(setup::Failed::Refused(why)) => {
+                    self.set_account(Account::Refused);
+                    bail!("the account can't be used: {why}");
+                }
+                Err(setup::Failed::Unknown(why)) => bail!(why),
+            },
+            Account::Missing | Account::Refused => bail!("there's no account"),
+        }
         // Those it gave last time, which are good for longer than those it started with.
         let credentials = self.0.cache.credentials().context("the credentials are gone")?;
         let new = Session::new(SessionConfig::default(), Some(self.0.cache.clone()));
@@ -115,6 +152,9 @@ impl Spotify {
 
     async fn working(&self) -> Result<Session, Sorry> {
         self.session().await.map_err(|e| {
+            if !self.has().account {
+                return Sorry(NO_ACCOUNT.into());
+            }
             tracing::error!("can't connect to Spotify: {e:#}");
             Sorry(NO_ANSWER.into())
         })
@@ -289,7 +329,7 @@ impl Library for Spotify {
 
     fn search<'a>(&'a self, words: &'a str, covers: &'a Covers) -> Looking<'a, Vec<Music>> {
         Box::pin(async move {
-            match &self.0.web {
+            match self.web() {
                 Some(web) => web.search(words, covers).await,
                 None => {
                     // Songs only, as the bot finds them.
@@ -303,7 +343,7 @@ impl Library for Spotify {
 
     fn browse<'a>(&'a self, uri: &'a str, covers: &'a Covers) -> Looking<'a, (Music, Vec<Music>)> {
         Box::pin(async move {
-            let web = self.0.web.as_ref().ok_or_else(|| Sorry("I can only find songs here.".into()))?;
+            let web = self.web().ok_or_else(|| Sorry("I can only find songs here.".into()))?;
             web.browse(uri, covers).await
         })
     }
@@ -321,6 +361,12 @@ impl Library for Spotify {
             covers.keep_from(id, content.to_vec()).ok_or_else(none)
         })
     }
+}
+
+/// librespot doesn't say which cryptography it uses, which those that use the same library
+/// differently need to know.
+pub(super) fn choose_cryptography() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Bytes, from hexadecimal.
@@ -388,7 +434,7 @@ mod tests {
     #[ignore]
     async fn spotify_finds_and_plays() {
         let folder = std::env::var("KOEYO_SPOTIFY").expect("KOEYO_SPOTIFY");
-        let spotify = Spotify::new(Path::new(&folder), None).unwrap();
+        let spotify = Spotify::new(Path::new(&folder), None, None).unwrap();
         for what in [
             "never gonna give you up",
             "https://open.spotify.com/track/4PTG3Z6ehGkBFwjybzWkR8",

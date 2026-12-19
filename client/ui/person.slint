@@ -1,7 +1,7 @@
 // Someone else: how they sound to the user, and what admins can do about them.
 
 import { CheckBox, Slider } from "std-widgets.slint";
-import { Theme, Avatar, BotBadge, Icon, Icons, MenuLine } from "parts.slint";
+import { Theme, Avatar, BotBadge, Icon, Icons, MenuLine, PrimaryButton } from "parts.slint";
 
 export struct PersonRow {
     name: string,
@@ -22,6 +22,21 @@ export struct PersonRow {
     // A bot, for the owner.
     can-rename: bool,
     admin: bool,
+    // What the user calls them, if anything.
+    nickname: string,
+    can-kick: bool,
+    // The music bot, while it has no account to play music with; and whether the user may give it
+    // one.
+    mute-bot: bool,
+    can-connect: bool,
+}
+
+// What else the user does about whom the panel shows.
+export global About {
+    callback nickname();
+    callback kick();
+    callback ban();
+    callback connect();
 }
 
 export component PersonPanel inherits Rectangle {
@@ -93,12 +108,32 @@ export component PersonPanel inherits Rectangle {
                         }
                         Text { text: root.person.role; color: Theme.dim; font-size: 12px; }
                     }
+                    if root.person.role == "" && root.person.nickname != "": Text {
+                        text: root.person.nickname;
+                        color: Theme.accent;
+                        font-size: 12px;
+                        font-italic: true;
+                        overflow: elide;
+                    }
                 }
                 if root.person.heard: Text {
                     text: root.person.muted ? "Muted" : root.person.volume + " %";
                     color: root.person.muted ? Theme.danger : Theme.dim;
                     vertical-alignment: center;
                 }
+            }
+            if root.person.mute-bot: Text {
+                height: 34px;
+                text: root.person.can-connect ? "It can't play yet: it needs a Spotify account." : "It can't play yet. An admin of this server can connect it to Spotify.";
+                color: Theme.dim;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            if root.person.mute-bot && root.person.can-connect: PrimaryButton {
+                height: 38px;
+                text: "Connect Spotify";
+                clicked => { About.connect(); }
             }
             if root.person.heard: Slider {
                 minimum: 0;
@@ -112,6 +147,16 @@ export component PersonPanel inherits Rectangle {
                 text: "Mute for me";
                 checked: root.person.muted;
                 toggled => { root.set-muted(self.checked); }
+            }
+            if !root.person.bot: MenuLine {
+                text: root.person.nickname != "" ? "Change nickname" : "Give a nickname";
+                icon: Icons.tag;
+                clicked => { About.nickname(); }
+            }
+            if root.person.can-connect && !root.person.mute-bot: MenuLine {
+                text: "Spotify account";
+                icon: Icons.music;
+                clicked => { About.connect(); }
             }
             if root.person.can-rename: MenuLine {
                 text: "Rename";
@@ -129,6 +174,18 @@ export component PersonPanel inherits Rectangle {
                 danger: true;
                 clicked => { root.disconnect(); }
             }
+            if root.person.can-kick: MenuLine {
+                text: "Kick from the server";
+                icon: Icons.leave;
+                danger: true;
+                clicked => { About.kick(); }
+            }
+            if root.person.can-kick: MenuLine {
+                text: "Ban from the server";
+                icon: Icons.ban;
+                danger: true;
+                clicked => { About.ban(); }
+            }
         }
     }
 }
@@ -137,5 +194,7 @@ export component PersonPanel inherits Rectangle {
 export global PersonSize {
     public pure function height(person: PersonRow) -> length {
         68px + (person.heard ? 60px : 0px) + (person.can-promote ? 44px : 0px) + (person.can-rename ? 44px : 0px) + (person.can-disconnect ? 44px : 0px)
+            + (person.bot ? 0px : 44px) + (person.can-kick ? 88px : 0px)
+            + (person.mute-bot ? 44px : 0px) + (!person.can-connect ? 0px : person.mute-bot ? 48px : 44px)
     }
 }

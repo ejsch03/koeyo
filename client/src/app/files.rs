@@ -3,14 +3,14 @@
 
 use super::{App, Attachment, is_typing};
 use crate::{
-    AppWindow, GifRow, Hub, Pending, Talk, Viewer,
+    AppWindow, Emoji, GifRow, Hub, Pending, Talk, Viewer,
     log,
     media::{self, Key},
     net::Command,
     pictures,
 };
 use koeyo_common::proto::*;
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     borrow::Cow,
     cell::RefCell,
@@ -46,6 +46,12 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     talk.on_cancel_reply(move || on.borrow_mut().cancel_reply());
     let on = app.clone();
     talk.on_react(move |id, emoji| on.borrow_mut().react(MessageId(id.into()), &emoji));
+    let on = app.clone();
+    talk.on_edit(move |id| on.borrow_mut().edit(MessageId(id.into())));
+    let on = app.clone();
+    talk.on_edit_last(move || on.borrow_mut().edit_last());
+    let on = app.clone();
+    talk.on_cancel_edit(move || on.borrow_mut().end_edit());
     let on = app.clone();
     talk.on_delete(move |id| on.borrow_mut().ask_delete(MessageId(id.into())));
     let on = app.clone();
@@ -287,7 +293,77 @@ impl App {
         });
     }
 
+    /// The user wants to say something else in a message of theirs: it's typed where others are.
+    fn edit(&mut self, message: MessageId) {
+        let window = self.window();
+        let Some(chat) = &mut self.chat else { return };
+        let found = chat.current.and_then(|c| chat.logs.get(&c)?.get(message));
+        let Some(found) = found.filter(|m| m.author.id == chat.me.id && m.card.is_none()) else {
+            return;
+        };
+        let body = found.body.clone();
+        chat.reply = None;
+        if chat.editing.is_none() {
+            chat.set_aside = window.get_draft().into();
+        }
+        chat.editing = Some(message);
+        let talk = window.global::<Talk>();
+        talk.set_replying("".into());
+        talk.set_editing(true);
+        window.invoke_write(body.into());
+    }
+
+    fn edit_last(&mut self) {
+        let Some(chat) = &self.chat else { return };
+        let log = chat.current.and_then(|c| chat.logs.get(&c));
+        if let Some(last) = log.and_then(|log| log.last_of(chat.me.id)).map(|m| m.id) {
+            self.edit(last);
+        }
+    }
+
+    /// The user is done with that: what they were typing before is there again.
+    pub(super) fn end_edit(&mut self) {
+        let window = self.window();
+        let Some(chat) = &mut self.chat else { return };
+        if chat.editing.take().is_none() {
+            return;
+        }
+        window.global::<Talk>().set_editing(false);
+        window.invoke_write(std::mem::take(&mut chat.set_aside).into());
+        self.suggest("", 0);
+    }
+
+    /// What the user typed takes the place of what their message says. Without anything, they're
+    /// asked whether to delete it.
+    pub(super) fn finish_edit(&mut self, message: MessageId, typed: &str) {
+        let window = self.window();
+        let Some(chat) = &self.chat else { return };
+        let found = chat.current.and_then(|c| chat.logs.get(&c)?.get(message));
+        let Some(found) = found else { return self.end_edit() };
+        let empty = typed.trim().is_empty();
+        let body = match empty && !found.files.is_empty() {
+            true => Ok(String::new()),
+            false => clean_body(typed),
+        };
+        match body {
+            _ if empty && found.files.is_empty() => {
+                self.end_edit();
+                self.ask_delete(message);
+            }
+            Err(why) => window.set_notice(why.to_string().into()),
+            Ok(body) => {
+                window.set_notice("".into());
+                if body != found.body {
+                    self.tell(ToServer::Edit { message, body });
+                }
+                self.end_edit();
+                window.invoke_follow();
+            }
+        }
+    }
+
     fn reply(&mut self, message: MessageId) {
+        self.end_edit();
         let window = self.window();
         let Some(chat) = &mut self.chat else { return };
         let author = chat.current.and_then(|c| chat.logs.get(&c)?.get(message));
@@ -308,16 +384,31 @@ impl App {
 
     /// Reacts with `emoji`, or takes it back if the user did already.
     fn react(&mut self, message: MessageId, emoji: &str) {
-        let Some(chat) = &self.chat else { return };
-        let Some(found) = chat.current.and_then(|c| chat.logs.get(&c)?.get(message)) else {
-            return;
-        };
+        if self.toggle_reaction(message, emoji) == Some(true) {
+            self.settings.reacted(emoji);
+            self.save();
+            self.show_favorites();
+        }
+    }
+
+    /// Those that the user reacts with most are offered first.
+    pub(super) fn show_favorites(&self) {
+        let favorites = self.settings.favorites().into_iter().map(SharedString::from);
+        let window = self.window();
+        window.global::<Emoji>().set_favorites(ModelRc::new(favorites.collect::<VecModel<_>>()));
+    }
+
+    /// Whether the user reacts with that now, if the message is there.
+    fn toggle_reaction(&self, message: MessageId, emoji: &str) -> Option<bool> {
+        let chat = self.chat.as_ref()?;
+        let found = chat.current.and_then(|c| chat.logs.get(&c)?.get(message))?;
         let mine = found.reactions.iter().any(|r| r.emoji == emoji && r.by.contains(&chat.me.id));
         self.tell(ToServer::React {
             message,
             emoji: emoji.into(),
             on: !mine,
         });
+        Some(!mine)
     }
 
     /// Copies what a message says.

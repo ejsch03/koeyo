@@ -8,6 +8,8 @@ export struct CrowdRow {
     heading: string,
     user: int,
     name: string,
+    // What the user calls them, if anything.
+    nickname: string,
     initial: string,
     color: color,
     picture: image,
@@ -22,8 +24,9 @@ export struct CrowdRow {
 export global Crowd {
     in property <[CrowdRow]> rows;
     in-out property <bool> shown: true;
-    // Someone, and how far down they are.
+    // Someone, and how far down they are. (The second when they're right-clicked.)
     callback open(int, length);
+    callback more(int, length);
 }
 
 component CrowdItem inherits Rectangle {
@@ -33,7 +36,7 @@ component CrowdItem inherits Rectangle {
     border-radius: 7px;
     background: who.heading == "" && touch.has-hover ? Theme.raised.with-alpha(60%) : transparent;
     accessible-role: list-item;
-    accessible-label: who.heading != "" ? who.heading : who.name + (who.online ? "" : ", offline");
+    accessible-label: who.heading != "" ? who.heading : who.name + (who.nickname != "" ? ", " + who.nickname : "") + (who.online ? "" : ", offline");
     if root.who.heading != "": Text {
         x: 10px;
         y: parent.height - self.height - 6px;
@@ -50,7 +53,7 @@ component CrowdItem inherits Rectangle {
         clicked => { Crowd.open(root.who.user, self.absolute-position.y); }
         pointer-event(event) => {
             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
-                Crowd.open(root.who.user, self.absolute-position.y);
+                Crowd.more(root.who.user, self.absolute-position.y);
             }
         }
     }
@@ -93,6 +96,28 @@ component CrowdItem inherits Rectangle {
                     font-size: 14px;
                     font-weight: 500;
                     overflow: elide;
+                    min-width: min(self.preferred-width, 64px);
+                }
+                if root.who.nickname != "": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 17px;
+                        min-width: min(nickname.preferred-width + 12px, 46px);
+                        preferred-width: nickname.preferred-width + 12px;
+                        max-width: nickname.preferred-width + 12px;
+                        border-radius: 8.5px;
+                        background: Theme.accent.with-alpha(16%);
+                        nickname := Text {
+                            x: 6px;
+                            width: parent.width - 12px;
+                            text: root.who.nickname;
+                            color: Theme.accent;
+                            font-size: 11px;
+                            font-weight: 600;
+                            font-italic: true;
+                            overflow: elide;
+                        }
+                    }
                 }
                 if root.who.role == 2: VerticalLayout {
                     alignment: center;

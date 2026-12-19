@@ -1,6 +1,6 @@
 // Messages, and what's typed.
 
-import { Theme, Avatar, BotBadge, Icon, Icons, LinkButton, MenuLine, Picture, Sheet, Tip, Tips } from "parts.slint";
+import { Theme, Avatar, BotBadge, Icon, Icons, LinkButton, MenuGap, MenuLine, Picture, Sheet, Tip, Tips } from "parts.slint";
 import { CrowdRow } from "crowd.slint";
 
 export struct FileRow {
@@ -27,6 +27,12 @@ export struct CommandRow {
     about: string,
 }
 
+// From where to where in a text, in bytes.
+export struct Span {
+    from: int,
+    to: int,
+}
+
 export struct MessageRow {
     id: int,
     author: string,
@@ -44,7 +50,13 @@ export struct MessageRow {
     first: bool,
     text: styled-text,
     has-text: bool,
-    // Whether the user may remove it, and whether it's for them: it answers them.
+    // Where in that it mentions someone; and the same without colors, if it does.
+    mentions: [Span],
+    bare: styled-text,
+    // Whether it says something else than at first.
+    edited: bool,
+    // Whether the user may change or remove it, and whether it's for them: it answers them.
+    can-edit: bool,
     can-delete: bool,
     for-me: bool,
     // What it answers.
@@ -69,6 +81,7 @@ export struct MessageRow {
     card-lines: styled-text,
     card-has-lines: bool,
     card-footer: string,
+    card-files: [FileRow],
     files: [FileRow],
     reactions: [ReactionRow],
 }
@@ -100,6 +113,12 @@ export global Talk {
     // Every picture that shows, by its slot. Those that move change.
     in property <[image]> images;
     in property <string> replying;
+    // Whether what's typed is to take the place of what a message says.
+    in property <bool> editing;
+    // Where what's typed mentions someone.
+    in property <[Span]> mentions;
+    // Goes up with each right click in the window. (Text keeps them from what's around it.)
+    in property <int> right-clicks;
     in property <[Pending]> pending;
     in property <[GifRow]> gifs;
     in property <string> gifs-note;
@@ -107,10 +126,16 @@ export global Talk {
     in-out property <bool> gifs-shown;
     callback reply(int);
     callback react(int, string);
+    callback edit(int);
+    // The last message that the user wrote.
+    callback edit-last();
+    callback cancel-edit();
     callback delete(int);
     callback copy(int);
     callback open-file(int);
     callback save-file(int);
+    // Whether enough of one of the pictures is on the screen for it to move.
+    callback show-enough(int, bool);
     callback attach();
     callback unattach(int);
     callback cancel-reply();
@@ -148,7 +173,8 @@ export global Emoji {
     // How large all of them show, to pick from.
     out property <length> grid-width: 8 * 34px + 16px;
     out property <length> grid-height: 12 * 34px / 2 + 16px;
-    out property <[string]> quick: ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👀"];
+    // Those that the user reacts with most come first.
+    in property <[string]> favorites: ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👀"];
     out property <[string]> all: [
         "👍", "👎", "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💯", "🔥",
         "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "😉", "😊", "😇",
@@ -255,6 +281,7 @@ component Card inherits Rectangle {
     in property <styled-text> lines;
     in property <string> footer;
     in property <bool> has-lines;
+    // The pictures go in there, above the last line.
     callback link-clicked(string);
 
     border-radius: 6px;
@@ -299,6 +326,7 @@ component Card inherits Rectangle {
                 link-color: Theme.accent;
                 link-clicked(link) => { root.link-clicked(link); }
             }
+            @children
             if root.footer != "": Text {
                 text: root.footer;
                 color: Theme.text.mix(Theme.dim, 60%);
@@ -309,11 +337,29 @@ component Card inherits Rectangle {
     }
 }
 
+// One of Talk.images. It only moves while a third of it is on the screen.
+component Moving inherits Picture {
+    in property <int> slot;
+    // Between which heights of the window it can be seen.
+    in property <length> above;
+    in property <length> below;
+    private property <length> top: self.absolute-position.y;
+    private property <bool> enough: min(root.top + root.height, root.below) - max(root.top, root.above) >= root.height * 33%;
+
+    source: Talk.images[root.slot];
+    init => { Talk.show-enough(root.slot, root.enough); }
+    changed enough => { Talk.show-enough(root.slot, root.enough); }
+    changed slot => { Talk.show-enough(root.slot, root.enough); }
+}
+
 // A picture that was sent, or a file to save.
 component FileItem inherits Rectangle {
     in property <FileRow> file;
     // How wide it can be.
     in property <length> room;
+    // Between which heights of the window the messages show.
+    in property <length> above;
+    in property <length> below;
     callback open;
     callback save;
 
@@ -324,7 +370,7 @@ component FileItem inherits Rectangle {
     background: file.image ? (file.slot < 0 ? Theme.raised : transparent) : Theme.panel;
     border-width: file.image ? 0px : 1px;
     border-color: Theme.line;
-    if root.file.image: Picture { source: Talk.images[root.file.slot]; }
+    if root.file.image: Moving { slot: root.file.slot; above: root.above; below: root.below; }
     if root.file.image: Tip {
         tip: "Open " + root.file.name;
         mouse-cursor: pointer;
@@ -485,17 +531,150 @@ global Toolbar {
     in-out property <bool> toward;
 }
 
+// Behind a mention, for it to stand out: the same text, which can't be seen, with that part of it
+// selected. (Only the text knows where that is once its lines are broken.)
+component Highlight inherits StyledText {
+    in property <Span> at;
+    function select() { self.set-selection-offsets(self.at.from, self.at.to); }
+
+    default-color: transparent;
+    default-font-size: 15px;
+    link-color: transparent;
+    selection-background-color: Theme.accent.with-alpha(Theme.light ? 16% : 22%);
+    selection-foreground-color: transparent;
+    accessible-role: none;
+    init => { self.select(); }
+    changed at => { self.select(); }
+    changed text => { self.select(); }
+}
+
+// What a message says.
+component Said inherits Rectangle {
+    in property <MessageRow> message;
+    callback link-clicked(string);
+
+    for span in root.message.mentions: Highlight {
+        width: 100%;
+        height: 100%;
+        text: root.message.bare;
+        at: span;
+    }
+    VerticalLayout {
+        StyledText {
+            text: root.message.text;
+            default-color: Theme.text;
+            default-font-size: 15px;
+            link-color: Theme.accent;
+            selectable: true;
+            link-clicked(link) => { root.link-clicked(link); }
+        }
+    }
+}
+
+// One of the reactions at the top of a message's menu.
+component QuickReaction inherits Rectangle {
+    in property <string> emoji;
+    callback clicked;
+
+    height: 44px;
+    horizontal-stretch: 1;
+    border-radius: 9px;
+    background: touch.has-hover ? Theme.accent.with-alpha(24%) : Theme.raised.with-alpha(70%);
+    animate background { duration: 90ms; }
+    accessible-role: button;
+    accessible-label: "React with " + root.emoji;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text { text: root.emoji; font-size: touch.has-hover ? 24px : 21px; }
+}
+
+// What can be done with a message.
+// (Each of its lines does what it does before it closes it: closed, it forgets its message.)
+component MessageMenu inherits PopupWindow {
+    in property <MessageRow> message;
+    callback more-emoji;
+
+    width: 236px;
+    // (For the window to keep it inside.)
+    height: sheet.preferred-height;
+    close-policy: close-on-click-outside;
+    sheet := Sheet {
+        VerticalLayout {
+            padding: 6px;
+            spacing: 1px;
+            HorizontalLayout {
+                spacing: 5px;
+                padding-bottom: 5px;
+                for i in 4: QuickReaction {
+                    emoji: Emoji.favorites[i];
+                    clicked => { Talk.react(root.message.id, self.emoji); root.close(); }
+                }
+            }
+            MenuLine {
+                text: "Add a reaction";
+                icon: Icons.smile;
+                clicked => { root.more-emoji(); root.close(); }
+            }
+            MenuGap { }
+            MenuLine {
+                text: "Reply";
+                icon: Icons.reply;
+                clicked => { Talk.reply(root.message.id); root.close(); }
+            }
+            if root.message.can-edit: MenuLine {
+                text: "Edit message";
+                icon: Icons.pencil;
+                clicked => { Talk.edit(root.message.id); root.close(); }
+            }
+            if root.message.has-text || root.message.card: MenuLine {
+                text: "Copy text";
+                icon: Icons.copy;
+                clicked => { Talk.copy(root.message.id); root.close(); }
+            }
+            if root.message.can-delete: MenuGap { }
+            if root.message.can-delete: MenuLine {
+                text: "Delete message";
+                icon: Icons.trash;
+                danger: true;
+                clicked => { Talk.delete(root.message.id); root.close(); }
+            }
+        }
+    }
+}
+
 export component MessageItem inherits Rectangle {
     in property <MessageRow> message;
     // How wide what's in it can be.
     in property <length> room;
+    // Between which heights of the window messages show.
+    in property <length> above;
+    in property <length> below;
     callback link-clicked(string);
 
     // The pointer is on it or on its toolbar, or a menu of it is open.
-    private property <bool> pointed: touch.has-hover || tools-touch.has-hover || menu-open;
+    private property <bool> pointed: touch.has-hover || tools-touch.has-hover || menu-open || emojis-open;
     private property <bool> holds: Toolbar.held && Toolbar.holder == root.message.id;
     private property <bool> hovered: root.holds || (root.pointed && !Toolbar.held);
     private property <bool> menu-open;
+    private property <bool> emojis-open;
+    // Whether who wrote it shows.
+    private property <bool> headed: root.message.first || root.message.reply || root.message.asked != "";
+
+    // Right-clicked: what can be done with it.
+    private property <int> right-clicks: Talk.right-clicks;
+    private property <length> menu-x;
+    private property <length> menu-y;
+    changed right-clicks => {
+        if (touch.has-hover) {
+            root.menu-x = touch.mouse-x;
+            root.menu-y = touch.absolute-position.y - root.absolute-position.y + touch.mouse-y;
+            root.menu-open = true;
+            menu.show();
+        }
+    }
 
     function take() {
         Toolbar.holder = root.message.id;
@@ -557,157 +736,158 @@ export component MessageItem inherits Rectangle {
     function pick-emoji(x: length, top: length, bottom: length) {
         root.emojis-x = x;
         root.emojis-y = root.absolute-position.y + top - Emoji.grid-height - 4px >= 0 ? top - Emoji.grid-height - 4px : bottom + 4px;
-        root.menu-open = true;
+        root.emojis-open = true;
         emojis.show();
     }
 
     VerticalLayout {
         if root.message.day != "": DayLine { day: root.message.day; }
         Rectangle {
-            background: root.message.for-me ? Theme.mention.with-alpha(root.hovered ? 16% : 10%) : root.hovered ? Theme.hover : transparent;
-            if root.message.for-me: Rectangle { x: 0px; width: 2px; background: Theme.mention; }
-            // Right-clicked: what can be done with it. (A menu area takes the click before the
-            // text does, which takes all the others.)
-            ContextMenuArea {
-                Menu {
-                    Menu {
-                        title: "Add reaction";
-                        for emoji in Emoji.quick: MenuItem {
-                            title: emoji;
-                            activated => { Talk.react(root.message.id, emoji); }
-                        }
+            // (Not behind the space above it.)
+            Rectangle {
+                y: root.headed ? 11px : 0px;
+                height: parent.height - self.y;
+                background: root.message.for-me ? Theme.mention.with-alpha(root.hovered ? 16% : 10%) : root.hovered ? Theme.hover : transparent;
+                if root.message.for-me: Rectangle { x: 0px; width: 2px; background: Theme.mention; }
+            }
+            // Around what's in it, to know it's hovered even where the text is.
+            touch := TouchArea {
+                changed mouse-x => { root.track(); }
+                changed mouse-y => { root.track(); }
+                VerticalLayout {
+                    // Those that go on from the one before are close to it; others aren't.
+                    padding-top: root.headed ? 15px : 2px;
+                    padding-bottom: 2px;
+                    if root.message.reply: Answered {
+                        author: root.message.reply-author;
+                        initial: root.message.reply-initial;
+                        tint: root.message.reply-color;
+                        picture: root.message.reply-picture;
+                        text: root.message.reply-text;
                     }
-                    MenuItem {
-                        title: "Reply";
-                        activated => { Talk.reply(root.message.id); }
+                    if root.message.asked != "": Answered {
+                        author: root.message.asked;
+                        initial: root.message.asked-initial;
+                        tint: root.message.asked-color;
+                        picture: root.message.asked-picture;
+                        command: root.message.asked-command;
                     }
-                    if root.message.has-text || root.message.card: MenuItem {
-                        title: "Copy text";
-                        activated => { Talk.copy(root.message.id); }
-                    }
-                    if root.message.can-delete: MenuSeparator { }
-                    if root.message.can-delete: MenuItem {
-                        title: "Delete message";
-                        activated => { Talk.delete(root.message.id); }
-                    }
-                }
-                // Around what's in it, to know it's hovered even where the text is.
-                touch := TouchArea {
-                    changed mouse-x => { root.track(); }
-                    changed mouse-y => { root.track(); }
-                    VerticalLayout {
-                        padding-top: root.message.first || root.message.reply || root.message.asked != "" ? 8px : 1px;
-                        padding-bottom: 2px;
-                        if root.message.reply: Answered {
-                            author: root.message.reply-author;
-                            initial: root.message.reply-initial;
-                            tint: root.message.reply-color;
-                            picture: root.message.reply-picture;
-                            text: root.message.reply-text;
-                        }
-                        if root.message.asked != "": Answered {
-                            author: root.message.asked;
-                            initial: root.message.asked-initial;
-                            tint: root.message.asked-color;
-                            picture: root.message.asked-picture;
-                            command: root.message.asked-command;
-                        }
-                        HorizontalLayout {
-                            padding-left: 20px;
-                            padding-right: 28px;
-                            spacing: 14px;
-                            VerticalLayout {
-                                width: 38px;
-                                alignment: start;
-                                if root.message.first || root.message.reply || root.message.asked != "": Avatar {
-                                    size: 38px;
-                                    corner: 19px;
-                                    picture: root.message.picture;
-                                    initial: root.message.initial;
-                                    tint: root.message.color;
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 28px;
+                        spacing: 14px;
+                        VerticalLayout {
+                            width: 38px;
+                            alignment: start;
+                            if root.headed: Avatar {
+                                size: 38px;
+                                corner: 19px;
+                                picture: root.message.picture;
+                                initial: root.message.initial;
+                                tint: root.message.color;
+                            }
+                            if !root.headed: Rectangle {
+                                height: 22px;
+                                // Wider than the avatar above it, into the margin.
+                                Text {
+                                    x: -16px;
+                                    width: parent.width + 18px;
+                                    text: root.hovered ? root.message.clock : "";
+                                    color: Theme.faint;
+                                    font-size: 10px;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
                                 }
-                                if !root.message.first && !root.message.reply && root.message.asked == "": Rectangle {
-                                    height: 22px;
-                                    // Wider than the avatar above it, into the margin.
-                                    Text {
-                                        x: -16px;
-                                        width: parent.width + 18px;
-                                        text: root.hovered ? root.message.clock : "";
-                                        color: Theme.faint;
-                                        font-size: 10px;
-                                        horizontal-alignment: right;
-                                        vertical-alignment: center;
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            if root.headed: HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                Text {
+                                    text: root.message.author;
+                                    color: root.message.color;
+                                    font-weight: 600;
+                                    font-size: 15px;
+                                }
+                                if root.message.bot: VerticalLayout {
+                                    alignment: center;
+                                    BotBadge { }
+                                }
+                                Text {
+                                    text: root.message.time;
+                                    color: Theme.faint;
+                                    font-size: 11px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.message.has-text || root.message.edited: HorizontalLayout {
+                                spacing: 6px;
+                                if root.message.has-text: Said {
+                                    horizontal-stretch: root.message.edited ? 0 : 1;
+                                    message: root.message;
+                                    link-clicked(link) => { root.link-clicked(link); }
+                                }
+                                if root.message.edited: Text {
+                                    text: "(edited)";
+                                    color: Theme.faint;
+                                    font-size: 11px;
+                                    vertical-alignment: bottom;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            if root.message.card: HorizontalLayout {
+                                alignment: start;
+                                Card {
+                                    max-width: 520px;
+                                    tone: root.message.card-tone;
+                                    picture: root.message.card-picture;
+                                    title: root.message.card-title;
+                                    lines: root.message.card-lines;
+                                    has-lines: root.message.card-has-lines;
+                                    footer: root.message.card-footer;
+                                    link-clicked(link) => { root.link-clicked(link); }
+                                    for file in root.message.card-files: HorizontalLayout {
+                                        alignment: start;
+                                        FileItem {
+                                            file: file;
+                                            // (The card has some room around it.)
+                                            room: min(root.room, 520px) - 34px;
+                                            above: root.above;
+                                            below: root.below;
+                                            open => { Talk.open-file(file.id); }
+                                            save => { Talk.save-file(file.id); }
+                                        }
                                     }
                                 }
                             }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
+                            for file in root.message.files: HorizontalLayout {
+                                alignment: start;
+                                FileItem {
+                                    file: file;
+                                    room: root.room;
+                                    above: root.above;
+                                    below: root.below;
+                                    open => { Talk.open-file(file.id); }
+                                    save => { Talk.save-file(file.id); }
+                                }
+                            }
+                            if root.message.reactions.length > 0: HorizontalLayout {
+                                alignment: start;
                                 spacing: 4px;
-                                if root.message.first || root.message.reply || root.message.asked != "": HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    Text {
-                                        text: root.message.author;
-                                        color: root.message.color;
-                                        font-weight: 600;
-                                        font-size: 15px;
-                                    }
-                                    if root.message.bot: VerticalLayout {
-                                        alignment: center;
-                                        BotBadge { }
-                                    }
-                                    Text {
-                                        text: root.message.time;
-                                        color: Theme.faint;
-                                        font-size: 11px;
-                                        vertical-alignment: center;
-                                    }
+                                padding-top: 2px;
+                                for reaction in root.message.reactions: ReactionPill {
+                                    reaction: reaction;
+                                    toggled => { Talk.react(root.message.id, reaction.emoji); }
                                 }
-                                if root.message.has-text: StyledText {
-                                    text: root.message.text;
-                                    default-color: Theme.text;
-                                    default-font-size: 15px;
-                                    link-color: Theme.accent;
-                                    selectable: true;
-                                    link-clicked(link) => { root.link-clicked(link); }
-                                }
-                                if root.message.card: HorizontalLayout {
-                                    alignment: start;
-                                    Card {
-                                        max-width: 520px;
-                                        tone: root.message.card-tone;
-                                        picture: root.message.card-picture;
-                                        title: root.message.card-title;
-                                        lines: root.message.card-lines;
-                                        has-lines: root.message.card-has-lines;
-                                        footer: root.message.card-footer;
-                                        link-clicked(link) => { root.link-clicked(link); }
-                                    }
-                                }
-                                for file in root.message.files: HorizontalLayout {
-                                    alignment: start;
-                                    FileItem {
-                                        file: file;
-                                        room: root.room;
-                                        open => { Talk.open-file(file.id); }
-                                        save => { Talk.save-file(file.id); }
-                                    }
-                                }
-                                if root.message.reactions.length > 0: HorizontalLayout {
-                                    alignment: start;
-                                    spacing: 4px;
-                                    padding-top: 2px;
-                                    for reaction in root.message.reactions: ReactionPill {
-                                        reaction: reaction;
-                                        toggled => { Talk.react(root.message.id, reaction.emoji); }
-                                    }
-                                    if root.hovered: AddReaction {
-                                        clicked => {
-                                            root.pick-emoji(
-                                                self.absolute-position.x - root.absolute-position.x,
-                                                self.absolute-position.y - root.absolute-position.y,
-                                                self.absolute-position.y - root.absolute-position.y + self.height);
-                                        }
+                                if root.hovered: AddReaction {
+                                    clicked => {
+                                        root.pick-emoji(
+                                            self.absolute-position.x - root.absolute-position.x,
+                                            self.absolute-position.y - root.absolute-position.y,
+                                            self.absolute-position.y - root.absolute-position.y + self.height);
                                     }
                                 }
                             }
@@ -734,10 +914,10 @@ export component MessageItem inherits Rectangle {
                     tools := HorizontalLayout {
                         padding: 3px;
                         alignment: center;
-                        for emoji in [Emoji.quick[0], Emoji.quick[1], Emoji.quick[2]]: ToolButton {
-                            glyph: emoji;
-                            tip: "React with " + emoji;
-                            clicked => { Talk.react(root.message.id, emoji); }
+                        for i in 3: ToolButton {
+                            glyph: Emoji.favorites[i];
+                            tip: "React with " + self.glyph;
+                            clicked => { Talk.react(root.message.id, self.glyph); }
                         }
                         ToolButton {
                             icon: Icons.smile;
@@ -751,6 +931,11 @@ export component MessageItem inherits Rectangle {
                             tip: "Reply";
                             clicked => { Talk.reply(root.message.id); }
                         }
+                        if root.message.can-edit: ToolButton {
+                            icon: Icons.pencil;
+                            tip: "Edit message";
+                            clicked => { Talk.edit(root.message.id); }
+                        }
                         if root.message.can-delete: ToolButton {
                             icon: Icons.trash;
                             tip: "Delete message";
@@ -763,6 +948,15 @@ export component MessageItem inherits Rectangle {
         }
     }
 
+    menu := MessageMenu {
+        x: root.menu-x;
+        y: root.menu-y;
+        message: root.message;
+        changed visible => { if (!self.visible) { root.menu-open = false; } }
+        more-emoji => {
+            root.pick-emoji(root.menu-x, root.menu-y, root.menu-y);
+        }
+    }
     emojis := PopupWindow {
         x: root.emojis-x;
         y: root.emojis-y;
@@ -770,7 +964,7 @@ export component MessageItem inherits Rectangle {
         width: Emoji.grid-width;
         height: Emoji.grid-height;
         close-policy: close-on-click-outside;
-        changed visible => { if (!self.visible) { root.menu-open = false; } }
+        changed visible => { if (!self.visible) { root.emojis-open = false; } }
         EmojiGrid {
             picked(emoji) => {
                 Talk.react(root.message.id, emoji);
@@ -849,7 +1043,7 @@ component GifPicker inherits Rectangle {
                 wrap: word-wrap;
                 horizontal-alignment: center;
             }
-            Flickable {
+            tiles := Flickable {
                 content-height: ceil(Talk.gifs.length / root.columns) * 108px;
                 for gif[i] in Talk.gifs: Rectangle {
                     x: mod(i, root.columns) * root.pitch;
@@ -859,7 +1053,11 @@ component GifPicker inherits Rectangle {
                     border-radius: 6px;
                     clip: true;
                     background: Theme.raised;
-                    Picture { source: Talk.images[gif.slot]; }
+                    Moving {
+                        slot: gif.slot;
+                        above: tiles.absolute-position.y;
+                        below: tiles.absolute-position.y + tiles.height;
+                    }
                     Rectangle {
                         border-radius: 6px;
                         border-width: send.has-hover ? 2px : 0px;
@@ -928,7 +1126,7 @@ export component Composer inherits Rectangle {
     // What's typed once it's the command with this index.
     callback complete(int) -> string;
 
-    private property <length> extra: (Talk.replying != "" ? 34px : 0px) + (Talk.pending.length > 0 ? 64px : 0px);
+    private property <length> extra: (Talk.replying != "" || Talk.editing ? 34px : 0px) + (Talk.pending.length > 0 ? 64px : 0px);
     height: clamp(input.preferred-height + 24px, 46px, 190px) + extra;
 
     public function focus-text() { input.focus(); }
@@ -942,6 +1140,12 @@ export component Composer inherits Rectangle {
         input.set-selection-offsets(input.text.character-count + 64, input.text.character-count + 64);
         input.focus();
         root.edited(input.text, input.cursor-position-byte-offset);
+    }
+    // Has this typed, with the cursor after it.
+    public function write(text: string) {
+        input.text = text;
+        input.set-selection-offsets(1000000, 1000000);
+        input.focus();
     }
     function take(index: int) {
         input.text = root.complete(index);
@@ -1056,19 +1260,24 @@ export component Composer inherits Rectangle {
         clip: true;
 
         VerticalLayout {
-            if Talk.replying != "": Rectangle {
+            if Talk.replying != "" || Talk.editing: Rectangle {
                 height: 34px;
                 background: Theme.raised.with-alpha(60%);
                 HorizontalLayout {
                     padding-left: 14px;
                     padding-right: 8px;
                     spacing: 4px;
-                    Text { text: "Replying to"; color: Theme.dim; font-size: 13px; vertical-alignment: center; }
                     Text {
-                        text: Talk.replying;
-                        color: Theme.text;
+                        text: Talk.editing ? "Editing your message" : "Replying to";
+                        color: Theme.dim;
                         font-size: 13px;
-                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: Talk.editing ? " ·  Enter saves, Esc cancels" : Talk.replying;
+                        color: Talk.editing ? Theme.faint : Theme.text;
+                        font-size: 13px;
+                        font-weight: Talk.editing ? 400 : 600;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         overflow: elide;
@@ -1077,8 +1286,10 @@ export component Composer inherits Rectangle {
                         alignment: center;
                         ToolButton {
                             icon: Icons.cross;
-                            tip: "Don't reply";
-                            clicked => { Talk.cancel-reply(); }
+                            tip: Talk.editing ? "Leave the message as it is" : "Don't reply";
+                            clicked => {
+                                if (Talk.editing) { Talk.cancel-edit(); } else { Talk.cancel-reply(); }
+                            }
                         }
                     }
                 }
@@ -1149,6 +1360,27 @@ export component Composer inherits Rectangle {
 
                     min-height: 22px;
                     content-height: max(input.preferred-height + 24px, self.height);
+                    // Behind those it mentions, as in messages.
+                    for span in Talk.mentions: TextInput {
+                        property <Span> at: span;
+                        function select() { self.set-selection-offsets(self.at.from, self.at.to); }
+                        x: input.x;
+                        y: input.y;
+                        width: input.width;
+                        height: input.height;
+                        text: input.text;
+                        single-line: false;
+                        wrap: word-wrap;
+                        enabled: false;
+                        color: transparent;
+                        font-size: 15px;
+                        selection-background-color: Theme.accent.with-alpha(Theme.light ? 16% : 22%);
+                        selection-foreground-color: transparent;
+                        accessible-role: none;
+                        init => { self.select(); }
+                        changed at => { self.select(); }
+                        changed text => { self.select(); }
+                    }
                     input := TextInput {
                         y: 12px;
                         width: flick.width - 8px;
@@ -1188,8 +1420,16 @@ export component Composer inherits Rectangle {
                             if (event.text == "v" && event.modifiers.control && Talk.paste()) {
                                 return accept;
                             }
+                            if (event.text == Key.Escape && Talk.editing) {
+                                Talk.cancel-edit();
+                                return accept;
+                            }
                             if (event.text == Key.Escape && Talk.replying != "") {
                                 Talk.cancel-reply();
+                                return accept;
+                            }
+                            if (event.text == Key.UpArrow && self.text == "" && !Talk.editing) {
+                                Talk.edit-last();
                                 return accept;
                             }
                             // Shift+Enter starts a new line.

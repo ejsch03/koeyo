@@ -551,14 +551,59 @@ pub enum ToServer {
     },
     /// For the owner: renames a bot.
     RenameBot { bot: UserId, name: String },
-    /// This client can control what others share, and understands [`ToClient::Lent`]. (Older ones
-    /// don't say so.)
+    /// This client can control what others share, and understands what [`ToClient`] has from
+    /// [`ToClient::Lent`] on. (Older ones don't say so, and aren't told any of it.)
     CanControl,
     /// Lets someone who watches what this client shares control it with their mouse and keyboard
     /// (see [`crate::input`]), instead of whom it let before. Or nobody anymore. That also ends
     /// with their watching, and when something else is shared.
     Lend(Option<(SessionId, Loan)>),
+    /// Changes what one of the user's own messages says.
+    Edit { message: MessageId, body: String },
+    /// Gives the user another name.
+    Rename(String),
+    /// For the owner: takes someone off the server. They have to sign up again to come back, with
+    /// the name and password they had.
+    Kick(UserId),
+    /// For the owner: takes someone off the server for good. Or lets them sign up again.
+    Ban { user: UserId, banned: bool },
+    /// For the owner: asks who's banned.
+    GetBans,
+    /// For admins: sets up what the bot plays music with.
+    SetUpMusic(SetUpMusic),
 }
+
+/// What an admin does for the bot to play music.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SetUpMusic {
+    /// Asks for the page where they log in to Spotify: [`ToClient::SpotifyPage`].
+    Begin,
+    /// They did. That page then goes to [`SPOTIFY_RETURNS`] on their computer, with this.
+    Finish { code: String },
+    /// An app from Spotify's developer dashboard, to search for more than songs with.
+    App { id: String, secret: String },
+    /// Forgets the account and the app.
+    Forget,
+}
+
+/// (Without the code or the secret, which no log should have.)
+impl fmt::Debug for SetUpMusic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Begin => "Begin",
+            Self::Finish { .. } => "Finish",
+            Self::App { .. } => "App",
+            Self::Forget => "Forget",
+        })
+    }
+}
+
+/// Where Spotify's log-in page goes once someone logged in: to their own computer, where koeyo
+/// listens for it.
+pub const SPOTIFY_RETURNS: &str = "http://127.0.0.1:8898/login";
+
+/// How Spotify's log-in pages begin. The app opens no others.
+pub const SPOTIFY_PAGES: &str = "https://accounts.spotify.com/authorize?";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToClient {
@@ -673,6 +718,37 @@ pub enum ToClient {
         sharer: SessionId,
         loan: Option<Loan>,
     },
+    /// A message says something else now.
+    Edited {
+        channel: ChannelId,
+        message: MessageId,
+        body: String,
+        /// Whether it shows that it was edited: not if that was right after it was posted.
+        shows: bool,
+    },
+    /// Which messages show that they were edited, of those in the [`ToClient::History`] that
+    /// comes next. (If there are any.)
+    WereEdited(Vec<MessageId>),
+    /// Someone isn't on the server anymore.
+    Gone(UserId),
+    /// Who's banned.
+    Bans(Vec<User>),
+    /// What the bot has to play music with, if there's a bot. Whenever that changes; and
+    /// `wanted`, when this client's user asked for what it takes more for.
+    MusicSetup { has: MusicSetup, wanted: bool },
+    /// Where to log in to Spotify: it begins with [`SPOTIFY_PAGES`].
+    SpotifyPage(String),
+    /// What became of [`SetUpMusic::Finish`] or [`SetUpMusic::App`]: what went wrong, if it did.
+    MusicSetUp(Result<(), String>),
+}
+
+/// What the bot has to play music with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MusicSetup {
+    /// A Spotify account, which it takes for anything.
+    pub account: bool,
+    /// An app, which it takes to search for albums, playlists and artists.
+    pub app: bool,
 }
 
 /// Why the server doesn't do what it's asked.

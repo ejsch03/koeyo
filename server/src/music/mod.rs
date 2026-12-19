@@ -8,6 +8,7 @@ mod links;
 mod local;
 mod musiclink;
 mod resample;
+pub mod setup;
 mod spotify;
 mod tape;
 pub mod web;
@@ -21,7 +22,7 @@ use crate::Shared;
 use commands::Verb;
 use deck::{Deck, Event};
 use koeyo_common::{
-    proto::{self, Asked, Card, ChannelId, Control, MusicKind, PictureId, Queue, SessionId, ToClient, Tone, User},
+    proto::{self, Asked, Card, ChannelId, Control, MusicKind, PictureId, Queue, Role, SessionId, ToClient, Tone, User},
     sound,
 };
 use std::{
@@ -132,6 +133,8 @@ pub(crate) struct Music {
     /// Who it is, which the owner may change.
     me: Me,
     library: Arc<dyn Library>,
+    /// Where admins set up what it plays music with.
+    spotify: Option<Spotify>,
     covers: Arc<Covers>,
     /// What everyone was told it plays.
     queue: Arc<Mutex<Queue>>,
@@ -169,11 +172,11 @@ impl Music {
     pub(crate) fn start(
         shared: Weak<Shared>,
         me: User,
-        library: Arc<dyn Library>,
+        bot: crate::Bot,
         covers: Arc<Covers>,
         channel: ChannelId,
-        pictures: Option<Pictures>,
     ) -> Self {
+        let crate::Bot { library, spotify, pictures, .. } = bot;
         let me = Arc::new(Mutex::new(me));
         let queue = Arc::new(Mutex::new(Queue::default()));
         let (orders, inbox) = mpsc::unbounded_channel();
@@ -182,12 +185,19 @@ impl Music {
         let (says, mouth) = mpsc::unbounded_channel();
         // One after another, so that songs are queued in the order they were asked for.
         let (finding, covering) = (library.clone(), covers.clone());
+        let (missing, tells) = (spotify.clone(), shared.clone());
         tokio::spawn(async move {
             let mut finder = finder;
             while let Some(order) = finder.recv().await {
                 let found = timeout(FIND_FOR, finding.find(&order.args)).await;
                 let slow = || Err(Sorry("Spotify takes too long to answer.".into()));
                 let found = found.unwrap_or_else(|_| slow());
+                // An admin who wanted that may do something about it.
+                let has = missing.as_ref().map(Spotify::has).filter(|has| found.is_err() && !has.account);
+                let admin = order.asked.as_ref().is_some_and(|by| by.role >= Role::Admin);
+                if let (Some(has), true, Some(shared)) = (has, admin, tells.upgrade()) {
+                    shared.voice.tell_newer(order.from, ToClient::MusicSetup { has, wanted: true });
+                }
                 // The first one's cover shows.
                 let first = found.as_ref().ok().and_then(|found| found.songs.first());
                 let cover = match first {
@@ -200,6 +210,16 @@ impl Music {
             }
         });
         tokio::spawn(speak(shared.clone(), me.clone(), mouth));
+        if let Some(spotify) = &spotify {
+            let (mut has, tells) = (spotify.0.has.subscribe(), shared.clone());
+            tokio::spawn(async move {
+                while has.changed().await.is_ok() {
+                    let Some(shared) = tells.upgrade() else { return };
+                    let has = *has.borrow_and_update();
+                    shared.tell_newer(&ToClient::MusicSetup { has, wanted: false });
+                }
+            });
+        }
         let (covered, covers_in) = mpsc::unbounded_channel();
         let bot = Bot {
             shared,
@@ -221,10 +241,15 @@ impl Music {
             orders,
             me,
             library,
+            spotify,
             covers,
             queue,
             channel,
         }
+    }
+
+    pub fn spotify(&self) -> Option<&Spotify> {
+        self.spotify.as_ref()
     }
 
     /// What it plays.

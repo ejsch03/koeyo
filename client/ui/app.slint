@@ -1,15 +1,16 @@
 import { CheckBox, ComboBox, ListView, Palette } from "std-widgets.slint";
-import { PersonPanel, PersonRow, PersonSize } from "person.slint";
+import { About, PersonPanel, PersonRow, PersonSize } from "person.slint";
 import { Lending, LiveBadge, Picker, SharingNote, SourceRow, StreamView, ViewerRow } from "screens.slint";
 import { Theme, Tips, TipBubble, Avatar, BotBadge, Divider, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, Scale, SmallButton, Tip } from "parts.slint";
 import { Talk, Named, Emoji, MessageRow, CommandRow, Composer, MessageItem, PictureViewer, Viewer } from "chat.slint";
-import { Places, PlaceItem, PlaceRow, MemberRow, CategoryChoice } from "places.slint";
+import { Places, PlaceItem, PlaceRow, MemberRow } from "places.slint";
 import { Crowd, CrowdList, CrowdRow } from "crowd.slint";
 import { Tunes, TunesPanel, TuneRow, NowPlayingCard } from "tunes.slint";
-import { Hub, Ask, AskDialog, LooksPanel, LookRow, ServerPanel, Updates } from "hub.slint";
+import { Hub, Ask, AskDialog, BanRow, LooksPanel, LookRow, ServerPanel, Updates } from "hub.slint";
+import { Setup, SetupDialog } from "setup.slint";
 
 export { Tray } from "tray.slint";
-export { Theme, Tips, Scale, Talk, Emoji, Places, Crowd, Tunes, Hub, Ask, Viewer, Updates, Lending, ViewerRow }
+export { Theme, Tips, Scale, Talk, Emoji, Places, Crowd, Tunes, Hub, BanRow, Ask, Viewer, Updates, Lending, ViewerRow, About, Setup }
 
 export enum Page { form, chat }
 
@@ -255,7 +256,7 @@ component PicturePanel inherits Rectangle {
                 alignment: center;
                 horizontal-stretch: 1;
                 Text { text: root.name; color: Theme.text; font-size: 15px; font-weight: 600; overflow: elide; }
-                Text { text: "Your picture, as everyone sees it"; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
+                Text { text: "You, as everyone sees you"; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
             }
             VerticalLayout {
                 alignment: start;
@@ -263,13 +264,32 @@ component PicturePanel inherits Rectangle {
             }
         }
         PrimaryButton {
-            text: root.busy ? "Just a moment…" : root.picture.width > 0 ? "Choose another…" : "Choose a picture…";
+            text: root.busy ? "Just a moment…" : root.picture.width > 0 ? "Another picture…" : "Choose a picture…";
             enabled: !root.busy;
             clicked => { root.choose(); }
         }
         if root.picture.width > 0 && !root.busy: HorizontalLayout {
             alignment: center;
             LinkButton { text: "Remove it"; clicked => { root.remove(); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            name := Field {
+                label: "Your name";
+                text: root.name;
+                horizontal-stretch: 1;
+                accepted => { if (self.text != root.name) { Hub.rename-me(self.text); } }
+            }
+            VerticalLayout {
+                alignment: end;
+                PrimaryButton {
+                    width: 62px;
+                    text: "Save";
+                    tip: "Go by that name from now on, also to log in";
+                    enabled: name.text != root.name;
+                    clicked => { Hub.rename-me(name.text); }
+                }
+            }
         }
     }
 }
@@ -414,6 +434,10 @@ component Chat inherits Rectangle {
     }
     public function focus-text() { composer.focus-text(); }
     public function type(text: string) { composer.type(text); }
+    public function write(text: string) { composer.write(text); }
+
+    private property <bool> hub-shown: Hub.shown;
+    changed hub-shown => { if (self.hub-shown) { Hub.opened(); } }
 
     settle := Timer {
         interval: 700ms;
@@ -435,6 +459,16 @@ component Chat inherits Rectangle {
         key-pressed(event) => {
             if (event.modifiers.control && (event.text == "v" || event.text == "V")) {
                 if (!Talk.paste()) { composer.paste-text(); }
+                return accept;
+            }
+            // (Also when what's typed has no use for it.)
+            if (event.text == Key.Escape && Talk.gifs-shown) {
+                Talk.gifs-shown = false;
+                composer.focus-text();
+                return accept;
+            }
+            if (event.text == Key.Escape && root.chat-there && !root.full) {
+                root.show-newest();
                 return accept;
             }
             if (root.watching && (event.text == Key.F11 || (event.text == Key.Return && event.modifiers.alt))) {
@@ -618,10 +652,10 @@ component Chat inherits Rectangle {
                                 border-radius: 19px;
                                 background: mine.has-hover ? Theme.raised : transparent;
                                 accessible-role: button;
-                                accessible-label: "Your picture";
+                                accessible-label: "Your picture and name";
                                 accessible-action-default => { root.picture-shown = !root.picture-shown; }
                                 mine := Tip {
-                                    tip: "Your picture";
+                                    tip: "Your picture and name";
                                     mouse-cursor: pointer;
                                     clicked => { root.picture-shown = !root.picture-shown; }
                                 }
@@ -796,6 +830,8 @@ component Chat inherits Rectangle {
                                 message: message;
                                 // (Beside the author's picture, and not quite to the edge.)
                                 room: max(100px, list.width - 100px);
+                                above: list.absolute-position.y;
+                                below: list.absolute-position.y + list.visible-height;
                                 link-clicked(link) => { root.link-clicked(link); }
                             }
                         }
@@ -1028,6 +1064,7 @@ component Chat inherits Rectangle {
         width: root.watching ? 236px : 340px;
         x: 6px;
         y: 60px;
+        room: root.height - 68px;
         close => {
             Hub.shown = false;
             catcher.focus();
@@ -1038,7 +1075,7 @@ component Chat inherits Rectangle {
 export component AppWindow inherits Window {
     in property <image> logo;
     icon: logo;
-    title: page == Page.chat && Hub.name != "" ? Hub.name + " · koeyo" : "koeyo";
+    title: (page == Page.chat && Hub.name != "" ? Hub.name + " · koeyo" : "koeyo") + " · " + Updates.number;
     preferred-width: 1240px;
     preferred-height: 780px;
     min-width: 680px;
@@ -1174,7 +1211,7 @@ export component AppWindow inherits Window {
     property <length> place: stream-x + stream-y * 3 + stream-width * 7 + stream-height * 11 + stream-covered * 13 + (person-shown ? person-y * 17 + 1px : 0px);
     changed place => { stream-moved(); }
     // Something takes all of the window, which the picture would be in front of.
-    out property <bool> stream-behind: picker-shown || Viewer.shown || Ask.shown;
+    out property <bool> stream-behind: picker-shown || Viewer.shown || Ask.shown || Setup.shown;
     changed stream-behind => { stream-moved(); }
 
     // What the user shares, if anything.
@@ -1201,6 +1238,8 @@ export component AppWindow inherits Window {
     public function follow() { chat.follow(); }
     public function keep-place(added: int) { chat.keep-place(added); }
     public function focus-text() { chat.focus-text(); }
+    public function write(text: string) { chat.write(text); }
+    public function open-page(url: string) { Platform.open-url(url); }
 
     changed page => {
         if (page == Page.chat) { chat.focus-text(); }
@@ -1321,6 +1360,7 @@ export component AppWindow inherits Window {
         trust => { root.trust(); }
         leave => { root.leave(); }
     }
+    if Setup.shown: SetupDialog { }
     if Ask.shown: AskDialog { }
     PictureViewer {
         x: 0px;

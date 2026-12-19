@@ -1,0 +1,167 @@
+// Giving the music bot the Spotify account that it plays music with.
+
+import { Theme, Field, Icon, Icons, LinkButton, PrimaryButton, SmallButton } from "parts.slint";
+
+export global Setup {
+    in-out property <bool> shown;
+    // The bot's name.
+    in property <string> bot;
+    // Whether it has an account, and an app to search with.
+    in property <bool> connected;
+    in property <bool> app;
+    // 0: nothing, 1: asking for Spotify's page, 2: the user is there, 3: trying the account,
+    // 4: trying the app.
+    in property <int> step;
+    in property <string> trouble;
+    // What just worked.
+    in property <string> done;
+    callback begin();
+    // Not waiting for the user to log in anymore.
+    callback stop();
+    callback set-app(string, string);
+    callback forget();
+    callback close();
+}
+
+export component SetupDialog inherits Rectangle {
+    private property <bool> more: false;
+
+    background: #00000080;
+    init => { keys.focus(); }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                Setup.close();
+                return accept;
+            }
+            reject
+        }
+        TouchArea { clicked => { Setup.close(); } }
+        Rectangle {
+            width: min(460px, parent.width - 40px);
+            height: content.preferred-height;
+            border-radius: 14px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 30px;
+            drop-shadow-color: Theme.shadow;
+            TouchArea { }
+            content := VerticalLayout {
+                padding: 22px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: (Setup.connected ? Theme.live : Theme.accent).with-alpha(18%);
+                            Icon { width: 20px; height: 20px; icon: Icons.music; tint: Setup.connected ? Theme.live : Theme.accent; }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: Setup.connected ? Setup.bot + " can play music" : "Let " + Setup.bot + " play music";
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 700;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: Setup.connected ? "It's connected to a Spotify account." : "It needs a Spotify account, with Premium.";
+                            color: Theme.dim;
+                            font-size: 13px;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: start;
+                        SmallButton { icon: Icons.cross; tip: "Close"; clicked => { Setup.close(); } }
+                    }
+                }
+                Text {
+                    text: "You log in on Spotify's own page, in your browser: koeyo never sees your password. Everyone on this server can then have " + Setup.bot + " play music. While it plays, the account can't play anywhere else.";
+                    color: Theme.dim;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                if Setup.trouble != "": Rectangle {
+                    border-radius: 8px;
+                    background: Theme.danger.with-alpha(14%);
+                    VerticalLayout {
+                        padding: 10px;
+                        padding-left: 14px;
+                        Text { text: Setup.trouble; color: Theme.danger; font-size: 13px; wrap: word-wrap; }
+                    }
+                }
+                if Setup.done != "": Rectangle {
+                    border-radius: 8px;
+                    background: Theme.live.with-alpha(14%);
+                    VerticalLayout {
+                        padding: 10px;
+                        padding-left: 14px;
+                        Text { text: Setup.done; color: Theme.live; font-size: 13px; wrap: word-wrap; }
+                    }
+                }
+                PrimaryButton {
+                    text: Setup.step == 1 ? "Just a moment…"
+                        : Setup.step == 2 ? "Waiting for you in your browser…"
+                        : Setup.step == 3 ? "Trying the account…"
+                        : Setup.connected ? "Use another account" : "Log in to Spotify";
+                    enabled: Setup.step == 0;
+                    clicked => { Setup.begin(); }
+                }
+                if Setup.step == 2: HorizontalLayout {
+                    alignment: center;
+                    spacing: 10px;
+                    LinkButton { text: "Open the page again"; clicked => { Setup.begin(); } }
+                    LinkButton { text: "Never mind"; clicked => { Setup.stop(); } }
+                }
+                if root.more: VerticalLayout {
+                    spacing: 12px;
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text {
+                        text: Setup.app ? "It has an app from Spotify's developer dashboard to search with. You can give it another one:"
+                            : "To also find albums, playlists and artists, it needs an app: make one at developer.spotify.com/dashboard, and copy its ID and secret from there.";
+                        color: Theme.dim;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    id := Field { label: "Client ID"; }
+                    secret := Field { label: "Client secret"; secret: true; }
+                    PrimaryButton {
+                        height: 38px;
+                        text: Setup.step == 4 ? "Trying it…" : "Save";
+                        enabled: Setup.step == 0 && id.text != "" && secret.text != "";
+                        clicked => {
+                            Setup.set-app(id.text, secret.text);
+                            secret.text = "";
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    LinkButton {
+                        text: root.more ? "Less" : "Better search (optional)";
+                        clicked => { root.more = !root.more; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if Setup.step == 0 && (Setup.connected || Setup.app): LinkButton {
+                        text: "Disconnect";
+                        tip: "The server forgets the account and the app";
+                        clicked => { Setup.forget(); }
+                    }
+                }
+                Text {
+                    text: "What it takes to play is kept on the server, where only whoever runs it can get at it.";
+                    color: Theme.faint;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

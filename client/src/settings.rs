@@ -4,11 +4,11 @@ use crate::voice::Audio;
 use anyhow::{Context, Result};
 use koeyo_common::{
     net::Fingerprint,
-    proto::{Token, UserId},
+    proto::{ChannelId, Token, UserId},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -102,7 +102,24 @@ pub struct Settings {
     servers: BTreeMap<String, String>,
     /// Those who don't sound as they come, by the server's fingerprint and their number there.
     people: BTreeMap<String, BTreeMap<String, Person>>,
+    /// What the user calls others, by the same.
+    nicknames: BTreeMap<String, BTreeMap<String, String>>,
+    /// The channels that the user doesn't care for, by the server's fingerprint.
+    muted: BTreeMap<String, BTreeSet<i64>>,
+    /// How strong the colors of themes are, in percent, unless they are as they come.
+    intensity: BTreeMap<String, u32>,
+    /// How often the user reacted with which emoji.
+    reactions: BTreeMap<String, u32>,
 }
+
+/// The longest nickname, in characters.
+pub const MAX_NICKNAME: usize = 32;
+
+/// How strong a theme's colors can be, in percent.
+pub const STRONGEST: u32 = 200;
+
+/// What's offered to react with, until the user has favorites.
+const USUAL_REACTIONS: [&str; 8] = ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👀"];
 
 /// Where they're kept; `None` if the system has no place for settings.
 pub fn path() -> Option<PathBuf> {
@@ -192,6 +209,70 @@ impl Settings {
     }
 }
 
+impl Settings {
+    /// What the user calls others on a server.
+    pub fn nicknames(&self, server: &str) -> HashMap<UserId, String> {
+        let names = self.nicknames.get(server).into_iter().flatten();
+        names.filter_map(|(who, name)| Some((UserId(who.parse().ok()?), name.clone()))).collect()
+    }
+
+    /// Calls someone so from now on, or not anymore if there's nothing to it.
+    pub fn set_nickname(&mut self, server: &str, who: UserId, typed: &str) {
+        let name: String = typed.chars().filter(|c| !c.is_control()).collect();
+        let name: String = name.trim().chars().take(MAX_NICKNAME).collect();
+        let names = self.nicknames.entry(server.to_owned()).or_default();
+        match name.is_empty() {
+            true => names.remove(&who.0.to_string()),
+            false => names.insert(who.0.to_string(), name),
+        };
+    }
+
+    pub fn muted(&self, server: &str) -> HashSet<ChannelId> {
+        self.muted.get(server).into_iter().flatten().copied().map(ChannelId).collect()
+    }
+
+    /// Mutes a channel, or not anymore.
+    pub fn toggle_muted(&mut self, server: &str, channel: ChannelId) {
+        let muted = self.muted.entry(server.to_owned()).or_default();
+        if !muted.remove(&channel.0) {
+            muted.insert(channel.0);
+        }
+    }
+
+    /// How strong a theme's colors are, in percent.
+    pub fn intensity(&self, theme: &str) -> u32 {
+        self.intensity.get(theme).map_or(100, |percent| (*percent).min(STRONGEST))
+    }
+
+    pub fn set_intensity(&mut self, theme: &str, percent: u32) {
+        match percent {
+            100 => self.intensity.remove(theme),
+            _ => self.intensity.insert(theme.to_owned(), percent.min(STRONGEST)),
+        };
+    }
+
+    /// The user reacted with that.
+    pub fn reacted(&mut self, emoji: &str) {
+        let times = self.reactions.entry(emoji.to_owned()).or_default();
+        *times = times.saturating_add(1);
+    }
+
+    /// What the user reacts with most, then what's usual.
+    pub fn favorites(&self) -> Vec<String> {
+        let mut used: Vec<(&String, &u32)> = self.reactions.iter().collect();
+        let usual = |emoji: &str| USUAL_REACTIONS.iter().position(|usual| *usual == emoji).unwrap_or(usize::MAX);
+        used.sort_by_key(|(emoji, times)| (std::cmp::Reverse(**times), usual(emoji)));
+        let mut favorites: Vec<String> = used.into_iter().map(|(emoji, _)| emoji.clone()).collect();
+        for emoji in USUAL_REACTIONS {
+            if !favorites.iter().any(|favorite| favorite == emoji) {
+                favorites.push(emoji.into());
+            }
+        }
+        favorites.truncate(USUAL_REACTIONS.len());
+        favorites
+    }
+}
+
 /// How someone sounds until the user changes it.
 fn usual(bot: bool) -> Person {
     match bot {
@@ -210,6 +291,51 @@ fn key(address: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_user_calls_others_is_kept() {
+        let mut settings = Settings::default();
+        settings.set_nickname("a", UserId(2), "  Kai\tju ");
+        settings.set_nickname("a", UserId(3), &"x".repeat(50));
+        settings.set_nickname("b", UserId(2), "else");
+        let kept: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(kept.nicknames("a"), HashMap::from([(UserId(2), "Kaiju".into()), (UserId(3), "x".repeat(MAX_NICKNAME))]));
+        settings.set_nickname("a", UserId(2), " ");
+        assert_eq!(settings.nicknames("a").len(), 1);
+        assert_eq!(settings.nicknames("c").len(), 0);
+    }
+
+    #[test]
+    fn channels_are_muted_on_one_server() {
+        let mut settings = Settings::default();
+        settings.toggle_muted("a", ChannelId(1));
+        settings.toggle_muted("a", ChannelId(2));
+        settings.toggle_muted("a", ChannelId(1));
+        assert_eq!(settings.muted("a"), HashSet::from([ChannelId(2)]));
+        assert!(settings.muted("b").is_empty());
+    }
+
+    #[test]
+    fn the_most_used_reactions_come_first() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.favorites(), USUAL_REACTIONS);
+        for emoji in ["🐸", "🎉", "🐸", "👀"] {
+            settings.reacted(emoji);
+        }
+        assert_eq!(settings.favorites()[..5], ["🐸", "🎉", "👀", "👍", "❤️"]);
+        assert_eq!(settings.favorites().len(), USUAL_REACTIONS.len());
+    }
+
+    #[test]
+    fn each_theme_is_as_strong_as_it_was_set() {
+        let mut settings = Settings::default();
+        settings.set_intensity("nord", 150);
+        settings.set_intensity("vesper", 999);
+        let strong = ["nord", "vesper", "koeyo"].map(|theme| settings.intensity(theme));
+        assert_eq!(strong, [150, STRONGEST, 100]);
+        settings.set_intensity("nord", 100);
+        assert_eq!(settings.intensity("nord"), 100);
+    }
     use koeyo_common::net::Identity;
 
     fn file(name: &str) -> PathBuf {

@@ -9,7 +9,7 @@ mod stream;
 mod voice;
 
 pub use db::Db;
-use db::Extra;
+use db::{Extra, Status};
 
 use anyhow::Result;
 use auth::Auth;
@@ -52,6 +52,8 @@ pub struct Options {
 pub struct Bot {
     pub name: String,
     pub library: Arc<dyn Library>,
+    /// What admins set up for it, if that's where its library gets songs.
+    pub spotify: Option<music::Spotify>,
     /// What `w` shows.
     pub pictures: Option<music::Pictures>,
 }
@@ -64,14 +66,27 @@ struct Shared {
     music: Option<Music>,
     covers: Arc<Covers>,
     gifs: Option<Gifs>,
-    /// What goes to everyone who's logged in, encoded once for all of them.
-    live: broadcast::Sender<Bytes>,
+    /// What goes to everyone who's logged in.
+    live: broadcast::Sender<News>,
+}
+
+/// What goes to everyone, encoded once for all of them.
+#[derive(Clone)]
+struct News {
+    encoded: Bytes,
+    /// Only those who said [`ToServer::CanControl`] understand it.
+    newer: bool,
 }
 
 impl Shared {
     fn tell_everyone(&self, message: &ToClient) {
         // It's fine if nobody's there.
-        let _ = self.live.send(wire::encode(message));
+        let _ = self.live.send(News { encoded: wire::encode(message), newer: false });
+    }
+
+    /// Tells everyone who understands it: what the protocol has from [`ToClient::Lent`] on.
+    fn tell_newer(&self, message: &ToClient) {
+        let _ = self.live.send(News { encoded: wire::encode(message), newer: true });
     }
 
     /// Keeps a message, with files that were sent for it, and tells everyone.
@@ -116,6 +131,17 @@ impl Shared {
         let message = posted.map_err(failed)??;
         self.tell_everyone(&ToClient::Posted(message.clone()));
         Ok(message)
+    }
+
+    /// Someone changes what their message says.
+    async fn edit(&self, by: &User, message: MessageId, body: &str) -> Result<(), Refusal> {
+        let body = clean_body_or_none(body);
+        if body.chars().count() > MAX_BODY {
+            return Err(Refusal::BadBody);
+        }
+        let (channel, shows) = self.db.edit(message, by.id, &body).await.map_err(failed)??;
+        self.tell_newer(&ToClient::Edited { channel, message, body, shows });
+        Ok(())
     }
 
     /// Removes a message, if `by` may.
@@ -170,7 +196,7 @@ impl Shared {
         self.voice.changed(self, user);
     }
 
-/// The categories and channels, as an admin made them.
+    /// The categories and channels, as an admin made them.
     async fn layout(&self) -> anyhow::Result<(Vec<Category>, Vec<Channel>)> {
         self.db.layout(self.music.is_some()).await
     }
@@ -254,11 +280,50 @@ impl Shared {
     /// The owner renames a bot.
     async fn rename_bot(&self, by: &User, bot: UserId, typed: &str) -> Result<(), Refusal> {
         allow(by, Role::Owner)?;
+        self.set_name(bot, true, typed).await
+    }
+
+    /// Someone gives themselves another name.
+    async fn rename(&self, by: &User, typed: &str) -> Result<(), Refusal> {
+        // Or they'd be the owner from the next start on.
+        if by.role != Role::Owner && self.auth.is_for_owner(typed.trim()) {
+            return Err(Refusal::NameTaken);
+        }
+        self.set_name(by.id, false, typed).await
+    }
+
+    async fn set_name(&self, user: UserId, bot: bool, typed: &str) -> Result<(), Refusal> {
         let name = typed.trim();
         check_name(name)?;
-        let renamed = self.db.rename_bot(bot, name).await.map_err(failed)?;
+        let renamed = self.db.rename(user, bot, name).await.map_err(failed)?;
         let renamed = renamed.map_err(|_| Refusal::NameTaken)?;
         self.changed(&renamed.ok_or(Refusal::NotAllowed)?);
+        Ok(())
+    }
+
+    /// The owner lets someone who's banned sign up again.
+    async fn unban(&self, by: &User, user: UserId) -> Result<(), Refusal> {
+        allow(by, Role::Owner)?;
+        match self.db.unban(user).await.map_err(failed)? {
+            true => Ok(()),
+            false => Err(Refusal::NotAllowed),
+        }
+    }
+
+    /// The owner takes someone off the server.
+    async fn remove_user(&self, by: &User, user: UserId, status: Status) -> Result<(), Refusal> {
+        allow(by, Role::Owner)?;
+        let was_member = self.db.is_member(user).await.map_err(failed)?;
+        if !self.db.remove_user(user, status).await.map_err(failed)? {
+            return Err(Refusal::NotAllowed);
+        }
+        if was_member {
+            self.voice.remove(self, user, match status {
+                Status::Banned => "You were banned from this server.",
+                _ => "You were removed from this server.",
+            });
+            self.tell_newer(&ToClient::Gone(user));
+        }
         Ok(())
     }
 
@@ -341,7 +406,7 @@ impl Server {
             auth: Auth::new(options.sign_up_password, options.owner),
             voice: Voice::default(),
             music: bot.zip(options.bot).map(|(me, bot)| {
-                Music::start(shared.clone(), me, bot.library, covers.clone(), music_channel, bot.pictures)
+                Music::start(shared.clone(), me, bot, covers.clone(), music_channel)
             }),
             covers,
             gifs,

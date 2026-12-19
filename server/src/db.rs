@@ -15,6 +15,42 @@ pub struct Db(PgPool);
 #[derive(Debug)]
 pub struct Taken;
 
+/// How late after posting a message may still be changed without that showing, as PostgreSQL
+/// writes it.
+macro_rules! unnoticed {
+    () => {
+        "interval '15 seconds'"
+    };
+}
+
+/// Whether someone with an account may use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Member,
+    /// They may sign up again.
+    Kicked,
+    Banned,
+}
+
+impl Status {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::Kicked => "kicked",
+            Self::Banned => "banned",
+        }
+    }
+
+    /// (Whatever isn't known doesn't let anyone in.)
+    fn named(name: &str) -> Self {
+        match name {
+            "member" => Self::Member,
+            "kicked" => Self::Kicked,
+            _ => Self::Banned,
+        }
+    }
+}
+
 /// A database whose tables are up to date.
 impl From<PgPool> for Db {
     fn from(pool: PgPool) -> Self {
@@ -79,6 +115,16 @@ pub struct Account {
     pub user: User,
     /// The password's hash.
     pub password: String,
+    pub status: Status,
+}
+
+/// A page of a channel's messages.
+pub struct Page {
+    pub messages: Vec<Message>,
+    /// Whether there are older ones.
+    pub more: bool,
+    /// Those of them that show that they were edited.
+    pub edited: Vec<MessageId>,
 }
 
 impl Db {
@@ -117,13 +163,74 @@ impl Db {
     }
 
     /// Makes the user of this name the owner, and nobody else. Returns the owner, if there's
-    /// such a user yet.
+    /// such a user yet. (Whoever became the owner by this name is it, also by another.)
     pub async fn set_owner(&self, name: Option<&str>) -> Result<Option<User>> {
-        let set = concat!("UPDATE users SET role = CASE WHEN lower(name) = lower($1) THEN 'owner' ELSE 'member' END
+        let owner = concat!("SELECT ", user!(), " FROM users WHERE role = 'owner'
+             AND EXISTS (SELECT FROM server WHERE lower(owner_name) = lower($1))");
+        let owner: Option<UserRow> = sqlx::query_as(owner).bind(name).fetch_optional(&self.0).await?;
+        if let Some(owner) = owner {
+            return Ok(Some(owner.into()));
+        }
+        sqlx::query("UPDATE server SET owner_name = $1").bind(name).execute(&self.0).await?;
+        let set = concat!("UPDATE users SET role = CASE WHEN lower(name) = lower($1) THEN 'owner' ELSE 'member' END,
+                status = CASE WHEN lower(name) = lower($1) THEN 'member' ELSE status END
              WHERE NOT bot AND (role = 'owner' OR lower(name) = lower($1)) RETURNING ", user!());
         let changed: Vec<UserRow> = sqlx::query_as(set).bind(name).fetch_all(&self.0).await?;
         let mut changed = changed.into_iter().map(User::from);
         Ok(changed.find(|user| user.role == Role::Owner))
+    }
+
+    /// Whether the server has its owner, by whatever name.
+    pub async fn has_owner(&self) -> Result<bool> {
+        let has = sqlx::query_scalar("SELECT EXISTS (SELECT FROM users WHERE role = 'owner')");
+        Ok(has.fetch_one(&self.0).await?)
+    }
+
+    /// Makes someone a member again who was one before.
+    pub async fn take_back(&self, user: UserId) -> Result<()> {
+        sqlx::query("UPDATE users SET status = 'member' WHERE id = $1 AND status = 'kicked'")
+            .bind(user.0)
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    /// Takes someone off the server, by status, or changes that of someone who isn't on it. What
+    /// logs them in is forgotten, and that they were an admin. `false` for the owner and the bot,
+    /// and for whom that status changes nothing.
+    pub async fn remove_user(&self, user: UserId, status: Status) -> Result<bool> {
+        let mut tx = self.0.begin().await?;
+        let removed = sqlx::query(
+            "UPDATE users SET status = $2, role = 'member'
+             WHERE id = $1 AND status <> $2 AND role <> 'owner' AND NOT bot",
+        )
+        .bind(user.0)
+        .bind(status.name())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM tokens t USING users u WHERE t.user_id = $1 AND u.id = $1 AND u.status <> 'member'")
+            .bind(user.0)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(removed.rows_affected() == 1)
+    }
+
+    /// Lets someone sign up again, if they're banned.
+    pub async fn unban(&self, user: UserId) -> Result<bool> {
+        let unbanned = sqlx::query("UPDATE users SET status = 'kicked' WHERE id = $1 AND status = 'banned'");
+        Ok(unbanned.bind(user.0).execute(&self.0).await?.rows_affected() == 1)
+    }
+
+    pub async fn is_member(&self, user: UserId) -> Result<bool> {
+        let is = "SELECT EXISTS (SELECT FROM users WHERE id = $1 AND status = 'member')";
+        Ok(sqlx::query_scalar(is).bind(user.0).fetch_one(&self.0).await?)
+    }
+
+    pub async fn banned(&self) -> Result<Vec<User>> {
+        let banned = concat!("SELECT ", user!(), " FROM users WHERE status = 'banned' ORDER BY lower(name)");
+        let rows: Vec<UserRow> = sqlx::query_as(banned).fetch_all(&self.0).await?;
+        Ok(rows.into_iter().map(User::from).collect())
     }
 
     /// Makes someone an admin, or a member. Not the owner, nor the bot.
@@ -139,9 +246,9 @@ impl Db {
         Ok(user.map(User::from))
     }
 
-    /// Everyone with an account, the bot too.
+    /// Everyone on the server, the bot too.
     pub async fn users(&self) -> Result<Vec<User>> {
-        let all = concat!("SELECT ", user!(), " FROM users ORDER BY lower(name)");
+        let all = concat!("SELECT ", user!(), " FROM users WHERE status = 'member' ORDER BY lower(name)");
         let rows: Vec<UserRow> = sqlx::query_as(all).fetch_all(&self.0).await?;
         Ok(rows.into_iter().map(User::from).collect())
     }
@@ -187,17 +294,17 @@ impl Db {
         Ok(new.into())
     }
 
-    /// Renames a bot. Returns who it is now: `Err` if the name is someone else's, `None` if it's
-    /// no bot.
-    pub async fn rename_bot(&self, bot: UserId, name: &str) -> Result<Result<Option<User>, Taken>> {
-        let taken = "SELECT EXISTS (SELECT FROM users WHERE lower(name) = lower($2) AND id <> $1)";
-        let taken: bool = sqlx::query_scalar(taken).bind(bot.0).bind(name).fetch_one(&self.0).await?;
-        if taken {
-            return Ok(Err(Taken));
+    /// Renames someone, or a bot. Returns who they are now: `Err` if the name is someone else's,
+    /// `None` if there's no such user, or no such bot.
+    pub async fn rename(&self, user: UserId, bot: bool, name: &str) -> Result<Result<Option<User>, Taken>> {
+        let renamed = concat!("UPDATE users SET name = $3 WHERE id = $1 AND bot = $2 RETURNING ", user!());
+        let renamed = sqlx::query_as(renamed).bind(user.0).bind(bot).bind(name);
+        let renamed: Result<Option<UserRow>, sqlx::Error> = renamed.fetch_optional(&self.0).await;
+        match renamed {
+            Ok(renamed) => Ok(Ok(renamed.map(User::from))),
+            Err(e) if e.as_database_error().is_some_and(|e| e.is_unique_violation()) => Ok(Err(Taken)),
+            Err(e) => Err(e.into()),
         }
-        let renamed = concat!("UPDATE users SET name = $2 WHERE id = $1 AND bot RETURNING ", user!());
-        let renamed: Option<UserRow> = sqlx::query_as(renamed).bind(bot.0).bind(name).fetch_optional(&self.0).await?;
-        Ok(Ok(renamed.map(User::from)))
     }
 
     /// Changes a user's picture. Returns who they are now.
@@ -225,9 +332,10 @@ impl Db {
             #[sqlx(flatten)]
             user: UserRow,
             password: String,
+            status: String,
         }
         let row: Option<Row> = sqlx::query_as(
-            concat!("SELECT ", user!(), ", password FROM users WHERE lower(name) = lower($1) AND NOT bot"),
+            concat!("SELECT ", user!(), ", password, status FROM users WHERE lower(name) = lower($1) AND NOT bot"),
         )
         .bind(name)
         .fetch_optional(&self.0)
@@ -235,6 +343,7 @@ impl Db {
         Ok(row.map(|row| Account {
             user: row.user.into(),
             password: row.password,
+            status: Status::named(&row.status),
         }))
     }
 
@@ -466,6 +575,32 @@ impl Db {
         Ok(Ok(message))
     }
 
+    /// Changes what a message says, if it's `by`'s: where it is, and whether it shows that it was
+    /// edited.
+    pub async fn edit(&self, id: MessageId, by: UserId, body: &str) -> Result<Result<(ChannelId, bool), Refusal>> {
+        let edited: Option<(i64, bool)> = sqlx::query_as(concat!(
+            "UPDATE messages m SET body = $3,
+                edited = m.edited OR (m.body <> $3 AND now() - m.sent > ", unnoticed!(), ")
+             WHERE id = $1 AND author = $2 AND ($3 <> '' OR EXISTS (SELECT FROM files WHERE message = m.id))
+             RETURNING channel, edited"
+        ))
+        .bind(id.0)
+        .bind(by.0)
+        .bind(body)
+        .fetch_optional(&self.0)
+        .await?;
+        if let Some((channel, shows)) = edited {
+            return Ok(Ok((ChannelId(channel), shows)));
+        }
+        let author = sqlx::query_scalar("SELECT author FROM messages WHERE id = $1").bind(id.0);
+        let author: Option<i64> = author.fetch_optional(&self.0).await?;
+        Ok(Err(match author {
+            None => Refusal::NoSuchMessage,
+            Some(author) if author != by.0 => Refusal::NotAllowed,
+            Some(_) => Refusal::BadBody,
+        }))
+    }
+
     /// Removes a message, if `by` may: what it was in, and who wrote it.
     pub async fn delete(&self, id: MessageId, by: &User) -> Result<Result<ChannelId, Refusal>> {
         let anyone = by.role >= Role::Admin;
@@ -613,12 +748,8 @@ impl Db {
     }
 
     /// The newest messages of a channel (of those before `before`), oldest first: up to
-    /// [`HISTORY_PAGE`], and whether there are older ones.
-    pub async fn history(
-        &self,
-        channel: ChannelId,
-        before: Option<MessageId>,
-    ) -> Result<(Vec<Message>, bool)> {
+    /// [`HISTORY_PAGE`].
+    pub async fn history(&self, channel: ChannelId, before: Option<MessageId>) -> Result<Page> {
         // One more than a page tells whether there are more.
         #[derive(FromRow)]
         struct Row {
@@ -631,10 +762,11 @@ impl Db {
             card: Option<String>,
             asked_by: Option<i64>,
             asked: Option<String>,
+            edited: bool,
         }
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT u.id, u.name, u.picture_id, u.bot, u.role, m.id AS message, m.body, m.reply, m.card,
-                m.asked_by, m.asked,
+                m.asked_by, m.asked, m.edited,
                 (extract(epoch FROM m.sent) * 1000)::bigint AS sent_ms
              FROM messages m JOIN users u ON u.id = m.author
              WHERE m.channel = $1 AND m.id < $2
@@ -646,6 +778,8 @@ impl Db {
         .fetch_all(&self.0)
         .await?;
         let more = rows.len() > HISTORY_PAGE;
+        let edited = rows.iter().take(HISTORY_PAGE).filter(|row| row.edited);
+        let edited = edited.map(|row| MessageId(row.message)).collect();
         let askers: Vec<i64> = rows.iter().filter_map(|row| row.asked_by).collect();
         let askers: HashMap<i64, User> = match askers.is_empty() {
             true => HashMap::new(),
@@ -680,7 +814,7 @@ impl Db {
         messages.reverse();
         let mut connection = self.0.acquire().await?;
         fill(&mut connection, &mut messages, false).await?;
-        Ok((messages, more))
+        Ok(Page { messages, more, edited })
     }
 }
 

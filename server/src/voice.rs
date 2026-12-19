@@ -1,7 +1,7 @@
 //! Who's in which voice channel, and passing on what they say and share.
 
 use crate::{
-    Shared,
+    News, Shared,
     music::Music,
     stream::{Allowance, Stream},
 };
@@ -55,6 +55,8 @@ struct Sessions {
 struct Client {
     user: User,
     place: Option<Place>,
+    connection: Connection,
+    mailbox: mpsc::UnboundedSender<ToClient>,
     /// It said so (see [`ToServer::CanControl`]).
     can_control: bool,
 }
@@ -84,7 +86,7 @@ pub struct Seat<'a> {
 /// What a client that takes a place gets to hear.
 pub struct Ears {
     pub mail: mpsc::UnboundedReceiver<ToClient>,
-    pub live: broadcast::Receiver<Bytes>,
+    pub live: broadcast::Receiver<News>,
 }
 
 /// How it is in voice channels just when what's live begins for a client.
@@ -117,7 +119,26 @@ impl Voice {
         shared.tell_everyone(&ToClient::Changed(user.clone()));
     }
 
-/// Takes everyone out of a voice channel, which is no more: the bot too.
+    /// Tells one client something that only newer ones understand, if it's one.
+    pub fn tell_newer(&self, client: SessionId, message: ToClient) {
+        if let Some(client) = self.sessions().all.get(&client).filter(|client| client.can_control) {
+            // It's fine if it's just leaving.
+            let _ = client.mailbox.send(message);
+        }
+    }
+
+    /// Someone isn't on the server anymore: all their clients leave, and are told why.
+    pub fn remove(&self, shared: &Shared, user: UserId, why: &str) {
+        let mut sessions = self.sessions();
+        let theirs = sessions.all.iter().filter(|(_, client)| client.user.id == user);
+        let theirs: Vec<SessionId> = theirs.map(|(id, _)| *id).collect();
+        for id in theirs {
+            sessions.leave(shared, id);
+            sessions.all[&id].connection.close(net::REMOVED, why.as_bytes());
+        }
+    }
+
+    /// Takes everyone out of a voice channel, which is no more: the bot too.
     pub fn close(&self, shared: &Shared, channel: ChannelId) {
         let mut sessions = self.sessions();
         let there = sessions.places().map(|place| &place.member);
@@ -340,9 +361,12 @@ impl<'a> Seat<'a> {
             let online = ToClient::Online { user: user.id, online: true };
             shared.tell_everyone(&online);
         }
+        let (mailbox, mail) = mpsc::unbounded_channel();
         let client = Client {
             user,
             place: None,
+            connection: connection.clone(),
+            mailbox: mailbox.clone(),
             can_control: false,
         };
         sessions.all.insert(id, client);
@@ -356,7 +380,6 @@ impl<'a> Seat<'a> {
             online,
             active: active.collect(),
         };
-        let (mailbox, mail) = mpsc::unbounded_channel();
         let seat = Self {
             id,
             connection,

@@ -6,7 +6,7 @@ use koeyo_common::{
 };
 use koeyo_server::{
     Bot, Db, Options, Server,
-    music::{Library, Local, Pictures, Spotify},
+    music::{Library, Local, Pictures, Spotify, setup},
 };
 use std::{
     fs,
@@ -37,9 +37,13 @@ struct Args {
 
     /// Folder for what isn't in the database: the server's identity, which clients know it
     /// by (whoever has that can pass for the server), and the Spotify account that the music
-    /// bot uses, if there's a spotify/credentials.json
+    /// bot uses, once an admin logged it in
     #[arg(long, default_value = "koeyo-data")]
     data: PathBuf,
+
+    /// Goes without a music bot
+    #[arg(long, env = "KOEYO_NO_BOT")]
+    no_bot: bool,
 
     /// What the music bot is called
     #[arg(long, env = "KOEYO_BOT_NAME", default_value = "kun-bot")]
@@ -66,36 +70,39 @@ struct Args {
     pictures_title: String,
 }
 
-/// The music bot, if there's a Spotify account for it.
+/// The music bot, if there's to be one.
 fn bot(args: &Args) -> Result<Option<Bot>> {
-    let folder = args.data.join("spotify");
-    if !folder.join("credentials.json").exists() {
-        info!("there's no music bot: {} has no credentials.json", folder.display());
+    if args.no_bot {
         return Ok(None);
     }
+    let folder = args.data.join("spotify");
     check_name(&args.bot_name).map_err(|why| anyhow!("the bot's name: {why}"))?;
-    let spotify = Spotify::new(&folder, args.musiclink_key.clone())?;
-    if !spotify.has_app() {
-        info!("the music channel only finds songs: there's no {}", folder.join("app.json").display());
+    let spotify = Spotify::new(&folder, args.musiclink_key.clone(), Some(this_program()?))?;
+    let has = spotify.has();
+    if !has.app {
+        info!("the music channel only finds songs: an admin can give it a Spotify app in koeyo");
     }
     if args.musiclink_key.is_none() {
         info!("the music bot takes no links from elsewhere than Spotify: there's no MusicLink key");
     }
     // So that problems show now, and not once someone asks for a song.
     let trying = spotify.clone();
-    tokio::spawn(async move {
-        match trying.session().await {
-            Ok(_) => info!("the music bot is logged in to Spotify"),
-            Err(e) => warn!("the music bot can't log in to Spotify: {e:#}"),
-        }
-    });
+    match has.account {
+        true => drop(tokio::spawn(async move {
+            match trying.session().await {
+                Ok(_) => info!("the music bot is logged in to Spotify"),
+                Err(e) => warn!("the music bot can't log in to Spotify: {e:#}"),
+            }
+        })),
+        false => info!("the music bot has no Spotify account: an admin can log it in from koeyo"),
+    }
     // Songs on the server, if there are: `./name` and `/folder`.
     let media = args.data.join("media");
     let library: Arc<dyn Library> = match media.is_dir() {
-        true => Arc::new(Local::new(media, Arc::new(spotify))),
+        true => Arc::new(Local::new(media, Arc::new(spotify.clone()))),
         false => {
             info!("the music bot plays no files: there's no {}", media.display());
-            Arc::new(spotify)
+            Arc::new(spotify.clone())
         }
     };
     let folder = args.data.join("w");
@@ -103,14 +110,30 @@ fn bot(args: &Args) -> Result<Option<Bot>> {
     Ok(Some(Bot {
         name: args.bot_name.clone(),
         library,
+        spotify: Some(spotify),
         pictures,
     }))
+}
+
+/// What runs now, also once its file was replaced by a newer one.
+fn this_program() -> Result<PathBuf> {
+    match cfg!(target_os = "linux") {
+        true => Ok("/proc/self/exe".into()),
+        false => Ok(std::env::current_exe()?),
+    }
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,sqlx=warn".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
+    // The server calls itself like this, to try a Spotify account.
+    let mut called = std::env::args_os().skip(1);
+    if let (Some(what), Some(folder)) = (called.next(), called.next())
+        && what == setup::TRY
+    {
+        std::process::exit(setup::try_spotify(folder.into()).await);
+    }
     let args = Args::parse();
 
     let db = Db::connect(&args.database).await?;

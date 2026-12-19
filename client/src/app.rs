@@ -3,6 +3,7 @@
 
 mod files;
 mod manage;
+mod setup;
 
 use crate::{
     AppWindow, CommandRow, Crowd, Devices, Hub, Lending, MessageRow, Named, Page, Places, Scale,
@@ -17,15 +18,21 @@ use crate::{
     places::{Around, Layout},
     rooms::Rooms,
     settings::{LOUDEST, Settings},
-    stage::Stage,
-    theme, voice,
+    stage::{Stage, is_used},
+    theme, tray, voice,
 };
 use koeyo_common::{
     net::Fingerprint,
     proto::{self, *},
 };
 use koeyo_screen::share;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak};
+use slint::{
+    ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
+    winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::event::{ElementState, MouseButton, WindowEvent},
+    },
+};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -81,6 +88,8 @@ struct App {
     speakers: Vec<String>,
     /// What the question in the middle of the window is for.
     asked: Option<manage::Asked>,
+    /// While the user logs the bot in to Spotify, in their browser.
+    waiting: Option<setup::Waiting>,
     /// Files that are fetched to be opened or saved.
     opening: HashSet<FileId>,
     saving: HashMap<FileId, PathBuf>,
@@ -94,9 +103,10 @@ struct App {
 
 struct Entry {
     address: String,
-    name: String,
     /// The server's, when the user is asked whether it's the right one.
     fingerprint: Option<Fingerprint>,
+    /// Whether it makes an account.
+    registers: bool,
     /// Whether it logs in with what was kept, which is forgotten if the server says no.
     resuming: bool,
 }
@@ -166,6 +176,16 @@ struct Chat {
     latency: Option<(Duration, Instant)>,
     /// What the next message answers.
     reply: Option<MessageId>,
+    /// What the user changes instead of typing a new one, and what they had typed before.
+    editing: Option<MessageId>,
+    set_aside: String,
+    /// What the user calls others, and the channels they don't care for.
+    nicknames: HashMap<UserId, String>,
+    muted: HashSet<ChannelId>,
+    /// What the bot has to play music with, if there's a bot.
+    music: Option<MusicSetup>,
+    /// Messages that show that they were edited, of those that are about to come.
+    edited: Vec<MessageId>,
     attachments: Vec<Attachment>,
     attachment_rows: Rc<VecModel<crate::Pending>>,
     /// What GIFs were last looked for, and what was found.
@@ -208,15 +228,36 @@ pub fn start(
     window.set_name(settings.name.as_str().into());
     window.set_keep_noise(settings.audio.keep_noise);
     window.global::<Hub>().set_looks(theme::rows());
-    window.global::<crate::Updates>().set_version(crate::update::version().into());
+    let updates = window.global::<crate::Updates>();
+    updates.set_version(crate::update::version().into());
+    updates.set_number(env!("CARGO_PKG_VERSION").into());
     let look = theme::find(&settings.theme);
-    theme::apply(window, look);
+    let intensity = settings.intensity(look.id);
+    theme::apply(window, look, intensity);
     // Windows' bar only takes colors once there's a window.
     let weak = window.as_weak();
     Timer::single_shot(Duration::from_millis(10), move || {
         if let Some(window) = weak.upgrade() {
-            theme::title_bar(&window, look);
+            theme::title_bar(&window, &look.at(intensity));
         }
+    });
+    let weak = window.as_weak();
+    window.window().on_winit_window_event(move |_, event| {
+        match event {
+            WindowEvent::RedrawRequested => tray::drawing(),
+            // Text takes these and tells nobody. (Once the window itself knows where that was.)
+            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => {
+                let weak = weak.clone();
+                Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(window) = weak.upgrade() {
+                        let talk = window.global::<Talk>();
+                        talk.set_right_clicks(talk.get_right_clicks().wrapping_add(1));
+                    }
+                });
+            }
+            _ => {}
+        }
+        EventResult::Propagate
     });
 
     let (decoded, mut decodes) = mpsc::unbounded_channel();
@@ -241,6 +282,7 @@ pub fn start(
         microphones: Vec::new(),
         speakers: Vec::new(),
         asked: None,
+        waiting: None,
         opening: HashSet::new(),
         saving: HashMap::new(),
         next_tag: 0,
@@ -250,6 +292,7 @@ pub fn start(
         frames: Timer::default(),
     }));
     APP.with(|kept| *kept.borrow_mut() = Some(Rc::downgrade(&app)));
+    app.borrow().show_favorites();
     window.global::<Talk>().set_images(app.borrow().media.images());
     let shown = window.as_weak();
     window.global::<Scale>().on_fit(move |picture, width, height, whole| {
@@ -376,6 +419,16 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
         on.borrow_mut().change_person(|person| person.muted = muted);
         save_soon();
     });
+    let (on, painting) = (app.clone(), Rc::new(Timer::default()));
+    window.global::<Hub>().on_set_intensity(move |percent| {
+        on.borrow_mut().set_intensity(percent);
+        let on = on.clone();
+        painting.start(TimerMode::SingleShot, SAVE_AFTER, move || {
+            let mut app = on.borrow_mut();
+            app.save();
+            app.repaint();
+        });
+    });
     let on = app.clone();
     window.on_disconnect_person(move || on.borrow_mut().disconnect_person());
     let on = app.clone();
@@ -448,6 +501,10 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
         let (text, cursor) = named.unwrap_or((typed.into(), cursor as usize));
         Named { text: text.into(), cursor: cursor as i32 }
     });
+    // (The window may say so while it's being filled: after that.)
+    talk.on_show_enough(|slot, enough| {
+        let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_enough(slot, enough)));
+    });
     let on = app.clone();
     talk.on_name_nobody(move || on.borrow_mut().name_nobody());
     let on = app.clone();
@@ -482,7 +539,7 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
         let mut app = on.borrow_mut();
         let user = app.chat.as_ref().and_then(|chat| chat.rooms.member(SessionId(session)));
         if let Some(user) = user.map(|m| m.user.id) {
-            app.show_person(user, false, y);
+            app.show_person(user, false, y, true);
         }
     });
     let on = app.clone();
@@ -504,21 +561,17 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     places.on_remove(move |kind, id| on.borrow_mut().ask_remove(kind, id.into()));
     let on = app.clone();
-    places.on_move(move |kind, id, by| on.borrow_mut().move_place(kind, id.into(), by));
+    places.on_mute(move |id| on.borrow_mut().mute(ChannelId(id.into())));
     let on = app.clone();
     places.on_aim(move |index, upper| on.borrow_mut().aim(index, upper));
     let on = app.clone();
     places.on_drop(move |done| on.borrow_mut().drop_dragged(done));
-    let on = app.clone();
-    places.on_move_to(move |channel, category| {
-        let category = (category >= 0).then(|| CategoryId(category.into()));
-        on.borrow_mut().move_to(ChannelId(channel.into()), category);
-    });
 
+    let crowd = window.global::<Crowd>();
     let on = app.clone();
-    window.global::<Crowd>().on_open(move |user, y| {
-        on.borrow_mut().show_person(UserId(user.into()), true, y);
-    });
+    crowd.on_open(move |user, y| on.borrow_mut().show_person(UserId(user.into()), true, y, false));
+    let on = app.clone();
+    crowd.on_more(move |user, y| on.borrow_mut().show_person(UserId(user.into()), true, y, true));
 
     let tunes = window.global::<Tunes>();
     let on = app.clone();
@@ -572,6 +625,7 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
 
     files::wire(window, app);
     manage::wire(window, app);
+    setup::wire(window, app);
 }
 
 /// Where pictures are kept.
@@ -708,6 +762,7 @@ impl App {
     fn back(&mut self, error: &str) {
         self.stage.end();
         self.close_person();
+        self.close_setup();
         let chosen = self.chat.iter().flat_map(|chat| &chat.attachments);
         for slot in chosen.filter_map(|a| usize::try_from(a.slot).ok()) {
             self.media.forget(slot);
@@ -734,6 +789,8 @@ impl App {
         window.global::<crate::Ask>().set_shown(false);
         let talk = window.global::<Talk>();
         talk.set_replying("".into());
+        talk.set_editing(false);
+        talk.set_mentions(ModelRc::default());
         talk.set_pending(ModelRc::default());
         talk.set_people(ModelRc::default());
         talk.set_gifs_shown(false);
@@ -752,8 +809,8 @@ impl App {
         };
         self.entry = Some(Entry {
             address: address.clone(),
-            name: self.settings.name.clone(),
             fingerprint: None,
+            registers: false,
             resuming: true,
         });
         let window = self.window();
@@ -789,7 +846,6 @@ impl App {
         {
             return self.resume();
         }
-        let name = credentials.name.clone();
         let hello = match register {
             true => ToServer::Register(NewAccount {
                 credentials,
@@ -803,8 +859,8 @@ impl App {
         };
         self.entry = Some(Entry {
             address: address.clone(),
-            name,
             fingerprint: None,
+            registers: register,
             resuming: false,
         });
         window.set_error("".into());
@@ -875,10 +931,28 @@ impl App {
             // What was on its way when the user left doesn't matter anymore.
             _ if self.entry.is_none() && self.chat.is_none() => {}
             Event::Ended(why) => self.ended(&why),
+            Event::Removed(why) => {
+                let address = self.settings.address.clone();
+                self.settings.forget_token(&address);
+                self.save();
+                self.back(&why);
+            }
             Event::Refused(why) => {
-                let resuming = self.entry.as_ref().is_some_and(|entry| entry.resuming);
+                let entry = self.entry.as_ref();
+                let resuming = entry.is_some_and(|entry| entry.resuming);
+                let registers = entry.is_some_and(|entry| entry.registers);
                 self.reconnect.stop();
                 self.reconnects = 0;
+                // What these mean to someone who had an account.
+                if why == Refusal::NotAllowed {
+                    return self.back("You were banned from this server.");
+                }
+                if why == Refusal::WrongSignUpPassword && !registers {
+                    return self.back(
+                        "You were removed from this server. To come back, make an account again: with the same name \
+                         and password, and with the server's sign-up password.",
+                    );
+                }
                 if resuming && why == Refusal::WrongLogin {
                     let address = self.settings.address.clone();
                     self.settings.forget_token(&address);
@@ -1022,6 +1096,12 @@ impl App {
     fn suggest(&mut self, typed: &str, cursor: usize) {
         let window = self.window();
         let Some(chat) = &mut self.chat else { return };
+        // Those it mentions stand out, as they will in the message.
+        let mentions = log::typed_spans(typed, &chat.people.names());
+        let talk = window.global::<Talk>();
+        if !talk.get_mentions().iter().eq(mentions.iter().cloned()) {
+            talk.set_mentions(ModelRc::new(VecModel::from(mentions)));
+        }
         let naming = log::naming(typed, cursor);
         if naming.is_none() {
             chat.hushed = None;
@@ -1115,7 +1195,9 @@ impl App {
         let server = self.settings.server(&entry.address).ok().flatten();
         let server = server.map_or_else(String::new, |fingerprint| fingerprint.to_string());
         self.settings.keep_token(&entry.address, &welcome.token);
-        (self.settings.address, self.settings.name) = (entry.address.clone(), entry.name);
+        // (The name they have now: they may have changed it elsewhere.)
+        (self.settings.address, self.settings.name) = (entry.address.clone(), welcome.you.name.clone());
+        window.set_name(welcome.you.name.as_str().into());
         self.save();
 
         if self.media_of != server {
@@ -1133,17 +1215,25 @@ impl App {
         let talk = window.global::<Talk>();
         talk.set_pending(ModelRc::from(attachment_rows.clone()));
         talk.set_replying("".into());
+        talk.set_editing(false);
         talk.set_gifs(ModelRc::default());
         let places = window.global::<Places>();
         places.set_rows(welcome.layout.rows());
-        places.set_categories(welcome.layout.choices());
         window.global::<Crowd>().set_rows(welcome.people.rows());
         window.global::<Tunes>().set_queue(welcome.jukebox.rows());
         let hub = window.global::<Hub>();
         hub.set_address(entry.address.as_str().into());
         hub.set_fingerprint(server.as_str().into());
+        hub.set_bans(ModelRc::default());
+        hub.set_bot_connected(false);
         let first = welcome.layout.first_text();
         self.chat = Some(Chat {
+            editing: None,
+            set_aside: String::new(),
+            nicknames: self.settings.nicknames(&server),
+            muted: self.settings.muted(&server),
+            music: None,
+            edited: Vec::new(),
             address: entry.address,
             server,
             me: welcome.you,
@@ -1230,6 +1320,11 @@ impl App {
         let music = picked.kind == ChannelKind::Music;
         window.set_channel(picked.name.as_str().into());
         window.set_music(music);
+        let editing = chat.editing.is_some() && chat.current != Some(channel);
+        if editing {
+            self.end_edit();
+        }
+        let Some(chat) = &mut self.chat else { return };
         if chat.current != Some(channel) {
             chat.reply = None;
             window.global::<Talk>().set_replying("".into());
@@ -1263,6 +1358,10 @@ impl App {
         let window = self.window();
         let Some(chat) = &mut self.chat else { return false };
         let Some(channel) = chat.current else { return false };
+        if let Some(message) = chat.editing {
+            self.finish_edit(message, typed);
+            return false;
+        }
         if chat.attachments.iter().any(|a| a.file.is_none() && !a.failed) {
             window.set_notice("Just a moment: the files are still being sent.".into());
             return false;
@@ -1373,9 +1472,9 @@ impl App {
             let seeking = chat.seeking();
             chat.jukebox.show_playing(&tunes, &mut self.pictures.borrow_mut(), Instant::now(), &seeking);
         }
-        // GIFs don't move where nobody sees them.
+        // GIFs don't move where nobody sees them, nor while another app is used.
         let seen = window.window().is_visible() && !window.window().is_minimized();
-        if !seen {
+        if !seen || !is_used() {
             self.frames.stop();
         } else if self.media.is_moving() {
             self.start_frames();
@@ -1391,16 +1490,23 @@ impl App {
 
     /// Has GIFs move, until none of them is on the screen.
     fn start_frames(&self) {
-        if self.frames.running() {
+        if self.frames.running() || !is_used() {
             return;
         }
         self.frames.start(TimerMode::Repeated, FRAME, || {
             with_app(|app| {
-                if !app.media.tick(Instant::now()) {
+                if !is_used() || !app.media.tick(Instant::now()) {
                     app.frames.stop();
                 }
             });
         });
+    }
+
+    /// Enough of a picture is on the screen for it to move, or not anymore.
+    fn show_enough(&mut self, slot: i32, enough: bool) {
+        if usize::try_from(slot).is_ok_and(|slot| self.media.show_enough(slot, enough)) {
+            self.start_frames();
+        }
     }
 
     /// Pictures that were gone, or GIFs that rested, are on the screen again.
@@ -1457,6 +1563,7 @@ impl App {
             logs: &chat.logs,
             current: chat.current,
             active: &chat.active,
+            muted: &chat.muted,
             now: Instant::now(),
         });
     }
@@ -1466,7 +1573,7 @@ impl App {
         let Some(chat) = &self.chat else { return };
         let light = self.window().global::<crate::Theme>().get_light();
         let playing = chat.jukebox.playing().map_or(String::new(), |m| m.title.clone());
-        chat.people.show(&chat.rooms, &mut self.pictures.borrow_mut(), light, &playing);
+        chat.people.show(&chat.rooms, &mut self.pictures.borrow_mut(), light, &playing, &chat.nicknames);
     }
 
     /// A newer koeyo was fetched and checked.
@@ -1645,7 +1752,9 @@ impl App {
                 messages,
                 more,
             } => {
+                let edited = std::mem::take(&mut chat.edited);
                 let log = chat.logs.entry(channel).or_default();
+                log.were_edited(edited);
                 let (older, had) = (log.is_loaded(), log.len());
                 log.loaded(messages, more);
                 let added = log.len() - had;
@@ -1719,16 +1828,41 @@ impl App {
                 }
                 let me = user.id == chat.me.id;
                 if me {
+                    let renamed = chat.me.name != user.name;
+                    window.set_me(user.name.as_str().into());
                     chat.me = user;
                     self.show_role();
+                    if renamed && let Some(chat) = &self.chat {
+                        // (It's what they log in with, too.)
+                        let name = chat.me.name.clone();
+                        window.set_name(name.as_str().into());
+                        window.set_picture_shown(false);
+                        self.toast(&format!("You go by {name} now, also to log in."));
+                        self.settings.name = name;
+                        self.save();
+                    }
                 }
                 if shown || me {
                     self.refresh();
                 }
                 self.show_pictures();
                 self.show_crowd();
+                self.show_music_setup();
                 self.fill_person();
             }
+            ToClient::Edited { channel, message, body, shows } => {
+                let log = chat.logs.entry(channel).or_default();
+                if log.edited(message, &body, shows) && chat.current == Some(channel) {
+                    self.refresh();
+                    window.invoke_follow();
+                }
+            }
+            ToClient::WereEdited(messages) => chat.edited = messages,
+            ToClient::Gone(user) => self.gone(user),
+            ToClient::Bans(bans) => self.show_bans(bans),
+            ToClient::MusicSetup { has, wanted } => self.music_setup(has, wanted),
+            ToClient::SpotifyPage(page) => self.spotify_page(&page),
+            ToClient::MusicSetUp(done) => self.music_set_up(done),
             ToClient::Picture { id, content } => {
                 if self.pictures.borrow_mut().arrived(id, content) {
                     self.show_everything();
@@ -1827,6 +1961,9 @@ impl App {
                     if chat.reply == Some(message) {
                         chat.reply = None;
                         window.global::<Talk>().set_replying("".into());
+                    }
+                    if chat.editing == Some(message) {
+                        self.end_edit();
                     }
                     self.refresh();
                 }

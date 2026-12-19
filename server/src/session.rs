@@ -2,7 +2,8 @@
 
 use crate::{
     Arrange, Shared,
-    music::Music,
+    db::{Page, Status},
+    music::{Music, setup::LogIn},
     voice::{Ears, Seat},
 };
 use anyhow::{Context, Result, bail};
@@ -69,6 +70,10 @@ struct Session<'a> {
     ears: Ears,
     /// What logs in as this client's user, which it may forget.
     token: [u8; 32],
+    /// Whether it understands all that the protocol has (see [`ToServer::CanControl`]).
+    newer: bool,
+    /// Its user logs the bot in to Spotify.
+    login: Option<LogIn>,
 }
 
 /// A file that's sent or fetched, and what the client hears of it then.
@@ -144,6 +149,11 @@ async fn log_in<'a>(
             connection.close(BROKEN, Refusal::Full.to_string().as_bytes());
             bail!("there are too many clients");
         };
+        // They may have been taken off the server just before this client could be told.
+        if !shared.db.is_member(seat.user().id).await? {
+            connection.close(BROKEN, Refusal::NotAllowed.to_string().as_bytes());
+            bail!("they aren't a member anymore");
+        }
         let person = |user: User| Person {
             online: user.bot || now.online.contains(&user.id),
             user,
@@ -178,6 +188,8 @@ async fn log_in<'a>(
             inbox,
             ears,
             token: token.hash(),
+            newer: false,
+            login: None,
         };
         return Ok(Some((seat, session)));
     }
@@ -223,7 +235,8 @@ impl Session<'_> {
                 },
                 Some(message) = self.ears.mail.recv() => self.outbox.tell(&message).await?,
                 live = self.ears.live.recv() => match live {
-                    Ok(encoded) => self.outbox.pass(encoded).await?,
+                    Ok(news) if news.newer && !self.newer => {}
+                    Ok(news) => self.outbox.pass(news.encoded).await?,
                     Err(RecvError::Closed) => return Ok(()),
                     Err(RecvError::Lagged(missed)) => {
                         self.connection.close(TOO_SLOW, b"the connection is too slow");
@@ -257,6 +270,9 @@ impl Session<'_> {
                 self.settle(shared.react(&seat.user(), message, &emoji, on).await).await?;
             }
             ToServer::Delete(message) => self.settle(shared.delete(&seat.user(), message).await).await?,
+            ToServer::Edit { message, body } => {
+                self.settle(shared.edit(&seat.user(), message, &body).await).await?;
+            }
             ToServer::FindGifs(words) => {
                 let Some(gifs) = &shared.gifs else {
                     let found = Err(Refusal::NoGifs.to_string());
@@ -273,11 +289,14 @@ impl Session<'_> {
             }
             ToServer::History { channel, before } => {
                 let page = shared.db.history(channel, before).await;
-                let (messages, more) = page.inspect_err(|e| {
+                let Page { messages, more, edited } = page.inspect_err(|e| {
                     error!("can't read messages: {e:#}");
                     let why = Refusal::ServerError.to_string();
                     self.connection.close(BROKEN, why.as_bytes());
                 })?;
+                if self.newer && !edited.is_empty() {
+                    self.outbox.tell(&ToClient::WereEdited(edited)).await?;
+                }
                 let history = ToClient::History {
                     channel,
                     messages,
@@ -304,7 +323,14 @@ impl Session<'_> {
             ToServer::Watch { sharer, wishes } => seat.watch(sharer, wishes),
             ToServer::Unwatch => seat.unwatch(),
             ToServer::Give { viewer, rendition } => seat.give(viewer, rendition),
-            ToServer::CanControl => seat.can_control(),
+            ToServer::CanControl => {
+                self.newer = true;
+                seat.can_control();
+                if let Some(spotify) = shared.music.as_ref().and_then(Music::spotify) {
+                    let setup = ToClient::MusicSetup { has: spotify.has(), wanted: false };
+                    self.outbox.tell(&setup).await?;
+                }
+            }
             ToServer::Lend(to) => self.settle(seat.lend(to)).await?,
             ToServer::SetPicture(picture) => {
                 if let Err(why) = shared.set_picture(seat.user().id, picture).await {
@@ -331,6 +357,23 @@ impl Session<'_> {
                 let done = shared.rename_bot(&seat.user(), bot, &name).await;
                 self.settle(done).await?;
             }
+            ToServer::Rename(name) => {
+                let done = shared.rename(&seat.user(), &name).await;
+                self.settle(done).await?;
+            }
+            ToServer::Kick(user) => {
+                let done = shared.remove_user(&seat.user(), user, Status::Kicked).await;
+                self.settle(done).await?;
+            }
+            ToServer::Ban { user, banned } => {
+                let done = match banned {
+                    true => shared.remove_user(&seat.user(), user, Status::Banned).await,
+                    false => shared.unban(&seat.user(), user).await,
+                };
+                self.settle(done).await?;
+                self.tell_bans(seat, shared).await?;
+            }
+            ToServer::GetBans => self.tell_bans(seat, shared).await?,
             ToServer::SetAdmin { user, admin } => {
                 let done = shared.set_admin(&seat.user(), user, admin).await;
                 self.settle(done).await?;
@@ -384,6 +427,7 @@ impl Session<'_> {
                     music.enqueue(seat.id, seat.user(), &uri, next);
                 }
             }
+            ToServer::SetUpMusic(step) => self.set_up_music(step, seat, shared).await?,
             ToServer::Control(control) => {
                 if let Some(music) = &shared.music {
                     music.control(seat.id, seat.user(), control);
@@ -401,6 +445,53 @@ impl Session<'_> {
     async fn arrange(&mut self, seat: &Seat<'_>, shared: &Shared, change: Arrange) -> Result<()> {
         let done = shared.arrange(&seat.user(), change).await;
         self.settle(done).await
+    }
+
+    /// An admin sets up what the bot plays music with.
+    async fn set_up_music(&mut self, step: SetUpMusic, seat: &Seat<'_>, shared: &Shared) -> Result<()> {
+        let by = seat.user();
+        let spotify = shared.music.as_ref().and_then(Music::spotify);
+        let Some(spotify) = spotify.filter(|_| by.role >= Role::Admin).cloned() else {
+            return self.settle(Err(Refusal::NotAllowed)).await;
+        };
+        let login = match &step {
+            SetUpMusic::Begin => {
+                let (login, page) = LogIn::begin();
+                self.login = Some(login);
+                return self.outbox.tell(&ToClient::SpotifyPage(page)).await;
+            }
+            SetUpMusic::Finish { .. } => self.login.take(),
+            _ => None,
+        };
+        // It may take a while.
+        let mailbox = seat.mailbox();
+        tokio::spawn(async move {
+            let done = match (&step, login) {
+                (SetUpMusic::Finish { code }, Some(login)) => spotify.log_in(login, code).await,
+                (SetUpMusic::App { id, secret }, _) => spotify.set_app(id, secret).await,
+                (SetUpMusic::Forget, _) => spotify.forget().await,
+                _ => Err("Begin again, please.".into()),
+            };
+            if done.is_ok() {
+                info!("{} changed what the bot plays music with: {step:?}", by.name);
+            }
+            let _ = mailbox.send(ToClient::MusicSetUp(done));
+        });
+        Ok(())
+    }
+
+    /// Tells the owner who's banned.
+    async fn tell_bans(&mut self, seat: &Seat<'_>, shared: &Shared) -> Result<()> {
+        if seat.user().role < Role::Owner {
+            return self.settle(Err(Refusal::NotAllowed)).await;
+        }
+        match shared.db.banned().await {
+            Ok(bans) => self.outbox.tell(&ToClient::Bans(bans)).await,
+            Err(e) => {
+                error!("can't read who's banned: {e:#}");
+                self.settle(Err(Refusal::ServerError)).await
+            }
+        }
     }
 
     /// Tells the client if what it asked for wasn't done.

@@ -76,6 +76,7 @@ impl People {
             online: person.online,
             bot: person.user.bot,
             doing: "".into(),
+            nickname: "".into(),
             role: match person.user.role {
                 Role::Member => 0,
                 Role::Admin => 1,
@@ -101,8 +102,20 @@ impl People {
         }
     }
 
-    /// Brings the rows up to date.
-    pub fn show(&self, rooms: &Rooms, pictures: &mut Pictures, light: bool, playing: &str) {
+    /// Someone isn't on the server anymore.
+    pub fn gone(&mut self, user: UserId) {
+        self.people.retain(|person| person.user.id != user);
+    }
+
+    /// Brings the rows up to date, with what the user calls some of them.
+    pub fn show(
+        &self,
+        rooms: &Rooms,
+        pictures: &mut Pictures,
+        light: bool,
+        playing: &str,
+        nicknames: &HashMap<UserId, String>,
+    ) {
         let mut rows = Vec::new();
         type Belongs = fn(&User) -> bool;
         // People by their role, then the bots under their own heading.
@@ -139,6 +152,7 @@ impl People {
                 };
                 rows.push(CrowdRow {
                     doing: doing.into(),
+                    nickname: nicknames.get(&person.user.id).map_or("", String::as_str).into(),
                     ..self.row(person, pictures, CROWD, light)
                 });
             }
@@ -180,7 +194,7 @@ mod tests {
         let mut crowd = People::new(vec![
             person(1, "zed", Role::Member, false),
             person(2, "amy", Role::Member, true),
-            person(3, "Grook", Role::Owner, true),
+            person(3, "Robin", Role::Owner, true),
             person(4, "max", Role::Admin, true),
         ]);
         crowd.changed(&person(5, "new", Role::Member, true).user);
@@ -189,7 +203,8 @@ mod tests {
         crowd.changed(&bot.user);
         let pictures = Rc::new(RefCell::new(Pictures::new(None)));
         let rooms = Rooms::new(SessionId(1), Vec::new(), pictures.clone());
-        crowd.show(&rooms, &mut pictures.borrow_mut(), false, "");
+        let nicknames = HashMap::from([(UserId(2), "Amelia".to_owned())]);
+        crowd.show(&rooms, &mut pictures.borrow_mut(), false, "", &nicknames);
         let shown: Vec<String> = crowd
             .rows
             .iter()
@@ -200,9 +215,13 @@ mod tests {
             .collect();
         assert_eq!(
             shown,
-            ["OWNER", "Grook", "ADMINS — 1/1", "max", "MEMBERS — 2/3", "amy", "new", "zed", "BOTS — 1/1", "kun-bot"]
+            ["OWNER", "Robin", "ADMINS — 1/1", "max", "MEMBERS — 2/3", "amy", "new", "zed", "BOTS — 1/1", "kun-bot"]
         );
         assert_eq!(crowd.names().get(&UserId(4)).map(String::as_str), Some("max"));
+        let called: Vec<_> = crowd.rows.iter().filter(|row| !row.nickname.is_empty()).map(|row| row.user).collect();
+        assert_eq!(called, [2]);
+        crowd.gone(UserId(1));
+        assert!(crowd.get(UserId(1)).is_none());
     }
 
     #[test]

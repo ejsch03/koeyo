@@ -19,8 +19,13 @@ Messages may have up to 10 files of up to 25 MB each, which the server keeps in 
 Pictures, GIFs among them, show in the channel; other files are saved from it. A screenshot is
 pasted like text. The GIF button next to the box finds GIFs at [KLIPY](https://klipy.com), with
 the server's key in `KOEYO_KLIPY_KEY` (free, from partner.klipy.com); there are none without one.
-Right-clicking a message replies to it, reacts to it with an emoji, or deletes it, if it's one's
-own or one is an admin.
+GIFs only move while at least a third of them is on the screen, and koeyo is.
+
+Right-clicking a message reacts to it (the four emoji that one reacts with most are right there),
+replies to it, copies it, edits it if it's one's own, or deletes it, if it's one's own or one is an
+admin. The up arrow in an empty box edits one's last message, too. Others see that a message was
+edited if that was later than 15 seconds after it was posted. `@name` notifies someone and stands
+out. Esc goes to the newest message.
 
 Once someone has logged in, the client logs in again by itself with a token that the server
 gave it, until they log out. The server's address and fingerprint show only when asked for, so
@@ -30,13 +35,28 @@ that a shared screen doesn't give them away.
 
 The server's owner is the account named in `KOEYO_OWNER`, which they make like anyone else.
 They name the server, give it and the music bot their pictures (click the server's name), rename
-the bot (there, or by clicking it), and make others admins (click someone). Admins add, rename,
-arrange and remove categories and channels (right-click one, or "Add a category" under them, or
-drag one where it should be, into another category too), delete any message, and disconnect
-anyone from voice, the bot too. The list on the right shows who's what, the bots last.
+the bot (there, or by clicking it), make others admins, and kick or ban them (click someone).
+Admins add, rename and remove categories and channels (right-click one, or "Add a category" under
+them), arrange them (drag one where it should be, into another category too), delete any message,
+disconnect anyone from voice, the bot too, and log the bot in to Spotify. The list on the right
+shows who's what, the bots last.
 
-Each chooses a look for themselves, among koeyo's own, Squint's and a few very dark ones,
-one of them black for OLED screens.
+- **Kicked** means logged out everywhere, and off the list; their messages stay. They may come back
+  by making an account again, which takes the sign-up password: by the same name and with their old
+  password, it's the account that they had.
+- **Banned** means that the account can't come back until the owner unbans it, where the server's
+  settings are. Someone who knows the sign-up password could still make an account with another
+  name, so change that too.
+
+What each does for themselves, which nobody else sees:
+
+- **Nicknames** for others, which show beside their names in the list on the right.
+- **Muting a channel** (right-click it): it's gray, and never looks unread.
+- **A look**, among koeyo's own, Squint's and a few very dark ones, one of them black for OLED
+  screens, and how strong its colors are.
+
+Everyone may change their own name and picture, by clicking their picture in the corner at the
+bottom left.
 
 ## Voice
 
@@ -136,16 +156,20 @@ its name, `/play /folder` all those in a folder. The pictures for `/w` are in `w
 `KOEYO_PICTURES_TITLE` is what they're called.
 
 It plays from a Spotify Premium account, with [librespot](https://github.com/librespot-org/librespot).
-The server finds the account in `spotify/credentials.json` in its data folder, as librespot
-keeps it (librespot's `--cache` folder, after logging in once), and there's no bot without it.
+koeyo comes with none: whoever runs a server brings their own. As long as there's none, clicking the
+bot or asking it for a song has koeyo offer an admin to log in, on Spotify's own page in their
+browser. koeyo never sees the password. The server gets what librespot needs to play with, and
+keeps that in `spotify/credentials.json` in its data folder, which only it can read. (A file that
+librespot made itself works there too.) `--no-bot`, or `KOEYO_NO_BOT=true`, goes without the bot.
+
 Links to other music services are turned into Spotify's by [MusicLink](https://musiclink.one), with
 the key in `KOEYO_MUSICLINK_KEY`; without one, the bot only takes Spotify's links.
 `KOEYO_BOT_NAME` is what the bot is called when its account is made (`kun-bot` unless it's set);
 the owner may rename it later. Who queued the song that plays may also click along its bar in the
 music channel to jump there, and whoever is in the bot's voice channel may drag the songs that are
-next into another order. Finding more than
-songs in the music channel takes a Spotify app (developer.spotify.com): its id and secret,
-`{"client_id": "…", "client_secret": "…"}`, in `spotify/app.json` there.
+next into another order. Finding more than songs in the music channel takes a Spotify app, which is
+free ([developer.spotify.com](https://developer.spotify.com/dashboard)): an admin enters its ID and
+secret where they log the bot in, under "Better search". They're kept in `spotify/app.json` there.
 
 ## Running it
 
@@ -208,12 +232,10 @@ has little to do: ten at 20 Mbit/s each took 18 % of one core of an ARM server.
 `sudo cat /etc/koeyo/server.env` shows the sign-up password, for those who may have an account.
 To change it, edit that file and restart the server. Accounts that exist aren't affected.
 
-For the owner, the GIFs and the music bot:
+For the owner, the GIFs, and the bot's links and files (it's logged in to Spotify from the app):
 
 ```sh
 printf '%s\n' KOEYO_OWNER=… KOEYO_KLIPY_KEY=… KOEYO_MUSICLINK_KEY=… | sudo tee -a /etc/koeyo/server.env > /dev/null
-sudo install -d -o koeyo -m 700 /var/lib/koeyo/spotify
-sudo install -o koeyo -m 600 credentials.json app.json /var/lib/koeyo/spotify/
 sudo cp -r media w /var/lib/koeyo/ && sudo chown -R koeyo: /var/lib/koeyo/media /var/lib/koeyo/w
 sudo systemctl restart koeyo-server
 ```

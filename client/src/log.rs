@@ -1,14 +1,17 @@
 //! The messages of a channel, and how they show.
 
 use crate::{
-    FileRow, MessageRow, ReactionRow,
+    FileRow, MessageRow, ReactionRow, Span,
     media::{self, Key, Media},
     pictures::{AUTHOR, CARD, Pictures, SMALL},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use koeyo_common::proto::{Message, MessageId, Reaction, Tone, User, UserId};
+use koeyo_common::proto::{Message, MessageId, Reaction, Tone, User, UserId, snippet};
 use slint::{Color, ModelRc, SharedString, StyledText, VecModel};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+};
 
 /// Messages of one author in a row go under one name, unless this long passes in between.
 const GROUP_MS: i64 = 5 * 60 * 1000;
@@ -22,6 +25,8 @@ const COLORS: [u32; 8] = [
 #[derive(Default)]
 pub struct Log {
     messages: BTreeMap<MessageId, Message>,
+    /// Those that show that they were edited.
+    edited: HashSet<MessageId>,
     /// Whether the server has older ones; not known until it's loaded.
     more: Option<bool>,
     /// Whether the server was asked for some.
@@ -101,6 +106,38 @@ impl Log {
         }
     }
 
+    /// Someone changed what a message says. Whether it's here, or an answer to it.
+    pub fn edited(&mut self, id: MessageId, body: &str, shows: bool) -> bool {
+        let mut here = false;
+        if let Some(message) = self.messages.get_mut(&id) {
+            message.body = body.to_owned();
+            here = true;
+        }
+        for reply in self.messages.values_mut().filter_map(|m| m.reply.as_mut()).filter(|r| r.id == id) {
+            reply.snippet = snippet(body);
+            here = true;
+        }
+        if shows {
+            self.edited.insert(id);
+        }
+        here
+    }
+
+    /// Those show that they were edited.
+    pub fn were_edited(&mut self, messages: Vec<MessageId>) {
+        self.edited.extend(messages);
+    }
+
+    /// The last message that someone wrote.
+    pub fn last_of(&self, author: UserId) -> Option<&Message> {
+        self.messages.values().rev().find(|m| m.author.id == author)
+    }
+
+    /// Where a message is among the others.
+    pub fn place(&self, id: MessageId) -> Option<usize> {
+        self.messages.keys().position(|key| *key == id)
+    }
+
     /// A message was removed. Whether it was here.
     pub fn deleted(&mut self, id: MessageId) -> bool {
         self.messages.remove(&id).is_some()
@@ -129,13 +166,20 @@ impl Log {
     pub fn rows(&self, shown: &mut Shown) -> Vec<MessageRow> {
         let before = [None].into_iter().chain(self.messages.values().map(Some));
         let messages = self.messages.values().zip(before);
-        messages.map(|(m, before)| row(m, before, shown)).collect()
+        messages.map(|(m, before)| self.row(m, before, shown)).collect()
     }
 
     /// The last of [`Log::rows`].
     pub fn last_row(&self, shown: &mut Shown) -> Option<MessageRow> {
         let mut newest = self.messages.values().rev();
-        Some(row(newest.next()?, newest.next(), shown))
+        Some(self.row(newest.next()?, newest.next(), shown))
+    }
+
+    fn row(&self, message: &Message, before: Option<&Message>, shown: &mut Shown) -> MessageRow {
+        MessageRow {
+            edited: self.edited.contains(&message.id),
+            ..row(message, before, shown)
+        }
     }
 
     /// Someone's name or picture changed. Whether they posted any of these, or are in them.
@@ -185,7 +229,12 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
     let (asked_initial, asked_color) = asked.map(|a| looks(&a.by)).unwrap_or_default();
     let card = message.card.as_ref();
     let lines = card.map(|c| c.lines.join("\n")).unwrap_or_default();
+    let named = mentioned(&message.body, shown.names);
     MessageRow {
+        edited: false,
+        can_edit: mine && card.is_none(),
+        mentions: spans(&message.body, &named),
+        bare: if named.is_empty() { StyledText::default() } else { markdown(&message.body) },
         id: message.id.0 as i32,
         author: message.author.name.as_str().into(),
         initial,
@@ -196,7 +245,7 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
         clock: when.clock.into(),
         day: if new_day { when.day.into() } else { "".into() },
         first,
-        text: styled(&message.body, shown),
+        text: styled(&message.body, &named, shown),
         // (A card says it better, for those who can show one.)
         has_text: !message.body.is_empty() && message.card.is_none(),
         can_delete: mine || shown.admin,
@@ -224,16 +273,24 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
         card_lines: markdown(&lines),
         card_has_lines: !lines.is_empty(),
         card_footer: card.map_or("", |c| c.footer.as_str()).into(),
-        files: ModelRc::new(VecModel::from(
-            message.files.iter().map(|f| file_row(f, shown)).collect::<Vec<_>>(),
-        )),
-        reactions: ModelRc::new(VecModel::from(
-            message
-                .reactions
-                .iter()
-                .map(|r| reaction_row(r, shown))
-                .collect::<Vec<_>>(),
-        )),
+        // (What a card comes with is in it.)
+        card_files: model(match card.is_some() {
+            true => message.files.iter().map(|f| file_row(f, shown)).collect(),
+            false => Vec::new(),
+        }),
+        files: model(match card.is_some() {
+            true => Vec::new(),
+            false => message.files.iter().map(|f| file_row(f, shown)).collect(),
+        }),
+        reactions: model(message.reactions.iter().map(|r| reaction_row(r, shown)).collect()),
+    }
+}
+
+/// (Nothing is the same as nothing, so that rows without any are the same too.)
+fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
+    match rows.is_empty() {
+        true => ModelRc::default(),
+        false => ModelRc::new(VecModel::from(rows)),
     }
 }
 
@@ -243,53 +300,91 @@ fn markdown(text: &str) -> StyledText {
 }
 
 /// What a message says, with the names of those it mentions standing out.
-fn styled(body: &str, shown: &Shown) -> StyledText {
-    match marked(body, shown.names, &shown.accent) {
-        Some(marked) => StyledText::from_markdown(&marked).unwrap_or_else(|_| markdown(body)),
-        None => markdown(body),
+fn styled(body: &str, named: &[Range<usize>], shown: &Shown) -> StyledText {
+    match named {
+        [] => markdown(body),
+        _ => StyledText::from_markdown(&marked(body, named, &shown.accent)).unwrap_or_else(|_| markdown(body)),
     }
 }
 
-/// The body with each `@name` of someone known in this color, except in code and links;
-/// `None` if it mentions nobody.
-fn marked(body: &str, names: &HashMap<UserId, String>, color: &str) -> Option<String> {
+/// The body with each mention in this color.
+fn marked(body: &str, named: &[Range<usize>], color: &str) -> String {
+    with_each(body, named, |name| format!("<font color=\"{color}\">{name}</font>"))
+}
+
+/// The body with something else for each mention.
+fn with_each(body: &str, named: &[Range<usize>], change: impl Fn(&str) -> String) -> String {
+    let (mut out, mut from) = (String::with_capacity(body.len() + 64 * named.len()), 0);
+    for at in named {
+        out.push_str(&body[from..at.start]);
+        out.push_str(&change(&body[at.clone()]));
+        from = at.end;
+    }
+    out.push_str(&body[from..]);
+    out
+}
+
+/// Where the mentions are in a message as it shows, without the marks of Markdown.
+fn spans(body: &str, named: &[Range<usize>]) -> ModelRc<Span> {
+    if named.is_empty() {
+        return ModelRc::default();
+    }
+    // Something in each that nobody types tells where it ends up.
+    const HERE: char = '\u{e000}';
+    let told = with_each(body, named, |name| format!("@{HERE}{}", &name[1..]));
+    let told = markdown(&told);
+    let told = i_slint_core::styled_text::get_raw_text(&told);
+    let here = told.match_indices(['@', HERE]).filter(|(_, c)| c.starts_with(HERE)).map(|(at, _)| at);
+    let span = |(i, (at, name)): (usize, (usize, &Range<usize>))| {
+        let from = at - '@'.len_utf8() - i * HERE.len_utf8();
+        Span { from: from as i32, to: (from + name.len()) as i32 }
+    };
+    ModelRc::new(VecModel::from(here.zip(named).enumerate().map(span).collect::<Vec<_>>()))
+}
+
+/// Where mentions are in what's being typed.
+pub fn typed_spans(typed: &str, names: &HashMap<UserId, String>) -> Vec<Span> {
+    let span = |at: Range<usize>| Span { from: at.start as i32, to: at.end as i32 };
+    mentioned(typed, names).into_iter().map(span).collect()
+}
+
+/// Where a message has the `@name` of someone known, except in code and links.
+fn mentioned(body: &str, names: &HashMap<UserId, String>) -> Vec<Range<usize>> {
     if !body.contains('@') {
-        return None;
+        return Vec::new();
     }
     let mut names: Vec<&str> = names.values().map(String::as_str).collect();
     // The longest first: a name can start another.
     names.sort_by_key(|name| std::cmp::Reverse(name.len()));
-    let (mut out, mut rest) = (String::with_capacity(body.len() + 64), body);
-    let (mut code, mut depth, mut any) = (false, 0, false);
+    let (mut found, mut at) = (Vec::new(), 0);
+    let (mut code, mut depth) = (false, 0);
     let mut before: Option<char> = None;
-    while let Some(c) = rest.chars().next() {
+    while let Some(c) = body[at..].chars().next() {
         match c {
             '`' => code = !code,
             '[' | '(' if !code => depth += 1,
             ']' | ')' if !code => depth -= 1,
             // (Not in an address, nor in a link's.)
             '@' if !code && depth <= 0 && may_mention(before) => {
-                let after = &rest[1..];
+                let after = &body[at + 1..];
                 let named = names.iter().find(|name| {
                     let same = after.get(..name.len()).is_some_and(|it| it.eq_ignore_ascii_case(name));
                     same && after[name.len()..].chars().next().is_none_or(|n| !n.is_alphanumeric() && n != '_')
                 });
                 if let Some(name) = named {
-                    let written = &after[..name.len()];
-                    out.push_str(&format!("<font color=\"{color}\">@{written}</font>"));
-                    rest = &after[name.len()..];
-                    before = written.chars().last();
-                    any = true;
+                    let end = at + 1 + name.len();
+                    found.push(at..end);
+                    before = body[..end].chars().next_back();
+                    at = end;
                     continue;
                 }
             }
             _ => {}
         }
-        out.push(c);
         before = Some(c);
-        rest = &rest[c.len_utf8()..];
+        at += c.len_utf8();
     }
-    any.then_some(out)
+    found
 }
 
 /// Whether an `@` after that character starts a mention: not in an address, nor in a link's.
@@ -628,7 +723,10 @@ mod tests {
     #[test]
     fn mentioned_names_stand_out() {
         let names = HashMap::from([(UserId(1), "Zoe".to_owned()), (UserId(2), "Zoe.b".to_owned())]);
-        let mark = |body| marked(body, &names, "#123456");
+        let mark = |body| {
+            let named = mentioned(body, &names);
+            (!named.is_empty()).then(|| marked(body, &named, "#123456"))
+        };
         let zoe = |name: &str| format!("<font color=\"#123456\">@{name}</font>");
         assert_eq!(mark("hi @zoe!"), Some(format!("hi {}!", zoe("zoe"))));
         assert_eq!(mark("@Zoe.b and @Zoe."), Some(format!("{} and {}.", zoe("Zoe.b"), zoe("Zoe"))));
@@ -639,6 +737,36 @@ mod tests {
         for body in ["hi @Zoe", "**@Zoe**", "*hey @Zoe*, `code` and [a link](https://x.y)"] {
             assert!(StyledText::from_markdown(&mark(body).unwrap()).is_ok(), "{body}");
         }
+        // Where they are once it shows.
+        let shown = |body: &str| {
+            let spans = spans(body, &mentioned(body, &names));
+            let text = markdown(body);
+            let text = i_slint_core::styled_text::get_raw_text(&text).into_owned();
+            let span = |span: Span| text[span.from as usize..span.to as usize].to_owned();
+            slint::Model::iter(&spans).map(span).collect::<Vec<_>>()
+        };
+        assert_eq!(shown("**hé** *@Zoe*, `code` and\n\n@zoe.b: @ZOE."), ["@Zoe", "@zoe.b", "@ZOE"]);
+        assert_eq!(shown("no @one"), [""; 0]);
+    }
+
+    #[test]
+    fn edited_messages_say_so() {
+        let mut log = Log::default();
+        let me = user(1, "zoë");
+        log.posted(message(1, 1, 0));
+        let mut answer = message(2, 2, 1000);
+        answer.author = user(2, "max");
+        answer.reply = Some(Reply { id: MessageId(1), author: Some(me.clone()), snippet: "1".into() });
+        log.posted(answer);
+        assert!(log.edited(MessageId(1), "one", false));
+        let shown = rows(&log, &me);
+        assert!(shown[0].can_edit && !shown[0].edited && !shown[1].can_edit);
+        assert_eq!(shown[1].reply_text, "one");
+        assert!(log.edited(MessageId(1), "uno", true));
+        assert!(rows(&log, &me)[0].edited);
+        assert!(!log.edited(MessageId(9), "", true));
+        assert_eq!(log.last_of(UserId(1)).map(|m| m.body.as_str()), Some("uno"));
+        assert_eq!((log.place(MessageId(2)), log.place(MessageId(9))), (Some(1), None));
     }
 
     #[test]

@@ -17,10 +17,10 @@ const FOUND: usize = 10;
 const COVER_FOR: Duration = Duration::from_secs(4);
 
 /// What Spotify knows an app by: from its developer dashboard.
-#[derive(serde::Deserialize)]
-struct App {
-    client_id: String,
-    client_secret: String,
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct App {
+    pub client_id: String,
+    pub client_secret: String,
 }
 
 pub struct Web {
@@ -33,7 +33,10 @@ pub struct Web {
 impl Web {
     /// Reads `{"client_id": …, "client_secret": …}` from a file.
     pub fn from_file(path: &Path) -> anyhow::Result<Self> {
-        let app = serde_json::from_slice(&std::fs::read(path)?)?;
+        Self::new(serde_json::from_slice(&std::fs::read(path)?)?)
+    }
+
+    pub fn new(app: App) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
         Ok(Self {
             app,
@@ -42,20 +45,36 @@ impl Web {
         })
     }
 
+    pub fn app(&self) -> &App {
+        &self.app
+    }
+
+    /// Whether Spotify knows the app. What's wrong, if it doesn't.
+    pub async fn check(&self) -> Result<(), Sorry> {
+        match self.ask_for_token().await.map_err(unreachable_spotify)?.status() {
+            status if status.is_client_error() => {
+                Err(Sorry("Spotify doesn't know that app. Check its ID and its secret.".into()))
+            }
+            _ => self.token().await.map(drop),
+        }
+    }
+
+    async fn ask_for_token(&self) -> reqwest::Result<reqwest::Response> {
+        self.http
+            .post("https://accounts.spotify.com/api/token")
+            .basic_auth(&self.app.client_id, Some(&self.app.client_secret))
+            .form(&[("grant_type", "client_credentials")])
+            .send()
+            .await
+    }
+
     async fn token(&self) -> Result<String, Sorry> {
         if let Some((token, until)) = &*self.token.lock().unwrap()
             && Instant::now() < *until
         {
             return Ok(token.clone());
         }
-        let answer = self
-            .http
-            .post("https://accounts.spotify.com/api/token")
-            .basic_auth(&self.app.client_id, Some(&self.app.client_secret))
-            .form(&[("grant_type", "client_credentials")])
-            .send()
-            .await
-            .and_then(|answer| answer.error_for_status());
+        let answer = self.ask_for_token().await.and_then(|answer| answer.error_for_status());
         let answer: Value = match answer {
             Ok(answer) => json(answer).await.map_err(unreachable_spotify)?,
             Err(e) => return Err(unreachable_spotify(e)),

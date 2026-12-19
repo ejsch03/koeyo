@@ -1,11 +1,12 @@
 //! Accounts: making them, and logging in to them.
 
-use crate::Db;
+use crate::{Db, db::Status};
 use anyhow::{Result, anyhow};
 use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
+use crate::db::Account;
 use koeyo_common::proto::*;
 use std::{
     collections::HashMap,
@@ -76,10 +77,40 @@ impl Auth {
         if !bool::from(given.ct_eq(expected.as_bytes())) {
             return Ok(Err(Refusal::WrongSignUpPassword));
         }
-        let hashed = self.hash(move || hash(&password)).await??;
-        let owns = self.owner.as_deref().is_some_and(|owner| owner.eq_ignore_ascii_case(&name));
-        let role = if owns { Role::Owner } else { Role::Member };
-        Ok(db.add_user(&name, &hashed, role).await?.ok_or(Refusal::NameTaken))
+        let typed = password.clone();
+        let hashed = self.hash(move || hash(&typed)).await??;
+        // (The owner may have another name by now, which makes nobody else the owner.)
+        let role = match self.is_for_owner(&name) {
+            true if db.has_owner().await? => return Ok(Err(Refusal::NameTaken)),
+            true => Role::Owner,
+            false => Role::Member,
+        };
+        match db.add_user(&name, &hashed, role).await? {
+            Some(user) => Ok(Ok(user)),
+            None => self.come_back(db, &name, password).await,
+        }
+    }
+
+    /// Whether this is the name that the server's settings give for the owner.
+    pub fn is_for_owner(&self, name: &str) -> bool {
+        let owner = self.owner.as_deref().map(str::to_lowercase);
+        owner.is_some_and(|owner| owner == name.to_lowercase())
+    }
+
+    /// Someone who was kicked signs up again: with the password they had, it's their account.
+    async fn come_back(&self, db: &Db, name: &str, password: String) -> Result<Result<User, Refusal>> {
+        let gone = db.account(name).await?.filter(|account| account.status != Status::Member);
+        let Some(Account { user, password: expected, status }) = gone else {
+            return Ok(Err(Refusal::NameTaken));
+        };
+        if !self.hash(move || verify(&password, &expected)).await?? {
+            return Ok(Err(Refusal::NameTaken));
+        }
+        if status == Status::Banned {
+            return Ok(Err(Refusal::NotAllowed));
+        }
+        db.take_back(user.id).await?;
+        Ok(Ok(user))
     }
 
     pub async fn log_in(
@@ -97,18 +128,22 @@ impl Auth {
             return Ok(Err(Refusal::TooManyAttempts));
         }
         let (user, expected) = match db.account(&name).await? {
-            Some(account) => (Some(account.user), account.password),
+            Some(account) => (Some((account.user, account.status)), account.password),
             // It takes as long as with a user, so that doesn't tell who has an account.
             None => (None, NOBODY.clone()),
         };
         let right = self.hash(move || verify(&password, &expected)).await??;
-        match user.filter(|_| right) {
-            Some(user) => {
-                self.attempts.lock().unwrap().forgive(from);
-                Ok(Ok(user))
-            }
-            None => Ok(Err(Refusal::WrongLogin)),
-        }
+        let Some((user, status)) = user.filter(|_| right) else {
+            return Ok(Err(Refusal::WrongLogin));
+        };
+        self.attempts.lock().unwrap().forgive(from);
+        Ok(match status {
+            Status::Member => Ok(user),
+            // They have to sign up again, which takes the sign-up password. (Apps read it like
+            // that: there's no other refusal that all of them know.)
+            Status::Kicked => Err(Refusal::WrongSignUpPassword),
+            Status::Banned => Err(Refusal::NotAllowed),
+        })
     }
 
     /// Logs in with a token that was given before.
