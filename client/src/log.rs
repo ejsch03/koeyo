@@ -478,7 +478,7 @@ mod tests {
 
     fn rows(log: &Log, me: &User) -> Vec<MessageRow> {
         let (sender, _) = tokio::sync::mpsc::unbounded_channel();
-        let mut media = Media::new(sender);
+        let mut media = Media::new(sender, || ());
         let mut pictures = Pictures::new(None);
         let names = HashMap::from([(UserId(2), "max".to_owned())]);
         let mut shown = Shown {

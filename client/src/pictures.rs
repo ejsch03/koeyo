@@ -26,6 +26,9 @@ pub const SIDE: u32 = 256;
 /// The largest file that's taken for a picture to choose.
 const MOST_CHOSEN: u64 = 64 << 20;
 
+/// How many are kept as they're decoded, which takes far more memory than as they show.
+const RECENT: usize = 8;
+
 /// What shows through where a picture that's put into a JPEG is see-through: the window.
 const BACKGROUND: [u8; 3] = [0x1b, 0x1d, 0x25];
 
@@ -99,22 +102,28 @@ pub const LARGE: Shape = Shape {
 pub struct Pictures {
     /// Where they're kept, if they are.
     folder: Option<PathBuf>,
-    /// Those that are here, or that can't be shown.
-    known: HashMap<PictureId, Option<RgbaImage>>,
+    /// Those that can't be shown, or aren't there.
+    broken: HashSet<PictureId>,
+    /// Those that couldn't be kept on disk.
+    unkept: HashMap<PictureId, Vec<u8>>,
+    /// Some as they're decoded, the last one last: most show at more than one size.
+    recent: Vec<(PictureId, RgbaImage)>,
     /// Those to ask the server for, and those that it was asked for.
     wanted: Vec<PictureId>,
     asked: HashSet<PictureId>,
     /// As they show, by pixels wide and corner.
     shown: HashMap<(PictureId, u32, u32), Image>,
     /// Physical pixels to each logical one.
-    pub scale: f32,
+    scale: f32,
 }
 
 impl Pictures {
     pub fn new(folder: Option<PathBuf>) -> Self {
         Self {
             folder,
-            known: HashMap::new(),
+            broken: HashSet::new(),
+            unkept: HashMap::new(),
+            recent: Vec::new(),
             wanted: Vec::new(),
             asked: HashSet::new(),
             shown: HashMap::new(),
@@ -141,18 +150,53 @@ impl Pictures {
         image
     }
 
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// The window shows this many physical pixels to each logical one now.
+    pub fn set_scale(&mut self, scale: f32) {
+        if self.scale != scale {
+            self.scale = scale;
+            self.shown.clear();
+        }
+    }
+
     fn picture(&mut self, id: PictureId) -> Option<&RgbaImage> {
-        if !self.known.contains_key(&id) {
-            let Some(content) = self.read(id) else {
+        if self.broken.contains(&id) {
+            return None;
+        }
+        if let Some(at) = self.recent.iter().position(|(recent, _)| *recent == id) {
+            let picture = self.recent.remove(at);
+            self.recent.push(picture);
+        } else {
+            let Some(content) = self.unkept.get(&id).cloned().or_else(|| self.read(id)) else {
                 if self.asked.insert(id) {
                     self.wanted.push(id);
                 }
                 return None;
             };
-            let decoded = decode(&content);
-            self.known.insert(id, decoded.ok());
+            self.decode(id, &content);
         }
-        self.known.get(&id)?.as_ref()
+        self.recent.last().filter(|(recent, _)| *recent == id).map(|(_, picture)| picture)
+    }
+
+    /// Whether it can be shown.
+    fn decode(&mut self, id: PictureId, content: &[u8]) -> bool {
+        match decode(content) {
+            Ok(picture) => {
+                if self.recent.len() >= RECENT {
+                    self.recent.remove(0);
+                }
+                self.recent.push((id, picture));
+                true
+            }
+            Err(e) => {
+                warn!("a picture can't be shown: {e:#}");
+                self.broken.insert(id);
+                false
+            }
+        }
     }
 
     /// The picture as it was kept, unless it's gone or broken.
@@ -169,28 +213,32 @@ impl Pictures {
     /// The server sent a picture, or said that there's no such one. Whether it's one to show.
     pub fn arrived(&mut self, id: PictureId, content: Option<Vec<u8>>) -> bool {
         let Some(content) = content.filter(|content| PictureId::of(content) == id) else {
-            self.known.insert(id, None);
+            self.broken.insert(id);
             return false;
         };
+        let mut kept = false;
         if let Some(folder) = &self.folder {
             // Written whole, or not at all, for another of these to read meanwhile.
             let (path, part) = (folder.join(id.to_string()), folder.join(format!("{id}.part")));
             let written = fs::create_dir_all(folder)
                 .and_then(|()| fs::write(&part, &content))
                 .and_then(|()| fs::rename(&part, &path));
+            kept = written.is_ok();
             if let Err(e) = written {
                 warn!("can't keep a picture in {}: {e}", folder.display());
             }
         }
-        let decoded = decode(&content).inspect_err(|e| warn!("a picture can't be shown: {e:#}"));
-        let shown = decoded.is_ok();
-        self.known.insert(id, decoded.ok());
+        self.broken.remove(&id);
+        let shown = self.decode(id, &content);
+        if shown && !kept {
+            self.unkept.insert(id, content);
+        }
         shown
     }
 
     /// Another server may have what this one didn't.
     pub fn start_over(&mut self) {
-        self.known.retain(|_, picture| picture.is_some());
+        self.broken.clear();
         self.asked.clear();
         self.wanted.clear();
     }
@@ -354,13 +402,14 @@ mod tests {
         let content = from_file(&stripes(300, 300, 255)).unwrap();
         let id = PictureId::of(&content);
         let mut pictures = Pictures::new(Some(folder.clone()));
-        pictures.scale = 1.5;
+        pictures.set_scale(1.5);
         assert_eq!(pictures.image(Some(id), MEMBER).size().width, 0);
         assert_eq!(pictures.image(Some(id), AUTHOR).size().width, 0);
         assert_eq!(pictures.wanted(), [id]);
         assert_eq!(pictures.wanted(), []);
         assert!(!pictures.arrived(id, Some(b"not it".to_vec())));
         assert!(pictures.arrived(id, Some(content.clone())));
+        assert!(pictures.unkept.is_empty());
         assert_eq!(pictures.image(Some(id), MEMBER).size().width, 36);
         assert_eq!(pictures.image(Some(id), AUTHOR).size().width, 57);
 
@@ -369,5 +418,17 @@ mod tests {
         assert_eq!(again.image(Some(id), BADGE).size().width, 30);
         assert_eq!(again.wanted(), []);
         let _ = fs::remove_dir_all(&folder);
+
+        // Without a folder too, also once others were decoded since.
+        let mut pictures = Pictures::new(None);
+        let many: Vec<_> = (0..RECENT as u32 + 2).map(|i| from_file(&stripes(30 + i, 30, 255)).unwrap()).collect();
+        for content in &many {
+            assert!(pictures.arrived(PictureId::of(content), Some(content.clone())));
+        }
+        assert_eq!(pictures.recent.len(), RECENT);
+        for content in &many {
+            assert_eq!(pictures.image(Some(PictureId::of(content)), BADGE).size().width, 30);
+        }
+        assert_eq!((pictures.recent.len(), pictures.wanted().len()), (RECENT, 0));
     }
 }

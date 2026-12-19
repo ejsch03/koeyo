@@ -24,7 +24,7 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 /// How large GIFs show in the picker.
-const GIF_TILE: (f32, f32) = (136.0, 104.0);
+const GIF_TILE: (f32, f32) = (137.0, 104.0);
 
 /// How large a file that's about to be sent shows.
 const THUMBNAIL: f32 = 48.0;
@@ -349,7 +349,7 @@ impl App {
         let physical = |(w, h): (f32, f32)| ((w * scale).round() as u32, (h * scale).round() as u32);
         let (large_w, large_h) = media::viewed_size(w, h, room);
         let small = self.media.slot(Key::File(id), physical(media::shown_size(w, h, media::MOST_SHOWN)));
-        let large = self.media.slot(Key::Large(id), physical((large_w, large_h)));
+        let large = self.media.large(id, physical((large_w, large_h)));
         let viewer = window.global::<Viewer>();
         viewer.set_file(id.0 as i32);
         viewer.set_name(name.into());
@@ -401,7 +401,7 @@ impl App {
     /// A file that's to be sent with the next message, which is sent already.
     fn attach_file(&mut self, name: String, content: Vec<u8>) {
         let window = self.window();
-        let scale = self.pictures.borrow().scale;
+        let scale = self.pictures.borrow().scale();
         let Some(chat) = &mut self.chat else { return };
         if chat.attachments.len() >= MAX_FILES {
             let most = format!("A message takes up to {MAX_FILES} files.");
@@ -440,8 +440,11 @@ impl App {
         let Some(i) = chat.attachments.iter().position(|a| a.tag as i32 == tag) else {
             return;
         };
-        chat.attachments.remove(i);
+        let attachment = chat.attachments.remove(i);
         chat.attachment_rows.remove(i);
+        if let Ok(slot) = usize::try_from(attachment.slot) {
+            self.media.forget(slot);
+        }
     }
 
     /// The server took a file, or didn't.
@@ -480,7 +483,7 @@ impl App {
 
     pub(super) fn found_gifs(&mut self, words: String, found: Result<Vec<Gif>, String>) {
         let window = self.window();
-        let scale = self.pictures.borrow().scale;
+        let scale = self.pictures.borrow().scale();
         let Some(chat) = &mut self.chat else { return };
         // The user typed more since.
         if words != chat.gif_words {

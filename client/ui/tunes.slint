@@ -1,7 +1,7 @@
 // Beside the music channel: what the bot plays, what's next, and Spotify to find more.
 
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Theme, Icon, Icons, SmallButton, Tip } from "parts.slint";
+import { Theme, Icon, Icons, Picture, SmallButton, Tip } from "parts.slint";
 
 export struct TuneRow {
     // A heading when it isn't empty.
@@ -120,12 +120,7 @@ component TuneItem inherits Rectangle {
                 border-radius: root.tune.kind == 3 ? 21px : 6px;
                 background: Theme.raised;
                 clip: true;
-                if root.tune.picture.width > 0: Image {
-                    width: 100%;
-                    height: 100%;
-                    source: root.tune.picture;
-                    image-fit: cover;
-                }
+                Picture { source: root.tune.picture; }
                 if root.tune.picture.width == 0: Icon {
                     icon: root.tune.kind == 3 ? Icons.people : Icons.music;
                     tint: Theme.faint;
@@ -288,12 +283,7 @@ component NowPlaying inherits Rectangle {
                 clip: true;
                 drop-shadow-blur: 10px;
                 drop-shadow-color: Theme.shadow;
-                if Tunes.playing.picture.width > 0: Image {
-                    width: 100%;
-                    height: 100%;
-                    source: Tunes.playing.picture;
-                    image-fit: cover;
-                }
+                Picture { source: Tunes.playing.picture; }
                 if Tunes.playing.picture.width == 0: Icon { icon: Icons.music; tint: Theme.faint; }
             }
             VerticalLayout {
@@ -560,12 +550,7 @@ export component TunesPanel inherits Rectangle {
                 clip: true;
                 drop-shadow-blur: 12px;
                 drop-shadow-color: Theme.shadow;
-                if Tunes.opened.picture.width > 0: Image {
-                    width: 100%;
-                    height: 100%;
-                    source: Tunes.opened.picture;
-                    image-fit: cover;
-                }
+                Picture { source: Tunes.opened.picture; }
             }
             VerticalLayout {
                 alignment: center;

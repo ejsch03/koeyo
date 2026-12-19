@@ -375,6 +375,28 @@ export component Field inherits VerticalLayout {
     }
 }
 
+// Pictures, made for where they show: the window doesn't smooth what it shrinks.
+export global Scale {
+    // As large as it shows. All of the picture is within that, or else it fills it.
+    pure callback fit(image, length, length, bool) -> image;
+}
+
+// A picture that fills the place it has, or all of which shows in it.
+export component Picture inherits Rectangle {
+    in property <image> source;
+    in property <bool> whole;
+    in property <string> name;
+
+    if root.source.width > 0: Image {
+        width: root.width;
+        height: root.height;
+        source: Scale.fit(root.source, root.width, root.height, root.whole);
+        image-fit: root.whole ? contain : cover;
+        accessible-role: image;
+        accessible-label: root.name;
+    }
+}
+
 // Someone's picture, or their initial on their color until there is one.
 export component Avatar inherits Rectangle {
     in property <image> picture;
@@ -392,7 +414,7 @@ export component Avatar inherits Rectangle {
     if root.picture.width > 0: Image {
         width: root.size;
         height: root.size;
-        source: root.picture;
+        source: Scale.fit(root.picture, root.size, root.size, false);
         image-fit: fill;
     }
     if root.picture.width == 0: Text {

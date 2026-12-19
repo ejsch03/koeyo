@@ -1,7 +1,7 @@
 import { CheckBox, ComboBox, ListView, Palette } from "std-widgets.slint";
 import { PersonPanel, PersonRow, PersonSize } from "person.slint";
 import { Lending, LiveBadge, Picker, SharingNote, SourceRow, StreamView, ViewerRow } from "screens.slint";
-import { Theme, Tips, TipBubble, Avatar, BotBadge, Divider, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, SmallButton, Tip } from "parts.slint";
+import { Theme, Tips, TipBubble, Avatar, BotBadge, Divider, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, Scale, SmallButton, Tip } from "parts.slint";
 import { Talk, Named, Emoji, MessageRow, CommandRow, Composer, MessageItem, PictureViewer, Viewer } from "chat.slint";
 import { Places, PlaceItem, PlaceRow, MemberRow, CategoryChoice } from "places.slint";
 import { Crowd, CrowdList, CrowdRow } from "crowd.slint";
@@ -9,7 +9,7 @@ import { Tunes, TunesPanel, TuneRow, NowPlayingCard } from "tunes.slint";
 import { Hub, Ask, AskDialog, LooksPanel, LookRow, ServerPanel, Updates } from "hub.slint";
 
 export { Tray } from "tray.slint";
-export { Theme, Tips, Talk, Emoji, Places, Crowd, Tunes, Hub, Ask, Viewer, Updates, Lending, ViewerRow }
+export { Theme, Tips, Scale, Talk, Emoji, Places, Crowd, Tunes, Hub, Ask, Viewer, Updates, Lending, ViewerRow }
 
 export enum Page { form, chat }
 
@@ -115,7 +115,7 @@ component Form inherits Rectangle {
                 HorizontalLayout {
                     spacing: 12px;
                     alignment: start;
-                    if root.logo.width > 0: Image { width: 40px; height: 40px; source: root.logo; }
+                    if root.logo.width > 0: Image { width: 40px; height: 40px; source: Scale.fit(root.logo, 40px, 40px, false); }
                     Text { text: "koeyo"; color: Theme.text; font-size: 28px; font-weight: 700; vertical-alignment: center; }
                 }
                 Text {

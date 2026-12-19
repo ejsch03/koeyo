@@ -1,6 +1,6 @@
 // Messages, and what's typed.
 
-import { Theme, Avatar, BotBadge, Icon, Icons, LinkButton, MenuLine, Sheet, Tip, Tips } from "parts.slint";
+import { Theme, Avatar, BotBadge, Icon, Icons, LinkButton, MenuLine, Picture, Sheet, Tip, Tips } from "parts.slint";
 import { CrowdRow } from "crowd.slint";
 
 export struct FileRow {
@@ -324,12 +324,7 @@ component FileItem inherits Rectangle {
     background: file.image ? (file.slot < 0 ? Theme.raised : transparent) : Theme.panel;
     border-width: file.image ? 0px : 1px;
     border-color: Theme.line;
-    if root.file.image: Image {
-        width: 100%;
-        height: 100%;
-        source: Talk.images[root.file.slot];
-        image-fit: cover;
-    }
+    if root.file.image: Picture { source: Talk.images[root.file.slot]; }
     if root.file.image: Tip {
         tip: "Open " + root.file.name;
         mouse-cursor: pointer;
@@ -864,12 +859,7 @@ component GifPicker inherits Rectangle {
                     border-radius: 6px;
                     clip: true;
                     background: Theme.raised;
-                    Image {
-                        width: 100%;
-                        height: 100%;
-                        source: Talk.images[gif.slot];
-                        image-fit: cover;
-                    }
+                    Picture { source: Talk.images[gif.slot]; }
                     Rectangle {
                         border-radius: 6px;
                         border-width: send.has-hover ? 2px : 0px;
@@ -1107,12 +1097,7 @@ export component Composer inherits Rectangle {
                     clip: true;
                     border-width: file.failed ? 1px : 0px;
                     border-color: Theme.danger;
-                    if file.slot >= 0: Image {
-                        width: 100%;
-                        height: 100%;
-                        source: Talk.images[file.slot];
-                        image-fit: cover;
-                    }
+                    if file.slot >= 0: Picture { source: Talk.images[file.slot]; }
                     if file.slot < 0: HorizontalLayout {
                         padding-left: 10px;
                         padding-right: 30px;
@@ -1311,13 +1296,10 @@ export component PictureViewer inherits Rectangle {
                 background: Theme.raised;
                 drop-shadow-blur: 24px;
                 drop-shadow-color: #00000080;
-                Image {
-                    width: 100%;
-                    height: 100%;
+                if root.visible: Picture {
                     source: Talk.images[Viewer.large].width > 0 ? Talk.images[Viewer.large] : Talk.images[Viewer.small];
-                    image-fit: contain;
-                    accessible-role: image;
-                    accessible-label: Viewer.name;
+                    whole: true;
+                    name: Viewer.name;
                 }
                 // (A click on it isn't beside it.)
                 TouchArea { }

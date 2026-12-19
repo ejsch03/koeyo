@@ -5,13 +5,13 @@ mod files;
 mod manage;
 
 use crate::{
-    AppWindow, CommandRow, Crowd, Devices, Hub, Lending, MessageRow, Named, Page, Places, Talk,
-    Tunes,
+    AppWindow, CommandRow, Crowd, Devices, Hub, Lending, MessageRow, Named, Page, Places, Scale,
+    Talk, Tunes,
     chime::{self, Chime},
     crowd::People,
     jukebox::{self, Jukebox},
     log::{self, Change, Log, Shown},
-    media::{Decoded, Media},
+    media::{self, Decoded, Media},
     net::{self, Command, Event, Login},
     pictures::{BADGE, ICON, LARGE, MEMBER, Pictures},
     places::{Around, Layout},
@@ -67,6 +67,8 @@ struct App {
     stage: Stage,
     pictures: Rc<RefCell<Pictures>>,
     media: Media,
+    /// The fingerprint of the server that those are from.
+    media_of: String,
     /// A newer koeyo's installer, once it's fetched and checked.
     update: Option<crate::update::Ready>,
     /// Whom the person panel is about.
@@ -222,7 +224,11 @@ pub fn start(
         window: window.as_weak(),
         stage: Stage::new(window.as_weak(), commands.clone(), settings.screen),
         pictures: Rc::new(RefCell::new(Pictures::new(pictures_folder()))),
-        media: Media::new(decoded),
+        media: Media::new(decoded, || {
+            // (The window is drawing: after that.)
+            let _ = slint::invoke_from_event_loop(|| with_app(App::pictures_called));
+        }),
+        media_of: String::new(),
         update: None,
         commands,
         settings,
@@ -245,6 +251,11 @@ pub fn start(
     }));
     APP.with(|kept| *kept.borrow_mut() = Some(Rc::downgrade(&app)));
     window.global::<Talk>().set_images(app.borrow().media.images());
+    let shown = window.as_weak();
+    window.global::<Scale>().on_fit(move |picture, width, height, whole| {
+        let scale = shown.upgrade().map_or(1.0, |window| window.window().scale_factor());
+        media::fitted(&picture, (width * scale, height * scale), whole)
+    });
 
     wire_window(window, &app);
     wire_globals(window, &app);
@@ -697,6 +708,10 @@ impl App {
     fn back(&mut self, error: &str) {
         self.stage.end();
         self.close_person();
+        let chosen = self.chat.iter().flat_map(|chat| &chat.attachments);
+        for slot in chosen.filter_map(|a| usize::try_from(a.slot).ok()) {
+            self.media.forget(slot);
+        }
         (self.entry, self.chat) = (None, None);
         let window = self.window();
         window.set_page(Page::Form);
@@ -893,7 +908,7 @@ impl App {
                 token,
             }) => {
                 let mut pictures = self.pictures.borrow_mut();
-                pictures.scale = self.window().window().scale_factor();
+                pictures.set_scale(self.window().window().scale_factor());
                 pictures.start_over();
                 drop(pictures);
                 let rooms = Rooms::new(session, in_voice, self.pictures.clone());
@@ -1103,6 +1118,10 @@ impl App {
         (self.settings.address, self.settings.name) = (entry.address.clone(), entry.name);
         self.save();
 
+        if self.media_of != server {
+            self.media.start_over();
+            self.media_of = server.clone();
+        }
         let mut rooms = welcome.rooms;
         for (who, person) in self.settings.people(&server) {
             rooms.silence(who, person.muted);
@@ -1263,8 +1282,11 @@ impl App {
         window.set_notice(notice.into());
         let Ok(body) = posted else { return false };
         let reply = chat.reply.take();
-        chat.attachments.clear();
+        let sent = std::mem::take(&mut chat.attachments);
         chat.attachment_rows.set_vec(Vec::new());
+        for slot in sent.iter().filter_map(|a| usize::try_from(a.slot).ok()) {
+            self.media.forget(slot);
+        }
         window.global::<Talk>().set_replying("".into());
         self.tell(ToServer::Post {
             channel,
@@ -1355,20 +1377,43 @@ impl App {
         let seen = window.window().is_visible() && !window.window().is_minimized();
         if !seen {
             self.frames.stop();
-        } else if self.media.is_moving() && !self.frames.running() {
+        } else if self.media.is_moving() {
             self.start_frames();
+        }
+        self.media.tidy(seen, Instant::now());
+        // The window is on another screen, with more or fewer pixels to each logical one.
+        let scale = window.window().scale_factor();
+        if seen && self.pictures.borrow().scale() != scale {
+            self.pictures.borrow_mut().set_scale(scale);
+            self.show_everything();
         }
     }
 
+    /// Has GIFs move, until none of them is on the screen.
     fn start_frames(&self) {
+        if self.frames.running() {
+            return;
+        }
         self.frames.start(TimerMode::Repeated, FRAME, || {
-            with_app(|app| app.media.tick(Instant::now()));
+            with_app(|app| {
+                if !app.media.tick(Instant::now()) {
+                    app.frames.stop();
+                }
+            });
         });
+    }
+
+    /// Pictures that were gone, or GIFs that rested, are on the screen again.
+    fn pictures_called(&mut self) {
+        if self.media.called() {
+            self.start_frames();
+        }
+        self.ask_for_pictures();
     }
 
     fn decoded(&mut self, decoded: Decoded) {
         self.media.decoded(decoded);
-        if self.media.is_moving() && !self.frames.running() {
+        if self.media.is_moving() {
             self.start_frames();
         }
     }
@@ -1489,7 +1534,7 @@ impl App {
         let channel = chat.current?;
         let names = chat.people.names();
         let mut pictures = self.pictures.borrow_mut();
-        let scale = pictures.scale;
+        let scale = pictures.scale();
         let mut shown = Shown {
             me: &chat.me,
             names: &names,
