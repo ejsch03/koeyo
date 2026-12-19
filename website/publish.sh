@@ -43,7 +43,7 @@ fi
 
 rm -rf $out
 mkdir -p $out
-cp website/*.{html,css,js,svg,webp,jpg} $out
+cp website/*.{html,css,svg,webp,jpg} $out
 node website/licenses.mjs $target > $out/licenses.txt
 
 # The installer, with the icon that the build drew.
@@ -54,7 +54,7 @@ w() { cygpath -aw "$1"; }  # makensis reads paths from its script's folder
     -DLICENSES="$(w $out/licenses.txt)" -DOUT="$(w $out/koeyo-setup.exe)" "$(w website/installer.nsi)"
 
 # What changes has its version in its link, for nobody to get an old one from a cache.
-version=$(cd $out && cat koeyo-setup.exe *.css *.js *.svg *.webp *.txt | sha256sum | cut -c1-12)
+version=$(cd $out && cat koeyo-setup.exe *.css *.svg *.webp *.txt | sha256sum | cut -c1-12)
 size=$(stat -c %s $out/koeyo-setup.exe)
 sha256=$(sha256sum $out/koeyo-setup.exe | cut -d' ' -f1)
 

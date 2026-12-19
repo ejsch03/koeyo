@@ -234,10 +234,9 @@ cargo test --workspace
 
 ## The website
 
-<https://koeyo.rustychads.com> is a page with the client to download, how to join, and the
-server's fingerprint. nginx serves it from `/var/www/koeyo`. Clients connect to
-`koeyo-app.rustychads.com`, whose DNS record has to be "DNS only" at Cloudflare: its proxy
-doesn't pass on what they send. The website's may be proxied.
+<https://koeyo.rustychads.com> is a page with the client to download, and how to join a server.
+nginx serves it from `/var/www/koeyo`. Its DNS record may be proxied by Cloudflare, unlike that of
+a server that clients connect to.
 
 To publish a new version of the page or the client, from Git Bash on Windows (with Node.js, and
 [NSIS](https://nsis.sourceforge.io) for the installer: `winget install NSIS.NSIS`):
@@ -254,8 +253,7 @@ half is in `client/src/update.rs`; keep a copy of that key somewhere safe, for w
 nobody's koeyo can be updated anymore. Builds are numbered by when they were published
 (`KOEYO_BUILD`), and others, such as `cargo run`'s, aren't updated.
 
-When the version in `common/src/proto.rs` changed, update the server along with it. Should
-the server's identity ever change, change the fingerprint in `website/index.html` too.
+When the version in `common/src/proto.rs` changed, update the servers along with it.
 
 It was set up once, on the server:
 

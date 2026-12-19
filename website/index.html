@@ -15,7 +15,6 @@
 <link rel="canonical" href="https://koeyo.rustychads.com/">
 <link rel="icon" href="icon.svg?v={{V}}" type="image/svg+xml">
 <link rel="stylesheet" href="style.css?v={{V}}">
-<script src="copy.js?v={{V}}" defer></script>
 </head>
 <body>
 <header class="wrap top">
@@ -26,7 +25,7 @@
 <main>
   <section class="wrap hero">
     <h1>Talk, write and share your screen with friends</h1>
-    <p>koeyo is a small, fast Windows app with voice channels, text channels and smooth screen sharing. It runs on a private server, so you need an invitation.</p>
+    <p>koeyo is a small, fast Windows app with voice channels, text channels and smooth screen sharing. People run servers of their own, so to join one, you need an invitation from whoever runs it.</p>
     <div class="get">
       <a class="download" href="koeyo-setup.exe?v={{V}}" download="koeyo-setup.exe">Download for Windows</a>
       <span class="download soon" aria-disabled="true" title="Not ready yet">Linux (Flatpak) <small>Soon</small></span>
@@ -34,8 +33,8 @@
     </div>
     <p class="note">Version {{VERSION}}, {{DATE}}. {{MB}} MB, for Windows 10 or 11 (64-bit).</p>
     <div class="later">
-      <p>With Flatpak on Linux, once it's ready:</p>
-      <pre><code>flatpak install flathub com.rustychads.koeyo</code></pre>
+      <p>With Flatpak on Linux, once it's ready and you have it:</p>
+      <pre><code>flatpak install --user koeyo.flatpak</code></pre>
     </div>
   </section>
 
@@ -67,14 +66,13 @@
       </li>
       <li>
         <h3>Make an account</h3>
-        <p>Choose <b>I'm new here</b>, and enter this server:</p>
-        <p class="copy"><code id="server">koeyo-app.rustychads.com</code><button type="button" data-copy="server" hidden>Copy</button></p>
-        <p>You get the sign-up password from whoever invited you. Your own password is up to you.</p>
+        <p>Choose <b>I'm new here</b>, and enter the address of the server that you want to join:</p>
+        <p class="example"><code>koeyo.example.com</code></p>
+        <p>Whoever invited you tells you that address, and the sign-up password. Your own password is up to you.</p>
       </li>
       <li>
         <h3>Compare the fingerprint</h3>
-        <p>The first time, koeyo shows the server's fingerprint before it sends your password. It has to be this one:</p>
-        <p class="copy"><code>9a48-09ad-4134-9a4e-b2b0-1aa1-cde5-0c38-<wbr>bf7d-cb94-38e5-8ac0-ea11-83cc-2693-0dfb</code></p>
+        <p>The first time, koeyo shows the server's fingerprint before it sends your password. Ask whoever runs the server what it should be: if yours shows another, you aren't connected to their server.</p>
       </li>
     </ol>
   </section>
