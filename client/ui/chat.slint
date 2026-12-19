@@ -1,6 +1,6 @@
 // Messages, and what's typed.
 
-import { Theme, Avatar, BotBadge, Icon, Icons, MenuLine, Sheet, Tip, Tips } from "parts.slint";
+import { Theme, Avatar, BotBadge, Icon, Icons, LinkButton, MenuLine, Sheet, Tip, Tips } from "parts.slint";
 
 export struct FileRow {
     id: int,
@@ -113,6 +113,21 @@ export global Talk {
     callback send-gif(int);
     // What's typed while nothing else takes it: whether it goes to the message.
     pure callback is-typing(string) -> bool;
+}
+
+// A picture, large, in the middle of the window.
+export global Viewer {
+    in-out property <bool> shown;
+    in property <int> file;
+    in property <string> name;
+    // Where among Talk.images it is: as large as in its message, and as large as it shows here
+    // (empty until that's loaded).
+    in property <int> small: -1;
+    in property <int> large: -1;
+    in property <length> width;
+    in property <length> height;
+    callback save(int);
+    callback open-outside(int);
 }
 
 // The emoji that are offered first.
@@ -449,12 +464,80 @@ component EmojiGrid inherits Rectangle {
     }
 }
 
+// Which message shows its toolbar: mostly the one the pointer is on. But the toolbar sticks out
+// above its message, and on the way there the pointer may cross into the message above first; so
+// the toolbar stays a moment once the pointer leaves near it.
+global Toolbar {
+    // The message whose toolbar shows, if one does.
+    in-out property <int> holder;
+    in-out property <bool> held;
+    // Whether the pointer was last near the holder's toolbar.
+    in-out property <bool> toward;
+}
+
 export component MessageItem inherits Rectangle {
     in property <MessageRow> message;
     callback link-clicked(string);
 
-    private property <bool> hovered: touch.has-hover || tools-touch.has-hover || menu-open;
+    // The pointer is on it or on its toolbar, or a menu of it is open.
+    private property <bool> pointed: touch.has-hover || tools-touch.has-hover || menu-open;
+    private property <bool> holds: Toolbar.held && Toolbar.holder == root.message.id;
+    private property <bool> hovered: root.holds || (root.pointed && !Toolbar.held);
     private property <bool> menu-open;
+
+    function take() {
+        Toolbar.holder = root.message.id;
+        Toolbar.held = true;
+        Toolbar.toward = false;
+        linger.running = false;
+        wait.running = false;
+    }
+    changed hovered => {
+        if (self.hovered && !self.holds) { root.take(); }
+    }
+    changed pointed => {
+        if (self.pointed) {
+            linger.running = false;
+            // Unless the pointer just left another's on its way to that one's toolbar.
+            if (self.holds || !Toolbar.held || !Toolbar.toward) {
+                root.take();
+            } else {
+                wait.running = true;
+            }
+        } else {
+            wait.running = false;
+            if (self.holds) {
+                if (Toolbar.toward) {
+                    linger.running = true;
+                } else {
+                    Toolbar.held = false;
+                }
+            }
+        }
+    }
+    // Where the pointer is: near the toolbar (also a little to its left), or not.
+    function track() {
+        if (root.holds && touch.has-hover) {
+            Toolbar.toward = touch.mouse-y < 22px && touch.mouse-x > root.width - 20px - tools.preferred-width - 120px;
+        }
+    }
+    linger := Timer {
+        interval: 220ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.holds && !root.pointed) { Toolbar.held = false; }
+        }
+    }
+    // (Takes it anyway in the end: from one that went away while it had it, too.)
+    wait := Timer {
+        interval: 220ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.pointed && !root.holds) { root.take(); }
+        }
+    }
     private property <length> emojis-x;
     private property <length> emojis-y;
 
@@ -498,6 +581,8 @@ export component MessageItem inherits Rectangle {
                 }
                 // Around what's in it, to know it's hovered even where the text is.
                 touch := TouchArea {
+                    changed mouse-x => { root.track(); }
+                    changed mouse-y => { root.track(); }
                     VerticalLayout {
                         padding-top: root.message.first || root.message.reply || root.message.asked != "" ? 8px : 1px;
                         padding-bottom: 2px;
@@ -630,32 +715,35 @@ export component MessageItem inherits Rectangle {
                 border-color: Theme.line;
                 drop-shadow-blur: 8px;
                 drop-shadow-color: Theme.shadow;
-                tools-touch := TouchArea { }
-                tools := HorizontalLayout {
-                    padding: 3px;
-                    alignment: center;
-                    for emoji in [Emoji.quick[0], Emoji.quick[1], Emoji.quick[2]]: ToolButton {
-                        glyph: emoji;
-                        tip: "React with " + emoji;
-                        clicked => { Talk.react(root.message.id, emoji); }
-                    }
-                    ToolButton {
-                        icon: Icons.smile;
-                        tip: "Add a reaction";
-                        clicked => {
-                            root.pick-emoji(root.width - 20px - Emoji.grid-width, -14px, 20px);
+                // Around the buttons: hovering one still hovers the toolbar, also where it's above
+                // the message, so that it stays.
+                tools-touch := TouchArea {
+                    tools := HorizontalLayout {
+                        padding: 3px;
+                        alignment: center;
+                        for emoji in [Emoji.quick[0], Emoji.quick[1], Emoji.quick[2]]: ToolButton {
+                            glyph: emoji;
+                            tip: "React with " + emoji;
+                            clicked => { Talk.react(root.message.id, emoji); }
                         }
-                    }
-                    ToolButton {
-                        icon: Icons.reply;
-                        tip: "Reply";
-                        clicked => { Talk.reply(root.message.id); }
-                    }
-                    if root.message.can-delete: ToolButton {
-                        icon: Icons.trash;
-                        tip: "Delete message";
-                        danger: true;
-                        clicked => { Talk.delete(root.message.id); }
+                        ToolButton {
+                            icon: Icons.smile;
+                            tip: "Add a reaction";
+                            clicked => {
+                                root.pick-emoji(root.width - 20px - Emoji.grid-width, -14px, 20px);
+                            }
+                        }
+                        ToolButton {
+                            icon: Icons.reply;
+                            tip: "Reply";
+                            clicked => { Talk.reply(root.message.id); }
+                        }
+                        if root.message.can-delete: ToolButton {
+                            icon: Icons.trash;
+                            tip: "Delete message";
+                            danger: true;
+                            clicked => { Talk.delete(root.message.id); }
+                        }
                     }
                 }
             }
@@ -1064,6 +1152,81 @@ export component Composer inherits Rectangle {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+// The picture that was clicked, over all else: until it's clicked beside, or Esc is pressed.
+export component PictureViewer inherits Rectangle {
+    // (For the text to have the focus again.)
+    callback closed;
+    private property <bool> shown: Viewer.shown;
+    // Smaller if the window is.
+    private property <float> fit: min(1, (root.width - 48px) / max(Viewer.width, 1px), (root.height - 110px) / max(Viewer.height, 1px));
+
+    visible: self.opacity > 0;
+    opacity: Viewer.shown ? 1 : 0;
+    animate opacity { duration: 120ms; }
+    background: #000000c8;
+    changed shown => { if (self.shown) { keys.focus(); } }
+    function close() {
+        Viewer.shown = false;
+        root.closed();
+    }
+
+    TouchArea { clicked => { root.close(); } }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+    }
+    // (Placed, so that what's in it doesn't size the viewer.)
+    VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        alignment: center;
+        spacing: 10px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: Viewer.width * root.fit;
+                height: Viewer.height * root.fit;
+                border-radius: 6px;
+                clip: true;
+                background: Theme.raised;
+                drop-shadow-blur: 24px;
+                drop-shadow-color: #00000080;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Talk.images[Viewer.large].width > 0 ? Talk.images[Viewer.large] : Talk.images[Viewer.small];
+                    image-fit: contain;
+                    accessible-role: image;
+                    accessible-label: Viewer.name;
+                }
+                // (A click on it isn't beside it.)
+                TouchArea { }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 18px;
+            LinkButton {
+                text: "Open original";
+                tip: "In the system's picture viewer";
+                clicked => { Viewer.open-outside(Viewer.file); }
+            }
+            LinkButton {
+                text: "Save";
+                tip: "Save " + Viewer.name;
+                clicked => { Viewer.save(Viewer.file); }
             }
         }
     }

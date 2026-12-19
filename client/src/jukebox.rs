@@ -5,7 +5,7 @@ use crate::{
     TuneRow, Tunes,
     pictures::{COVER, Pictures},
 };
-use koeyo_common::proto::{ChannelId, Music, MusicKind, Queue, ToServer};
+use koeyo_common::proto::{ChannelId, Music, MusicKind, Queue, ToServer, UserId};
 use slint::{ModelRc, VecModel};
 use std::{
     collections::HashMap,
@@ -17,6 +17,13 @@ pub enum Page {
     Queue,
     Found(String),
     Opened(String),
+}
+
+/// Whether the user may move about in what plays, and if not, why.
+#[derive(Default)]
+pub struct Seeking {
+    pub can: bool,
+    pub tip: String,
 }
 
 pub struct Jukebox {
@@ -58,6 +65,23 @@ impl Jukebox {
     pub fn set_queue(&mut self, queue: Queue) {
         self.queue = Some(queue);
         self.since = Instant::now();
+    }
+
+    /// Who queued what plays.
+    pub fn by(&self) -> Option<UserId> {
+        self.queue.as_ref().filter(|q| q.playing.is_some())?.by
+    }
+
+    /// The user clicked so far along what plays: it shows there at once, and stays there until
+    /// the server says it plays from there. Returns where that is, in milliseconds.
+    pub fn seek(&mut self, fraction: f32) -> Option<u32> {
+        let queue = self.queue.as_mut()?;
+        let length = queue.playing.as_ref()?.length_ms;
+        // (Not quite at the end, which would be no song.)
+        let to = (fraction.clamp(0.0, 1.0) as f64 * length as f64) as u64;
+        let to = to.min(length.saturating_sub(1000));
+        (queue.played_ms, queue.loading, self.since) = (to, true, Instant::now());
+        u32::try_from(to).ok()
     }
 
     /// Where the bot plays, if it does.
@@ -148,8 +172,8 @@ impl Jukebox {
     }
 
     /// Shows all of it.
-    pub fn show(&self, tunes: &Tunes, pictures: &mut Pictures, now: Instant) {
-        self.show_playing(tunes, pictures, now);
+    pub fn show(&self, tunes: &Tunes, pictures: &mut Pictures, now: Instant, seeking: &Seeking) {
+        self.show_playing(tunes, pictures, now, seeking);
         let row = |music: &Music, index: i32, pictures: &mut Pictures| tune_row(music, index, pictures);
         let (page, mut rows, mut opened, mut busy, mut note) = (0, Vec::new(), TuneRow::default(), false, String::new());
         let page = match self.page() {
@@ -214,15 +238,19 @@ impl Jukebox {
     }
 
     /// Shows what plays, and how far it is: every second, while it plays.
-    pub fn show_playing(&self, tunes: &Tunes, pictures: &mut Pictures, now: Instant) {
+    pub fn show_playing(&self, tunes: &Tunes, pictures: &mut Pictures, now: Instant, seeking: &Seeking) {
         let queue = self.queue.as_ref();
         let playing = queue.and_then(|q| q.playing.as_ref());
         tunes.set_has_playing(playing.is_some());
+        tunes.set_can_seek(seeking.can);
+        tunes.set_seek_tip(seeking.tip.as_str().into());
         if let (Some(queue), Some(playing)) = (queue, playing) {
-            let elapsed = match queue.paused {
+            // (It doesn't go on while it loads.)
+            let elapsed = match queue.paused || queue.loading {
                 true => Duration::ZERO,
                 false => now.saturating_duration_since(self.since),
             };
+            tunes.set_length_s(playing.length_ms as f32 / 1000.0);
             let played = (Duration::from_millis(queue.played_ms) + elapsed)
                 .min(Duration::from_millis(playing.length_ms.max(1)));
             tunes.set_playing(tune_row(playing, -1, pictures));
@@ -310,6 +338,27 @@ mod tests {
         jukebox.home();
         assert_eq!(*jukebox.page(), Page::Queue);
         assert_eq!(jukebox.forward(), None, "going home ends what was ahead");
+    }
+
+    #[test]
+    fn a_click_along_the_song_shows_at_once() {
+        let mut jukebox = Jukebox::default();
+        assert_eq!(jukebox.seek(0.5), None);
+        let song = Music {
+            uri: "spotify:track:x".into(),
+            kind: MusicKind::Song,
+            title: "x".into(),
+            about: String::new(),
+            length_ms: 200_000,
+            picture: None,
+        };
+        jukebox.set_queue(Queue { playing: Some(song), played_ms: 5_000, by: Some(UserId(3)), ..Queue::default() });
+        assert_eq!(jukebox.by(), Some(UserId(3)));
+        assert_eq!(jukebox.seek(0.25), Some(50_000));
+        // (Not at the very end.)
+        assert_eq!(jukebox.seek(1.5), Some(199_000));
+        let queue = jukebox.queue.as_ref().unwrap();
+        assert!(queue.loading && queue.played_ms == 199_000);
     }
 
     #[test]

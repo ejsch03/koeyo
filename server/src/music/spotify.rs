@@ -229,7 +229,7 @@ impl Spotify {
     }
 
     /// Plays a song into a tape, until it's over or nobody listens anymore.
-    async fn play(self, uri: SpotifyUri, tape: Tape) {
+    async fn play(self, uri: SpotifyUri, tape: Tape, from: Duration) {
         let Ok(session) = self.working().await else {
             return tape.end();
         };
@@ -243,7 +243,7 @@ impl Spotify {
         let sink = TapeSink(tape.clone());
         let player = Player::new(config, session, Box::new(NoOpVolume), move || Box::new(sink));
         let mut events = player.get_player_event_channel();
-        player.load(uri.clone(), true, 0);
+        player.load(uri.clone(), true, from.as_millis().try_into().unwrap_or(u32::MAX));
         loop {
             tokio::select! {
                 event = events.recv() => match event {
@@ -278,10 +278,10 @@ impl Library for Spotify {
         Box::pin(Spotify::find(self, what))
     }
 
-    fn load(&self, song: &Song) -> Tape {
+    fn load(&self, song: &Song, from: Duration) -> Tape {
         let tape = Tape::new();
         match SpotifyUri::from_uri(&song.id) {
-            Ok(uri) => drop(tokio::spawn(self.clone().play(uri, tape.clone()))),
+            Ok(uri) => drop(tokio::spawn(self.clone().play(uri, tape.clone(), from))),
             Err(_) => tape.end(),
         }
         tape
@@ -400,7 +400,7 @@ mod tests {
             println!("{what}: {} songs of {:?}: {first:?}", found.songs.len(), found.title);
         }
         let found = spotify.find("never gonna give you up").await.map_err(|s| s.0).unwrap();
-        let tape = spotify.load(&found.songs[0]);
+        let tape = spotify.load(&found.songs[0], Duration::ZERO);
         let started = std::time::Instant::now();
         while tape.ready() < 44_100 * 5 {
             assert!(started.elapsed() < Duration::from_secs(30), "nothing came");

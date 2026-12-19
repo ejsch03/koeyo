@@ -25,6 +25,12 @@ export global Tunes {
     in property <float> progress;
     in property <string> played;
     in property <string> length;
+    in property <float> length-s;
+    // Whether the user may jump around in it (who queued it may), and if not, why.
+    in property <bool> can-seek;
+    in property <string> seek-tip;
+    // So far along it, from 0 to 1.
+    callback seek(float);
     // Whether the bot is in a voice channel, and where.
     in property <string> channel;
     // What's next, as a sentence.
@@ -44,7 +50,8 @@ export global Tunes {
     callback forward();
     callback home();
     callback enqueue(string, bool);
-    // 0: pause, 1: resume, 2: skip, 3: shuffle, 4: clear, 5: remove the one at that index, 6: leave.
+    // 0: pause, 1: resume, 2: skip, 3: shuffle, 4: clear, 6: leave; 5: remove the one at that place
+    // in the queue, as its number shows it: 1 is next. (0 is what plays.)
     callback control(int, int);
 }
 
@@ -166,7 +173,7 @@ component TuneItem inherits Rectangle {
             SmallButton {
                 icon: Icons.cross;
                 tip: "Take it out of the queue";
-                clicked => { Tunes.control(5, root.tune.index); }
+                clicked => { Tunes.control(5, root.tune.index + 1); }
             }
         }
     }
@@ -174,6 +181,11 @@ component TuneItem inherits Rectangle {
 
 // What the bot plays.
 component NowPlaying inherits Rectangle {
+    // "1:05".
+    pure function clock(seconds: float) -> string {
+        return Math.floor(seconds / 60) + ":" + (Math.mod(Math.floor(seconds), 60) < 10 ? "0" : "") + Math.mod(Math.floor(seconds), 60);
+    }
+
     height: content.preferred-height;
     border-radius: 12px;
     background: @linear-gradient(135deg, Theme.accent.with-alpha(28%) 0%, Theme.raised.with-alpha(60%) 100%);
@@ -226,16 +238,64 @@ component NowPlaying inherits Rectangle {
         }
         VerticalLayout {
             spacing: 4px;
-            Rectangle {
-                height: 4px;
-                border-radius: 2px;
-                background: Theme.text.with-alpha(15%);
-                Rectangle {
-                    x: 0px;
-                    width: parent.width * clamp(Tunes.progress, 0, 1);
-                    border-radius: 2px;
-                    background: Theme.accent;
-                    animate width { duration: 900ms; }
+            // How far it is; for whoever queued it, to click to jump there.
+            bar := Rectangle {
+                height: 14px;
+                private property <bool> hot: seek-touch.has-hover && Tunes.can-seek;
+                private property <float> pointed: clamp(seek-touch.mouse-x / max(self.width, 1px), 0, 1);
+                track := Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: bar.hot ? 6px : 4px;
+                    border-radius: self.height / 2;
+                    background: Theme.text.with-alpha(15%);
+                    animate height { duration: 90ms; }
+                    if bar.hot: Rectangle {
+                        x: 0px;
+                        width: parent.width * bar.pointed;
+                        border-radius: parent.border-radius;
+                        background: Theme.text.with-alpha(12%);
+                    }
+                    fill := Rectangle {
+                        x: 0px;
+                        width: parent.width * clamp(Tunes.progress, 0, 1);
+                        border-radius: parent.border-radius;
+                        background: Theme.accent;
+                        animate width { duration: 900ms; }
+                    }
+                }
+                if bar.hot: Rectangle {
+                    x: fill.width - self.width / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 12px;
+                    height: 12px;
+                    border-radius: 6px;
+                    background: Theme.text;
+                    drop-shadow-blur: 4px;
+                    drop-shadow-color: Theme.shadow;
+                }
+                // Where a click goes.
+                if bar.hot: Rectangle {
+                    x: clamp(seek-touch.mouse-x - self.width / 2, 0px, parent.width - self.width);
+                    y: -self.height - 4px;
+                    width: when.preferred-width + 12px;
+                    height: 20px;
+                    border-radius: 5px;
+                    background: Theme.light ? #1f2328 : #0b0c10;
+                    when := Text {
+                        text: root.clock(bar.pointed * Tunes.length-s);
+                        color: #ffffff;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                }
+                seek-touch := Tip {
+                    tip: Tunes.seek-tip;
+                    mouse-cursor: Tunes.can-seek ? pointer : default;
+                    clicked => {
+                        if (Tunes.can-seek) {
+                            Tunes.seek(bar.pointed);
+                        }
+                    }
                 }
             }
             HorizontalLayout {

@@ -42,6 +42,11 @@ impl People {
         self.people.iter().filter(|p| p.user.bot).map(|p| p.user.id)
     }
 
+    pub fn name(&self, user: UserId) -> Option<&str> {
+        let person = self.people.iter().find(|p| p.user.id == user)?;
+        Some(person.user.name.as_str())
+    }
+
     /// Everyone's names.
     pub fn names(&self) -> HashMap<UserId, String> {
         self.people.iter().map(|p| (p.user.id, p.user.name.clone())).collect()
@@ -67,16 +72,24 @@ impl People {
     /// Brings the rows up to date.
     pub fn show(&self, rooms: &Rooms, pictures: &mut Pictures, light: bool, playing: &str) {
         let mut rows = Vec::new();
-        for (role, heading) in [(Role::Owner, "OWNER"), (Role::Admin, "ADMINS"), (Role::Member, "MEMBERS")] {
-            let mut group: Vec<&Person> = self.people.iter().filter(|p| p.user.role == role).collect();
+        type Belongs = fn(&User) -> bool;
+        // People by their role, then the bots under their own heading.
+        let groups: [(&str, Belongs); 4] = [
+            ("OWNER", |user| !user.bot && user.role == Role::Owner),
+            ("ADMINS", |user| !user.bot && user.role == Role::Admin),
+            ("MEMBERS", |user| !user.bot && user.role == Role::Member),
+            ("BOTS", |user| user.bot),
+        ];
+        for (heading, belongs) in groups {
+            let mut group: Vec<&Person> = self.people.iter().filter(|p| belongs(&p.user)).collect();
             if group.is_empty() {
                 continue;
             }
-            // Online first, then people before bots, then by name.
-            group.sort_by_key(|p| (!p.online, p.user.bot, p.user.name.to_lowercase()));
+            // Online first, then by name.
+            group.sort_by_key(|p| (!p.online, p.user.name.to_lowercase()));
             let online = group.iter().filter(|p| p.online).count();
-            let heading = match role {
-                Role::Owner => heading.to_owned(),
+            let heading = match heading {
+                "OWNER" => heading.to_owned(),
                 _ => format!("{heading} — {online}/{}", group.len()),
             };
             rows.push(CrowdRow {
@@ -152,6 +165,9 @@ mod tests {
             person(4, "max", Role::Admin, true),
         ]);
         crowd.changed(&person(5, "new", Role::Member, true).user);
+        let mut bot = person(6, "kun-bot", Role::Member, true);
+        bot.user.bot = true;
+        crowd.changed(&bot.user);
         let pictures = Rc::new(RefCell::new(Pictures::new(None)));
         let rooms = Rooms::new(SessionId(1), Vec::new(), pictures.clone());
         crowd.show(&rooms, &mut pictures.borrow_mut(), false, "");
@@ -165,7 +181,7 @@ mod tests {
             .collect();
         assert_eq!(
             shown,
-            ["OWNER", "Grook", "ADMINS — 1/1", "max", "MEMBERS — 2/3", "amy", "new", "zed"]
+            ["OWNER", "Grook", "ADMINS — 1/1", "max", "MEMBERS — 2/3", "amy", "new", "zed", "BOTS — 1/1", "kun-bot"]
         );
         assert_eq!(crowd.names().get(&UserId(4)).map(String::as_str), Some("max"));
     }

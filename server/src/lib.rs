@@ -251,6 +251,17 @@ impl Shared {
         self.set_picture(bot.id, picture).await
     }
 
+    /// The owner renames a bot.
+    async fn rename_bot(&self, by: &User, bot: UserId, typed: &str) -> Result<(), Refusal> {
+        allow(by, Role::Owner)?;
+        let name = typed.trim();
+        check_name(name)?;
+        let renamed = self.db.rename_bot(bot, name).await.map_err(failed)?;
+        let renamed = renamed.map_err(|_| Refusal::NameTaken)?;
+        self.changed(&renamed.ok_or(Refusal::NotAllowed)?);
+        Ok(())
+    }
+
     /// The owner makes someone an admin, or not anymore.
     async fn set_admin(&self, by: &User, user: UserId, admin: bool) -> Result<(), Refusal> {
         allow(by, Role::Owner)?;

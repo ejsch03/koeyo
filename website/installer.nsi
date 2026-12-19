@@ -5,6 +5,8 @@
 ;   ICON      its icon (client/build.rs draws it)
 ;   LICENSES  licenses.txt
 ;   OUT       where the installer goes
+; koeyo updates itself with it: `koeyo-setup.exe /S /relaunch` installs without a word, and
+; starts koeyo again.
 Unicode true
 ManifestDPIAware true
 SetCompressor /SOLID lzma
@@ -18,6 +20,8 @@ RequestExecutionLevel user
 Name "koeyo"
 OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\koeyo"
+; (An update goes where koeyo is.)
+InstallDirRegKey HKCU "${UNINSTALL}" "InstallLocation"
 BrandingText "koeyo ${VERSION}"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "koeyo"
@@ -71,6 +75,15 @@ Section
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" "$0"
 SectionEnd
+
+; An update that koeyo started: koeyo starts again, once it's installed.
+Function .onInstSuccess
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/relaunch" $1
+  IfErrors +2
+  Exec '"$INSTDIR\koeyo.exe"'
+FunctionEnd
 
 ; The settings stay (in the user's AppData), for if koeyo comes back.
 Section "Uninstall"

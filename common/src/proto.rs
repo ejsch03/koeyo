@@ -14,7 +14,7 @@ use std::fmt;
 
 /// The version of the protocol, which client and server must have in common: TLS agrees on
 /// it (ALPN) before anything else is said.
-pub const VERSION: &[u8] = b"koeyo/5";
+pub const VERSION: &[u8] = b"koeyo/6";
 
 /// The server's UDP port, unless told otherwise.
 pub const DEFAULT_PORT: u16 = 54288;
@@ -198,8 +198,13 @@ pub struct Queue {
     pub channel: Option<ChannelId>,
     pub playing: Option<Music>,
     pub paused: bool,
-    /// How far it's played, when this was sent.
+    /// How far it's played, when this was sent...
     pub played_ms: u64,
+    /// ...and whether that stays put for now: what plays is loading, from its start or from where
+    /// it was moved to.
+    pub loading: bool,
+    /// Who queued what plays, who may move about in it.
+    pub by: Option<UserId>,
     pub next: Vec<Music>,
     /// How many more come after those.
     pub more: usize,
@@ -216,6 +221,8 @@ pub enum Control {
     /// Takes that song off the queue: 1 is the next one.
     Remove(u32),
     Leave,
+    /// Plays what plays from so far into it, in milliseconds: only for whoever queued it.
+    Seek(u32),
 }
 
 /// Someone in a voice channel.
@@ -536,6 +543,8 @@ pub enum ToServer {
         gif: String,
         reply: Option<MessageId>,
     },
+    /// For the owner: renames a bot.
+    RenameBot { bot: UserId, name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

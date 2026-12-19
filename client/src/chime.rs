@@ -79,8 +79,8 @@ fn play_now(chime: Chime, speakers: Option<&str>) -> anyhow::Result<()> {
 
 /// Two soft notes, like a small bell: up for coming, down for going.
 fn sound(chime: Chime) -> Vec<f32> {
-    // E5 and A5, or the other way around.
-    let (low, high) = (659.26, 880.0);
+    // E4 and A4, or the other way around: low enough not to be shrill.
+    let (low, high) = (329.63, 440.0);
     let (notes, loudness) = match chime {
         Chime::Joined => ([low, high], 0.16),
         Chime::Left => ([high, low], 0.16),

@@ -3506,6 +3506,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "aws-lc-rs",
  "bytes",
  "cpal",
  "dirs",
@@ -3516,9 +3517,12 @@ dependencies = [
  "koeyo-screen",
  "quinn",
  "raw-window-handle",
+ "reqwest",
  "rfd",
  "ropus",
+ "rustls 0.23.49",
  "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "sonora",
@@ -3528,6 +3532,7 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+ "webpki-roots 1.0.12",
  "windows 0.62.2",
 ]
 

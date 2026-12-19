@@ -11,6 +11,7 @@ pub enum Verb {
     Skip,
     Pause,
     Resume,
+    Seek,
     Clear,
     Queue,
     Remove,
@@ -30,7 +31,7 @@ struct Spec {
     about: &'static str,
 }
 
-const SPECS: [Spec; 15] = [
+const SPECS: [Spec; 16] = [
     Spec {
         verb: Verb::Join,
         name: "join",
@@ -79,6 +80,13 @@ const SPECS: [Spec; 15] = [
         aliases: &["continue"],
         takes: None,
         about: "Resume playback",
+    },
+    Spec {
+        verb: Verb::Seek,
+        name: "seek",
+        aliases: &["jump"],
+        takes: Some("time"),
+        about: "Jump to a time in the current song, such as 1:30, if you queued it",
     },
     Spec {
         verb: Verb::Clear,
@@ -174,6 +182,26 @@ pub fn name(verb: Verb) -> &'static str {
     SPECS.iter().find(|spec| spec.verb == verb).expect("all are there").name
 }
 
+/// A time into a song, as one writes it: `90`, `1:30` or `1:02:03`, maybe with tenths.
+pub fn time(text: &str) -> Option<std::time::Duration> {
+    let mut seconds = 0.0;
+    let parts: Vec<&str> = text.trim().split(':').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    for (i, part) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        let plain = part.bytes().all(|b| b.is_ascii_digit() || last && b == b'.');
+        let value: f64 = part.parse().ok().filter(|_| plain && !part.is_empty())?;
+        // Minutes and seconds after the first part are under 60.
+        if i > 0 && value >= 60.0 {
+            return None;
+        }
+        seconds = seconds * 60.0 + value;
+    }
+    std::time::Duration::try_from_secs_f64(seconds).ok()
+}
+
 pub fn usage(verb: Verb) -> String {
     let spec = SPECS.iter().find(|spec| spec.verb == verb).expect("all are there");
     let takes = spec.takes.map(|takes| format!(" <{takes}>")).unwrap_or_default();
@@ -215,5 +243,17 @@ mod tests {
             assert!(help().contains(&format!("`/{}", command.name)));
         }
         assert_eq!(usage(Verb::Remove).split(':').next(), Some("`/remove <position>`"));
+    }
+
+    #[test]
+    fn times_are_read_as_written() {
+        let ms = |text| time(text).map(|t| t.as_millis());
+        assert_eq!(ms("90"), Some(90_000));
+        assert_eq!(ms(" 1:30 "), Some(90_000));
+        assert_eq!(ms("1:02:03"), Some(3_723_000));
+        assert_eq!(ms("0:07.5"), Some(7_500));
+        for not in ["", "1:", ":30", "1:60", "1.5:00", "-3", "1:2:3:4", "x", "1e3"] {
+            assert_eq!(ms(not), None, "{not:?}");
+        }
     }
 }

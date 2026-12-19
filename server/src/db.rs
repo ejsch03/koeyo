@@ -11,6 +11,10 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Db(PgPool);
 
+/// That name is someone else's.
+#[derive(Debug)]
+pub struct Taken;
+
 /// A database whose tables are up to date.
 impl From<PgPool> for Db {
     fn from(pool: PgPool) -> Self {
@@ -170,20 +174,30 @@ impl Db {
         self.server().await
     }
 
-    /// The server's own user, by this name from now on.
+    /// The server's own user: by this name if it's new. (The owner may have renamed it since.)
     pub async fn bot(&self, name: &str) -> Result<User> {
-        let renamed = concat!("UPDATE users SET name = $1 WHERE bot RETURNING ", user!());
-        let renamed: Option<UserRow> = sqlx::query_as(renamed)
-            .bind(name)
-            .fetch_optional(&self.0)
-            .await?;
-        if let Some(bot) = renamed {
+        let found = concat!("SELECT ", user!(), " FROM users WHERE bot ORDER BY id LIMIT 1");
+        let found: Option<UserRow> = sqlx::query_as(found).fetch_optional(&self.0).await?;
+        if let Some(bot) = found {
             return Ok(bot.into());
         }
         // (No password has this hash.)
         let new = concat!("INSERT INTO users (name, password, bot) VALUES ($1, '', true) RETURNING ", user!());
         let new: UserRow = sqlx::query_as(new).bind(name).fetch_one(&self.0).await?;
         Ok(new.into())
+    }
+
+    /// Renames a bot. Returns who it is now: `Err` if the name is someone else's, `None` if it's
+    /// no bot.
+    pub async fn rename_bot(&self, bot: UserId, name: &str) -> Result<Result<Option<User>, Taken>> {
+        let taken = "SELECT EXISTS (SELECT FROM users WHERE lower(name) = lower($2) AND id <> $1)";
+        let taken: bool = sqlx::query_scalar(taken).bind(bot.0).bind(name).fetch_one(&self.0).await?;
+        if taken {
+            return Ok(Err(Taken));
+        }
+        let renamed = concat!("UPDATE users SET name = $2 WHERE id = $1 AND bot RETURNING ", user!());
+        let renamed: Option<UserRow> = sqlx::query_as(renamed).bind(bot.0).bind(name).fetch_optional(&self.0).await?;
+        Ok(Ok(renamed.map(User::from)))
     }
 
     /// Changes a user's picture. Returns who they are now.
@@ -287,7 +301,8 @@ impl Db {
             "INSERT INTO channels (name, kind, category, position)
              SELECT $1, $2, $3, coalesce(max(position) + 1, 0) FROM channels
              WHERE category IS NOT DISTINCT FROM $3 AND kind <> 'music'
-             AND ($3 IS NULL OR EXISTS (SELECT FROM categories WHERE id = $3))",
+             -- (Not in the WHERE: with max(), there would be a row all the same.)
+             HAVING $3 IS NULL OR EXISTS (SELECT FROM categories WHERE id = $3)",
         )
         .bind(name)
         .bind(if voice { "voice" } else { "text" })

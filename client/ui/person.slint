@@ -19,6 +19,8 @@ export struct PersonRow {
     // What the user may do to them.
     can-disconnect: bool,
     can-promote: bool,
+    // A bot, for the owner.
+    can-rename: bool,
     admin: bool,
 }
 
@@ -28,6 +30,7 @@ export component PersonPanel inherits Rectangle {
     callback set-muted(bool);
     callback disconnect;
     callback set-admin(bool);
+    callback rename;
     callback close;
 
     border-radius: 12px;
@@ -110,6 +113,11 @@ export component PersonPanel inherits Rectangle {
                 checked: root.person.muted;
                 toggled => { root.set-muted(self.checked); }
             }
+            if root.person.can-rename: MenuLine {
+                text: "Rename";
+                icon: Icons.pencil;
+                clicked => { root.rename(); }
+            }
             if root.person.can-promote: MenuLine {
                 text: root.person.admin ? "Take away admin" : "Make admin";
                 icon: Icons.shield;
@@ -128,6 +136,6 @@ export component PersonPanel inherits Rectangle {
 // How high the panel is for someone.
 export global PersonSize {
     public pure function height(person: PersonRow) -> length {
-        68px + (person.heard ? 60px : 0px) + (person.can-promote ? 44px : 0px) + (person.can-disconnect ? 44px : 0px)
+        68px + (person.heard ? 60px : 0px) + (person.can-promote ? 44px : 0px) + (person.can-rename ? 44px : 0px) + (person.can-disconnect ? 44px : 0px)
     }
 }

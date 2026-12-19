@@ -90,8 +90,8 @@ pub type Looking<'a, T> = Pin<Box<dyn Future<Output = Result<T, Sorry>> + Send +
 pub trait Library: Send + Sync + 'static {
     fn find<'a>(&'a self, what: &'a str) -> Finding<'a>;
 
-    /// Starts loading a song, which plays from what's returned.
-    fn load(&self, song: &Song) -> Tape;
+    /// Starts loading a song from so far into it, which plays from what's returned.
+    fn load(&self, song: &Song, from: Duration) -> Tape;
 
     /// Songs, albums, playlists and artists for some words, with their covers kept there.
     fn search<'a>(&'a self, _words: &'a str, _covers: &'a Covers) -> Looking<'a, Vec<proto::Music>> {
@@ -151,6 +151,8 @@ struct Order {
     disconnected: bool,
     /// Who asked for it, if anyone did.
     asked: Option<User>,
+    /// Whether it's done without a word, unless it can't be.
+    quiet: bool,
 }
 
 /// What the bot says: words, and how they're shown.
@@ -261,19 +263,32 @@ impl Music {
             Control::Clear => (Verb::Clear, String::new()),
             Control::Remove(at) => (Verb::Remove, at.to_string()),
             Control::Leave => (Verb::Leave, String::new()),
+            // (Clicked about in the bar, it says nothing of each time.)
+            Control::Seek(ms) => {
+                let _ = self.orders.send(Order {
+                    quiet: true,
+                    ..self.ordered(from, by, Verb::Seek, &format!("{}", f64::from(ms) / 1000.0))
+                });
+                return;
+            }
         };
         self.order(from, by, verb, &args);
     }
 
     fn order(&self, from: SessionId, by: User, verb: Verb, args: &str) {
-        let _ = self.orders.send(Order {
+        let _ = self.orders.send(self.ordered(from, by, verb, args));
+    }
+
+    fn ordered(&self, from: SessionId, by: User, verb: Verb, args: &str) -> Order {
+        Order {
             from,
             channel: self.channel,
             verb,
             args: args.to_owned(),
             disconnected: false,
             asked: Some(by),
-        });
+            quiet: false,
+        }
     }
 
     /// Its user, as it is now.
@@ -298,6 +313,7 @@ impl Music {
             args: String::new(),
             disconnected: true,
             asked: None,
+            quiet: false,
         });
     }
 
@@ -313,6 +329,7 @@ impl Music {
             args: args.to_owned(),
             disconnected: false,
             asked: Some(by.clone()),
+            quiet: false,
         };
         let _ = self.orders.send(order);
         true
@@ -571,6 +588,26 @@ impl Bot {
                         deck.shuffle();
                         "Shuffled the queue.".into()
                     }
+                    Verb::Seek => {
+                        let Some(to) = commands::time(&order.args) else {
+                            return self.sorry(told, commands::usage(Verb::Seek));
+                        };
+                        let Some(song) = deck.queue().next().cloned() else {
+                            return self.sorry(told, "Nothing is playing.");
+                        };
+                        let by = order.asked.as_ref().map(|user| user.id);
+                        if by.is_none() || deck.by() != by {
+                            return self.sorry(told, "Only whoever queued this song can move about in it.");
+                        }
+                        if !song.length.is_zero() && to >= song.length {
+                            return self.sorry(told, format!("It's only {} long.", short(song.length)));
+                        }
+                        deck.seek(to);
+                        if order.quiet {
+                            return;
+                        }
+                        format!("Jumped to {} in {}.", short(to), describe(&song))
+                    }
                     Verb::Remove => match order.args.parse::<usize>() {
                         Err(_) => commands::usage(Verb::Remove),
                         Ok(at) => match deck.remove(at) {
@@ -603,7 +640,7 @@ impl Bot {
         };
         let (count, first) = (found.songs.len(), found.songs[0].clone());
         let next = order.verb == Verb::PlayNext;
-        let added = place.deck.add(found.songs, next);
+        let added = place.deck.add(found.songs, next, order.asked.as_ref().map(|user| user.id));
         let queued = place.deck.queue().count();
         let said = match (&found.title, added.at) {
             (None, 0) => format!("Playing {}.", describe(&first)),
@@ -769,12 +806,16 @@ impl Bot {
             playing: listed.next(),
             paused: deck.is_some_and(Deck::is_paused),
             played_ms: deck.map_or(0, |deck| deck.played().as_millis() as u64),
+            loading: deck.is_some_and(Deck::is_loading),
+            by: deck.and_then(Deck::by),
             next: listed.take(LISTED).collect(),
             more: deck.map_or(0, |deck| deck.queue().count().saturating_sub(LISTED + 1)),
         };
         let mut queue = self.queue.lock().unwrap();
-        // (How far it played changes all the time: clients go on counting.)
-        let same = Queue { played_ms: queue.played_ms, ..now.clone() } == *queue;
+        // (How far it played changes all the time: clients go on counting. Not while it loads,
+        // though: then it changes only as it's moved about in.)
+        let played_ms = if now.loading { now.played_ms } else { queue.played_ms };
+        let same = Queue { played_ms, ..now.clone() } == *queue;
         if same {
             return;
         }

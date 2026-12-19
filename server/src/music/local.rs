@@ -16,7 +16,7 @@ use std::{
 use symphonia::core::{
     audio::SampleBuffer,
     codecs::DecoderOptions,
-    formats::FormatOptions,
+    formats::{FormatOptions, SeekMode, SeekTo},
     io::MediaSourceStream,
     meta::{MetadataOptions, StandardTagKey},
     probe::Hint,
@@ -80,14 +80,14 @@ impl Library for Local {
         })
     }
 
-    fn load(&self, song: &Song) -> Tape {
+    fn load(&self, song: &Song, from: Duration) -> Tape {
         let Some(path) = song.id.strip_prefix("file:") else {
-            return self.other.load(song);
+            return self.other.load(song, from);
         };
         let tape = Tape::new();
         let (path, writing) = (self.root.join(path), tape.clone());
         std::thread::spawn(move || {
-            if let Err(e) = decode(&path, &writing) {
+            if let Err(e) = decode(&path, &writing, from) {
                 tracing::warn!("can't play {}: {e}", path.display());
             }
             writing.end();
@@ -292,11 +292,21 @@ fn probe(path: &Path) -> Option<symphonia::core::probe::ProbeResult> {
 }
 
 /// Plays a file onto the tape, at its pace, until it ends or nobody listens.
-fn decode(path: &Path, tape: &Tape) -> anyhow::Result<()> {
+fn decode(path: &Path, tape: &Tape, from: Duration) -> anyhow::Result<()> {
     let mut probed = probe(path).ok_or_else(|| anyhow::anyhow!("it's no song"))?;
     let track = probed.format.default_track().ok_or_else(|| anyhow::anyhow!("it has no sound"))?;
-    let id = track.id;
-    let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
+    let (id, params) = (track.id, track.codec_params.clone());
+    let mut decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default())?;
+    // Frames to leave out: from where it could go to, to where it was to go.
+    let mut early = 0;
+    if !from.is_zero() {
+        let time = from.as_secs_f64().into();
+        let to = probed.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(id) })?;
+        if let (Some(base), Some(rate)) = (params.time_base, params.sample_rate) {
+            let off = base.calc_time(to.required_ts.saturating_sub(to.actual_ts));
+            early = ((off.seconds as f64 + off.frac) * rate as f64) as usize;
+        }
+    }
     let mut resampler: Option<Linear> = None;
     let mut buffer: Option<SampleBuffer<f32>> = None;
     loop {
@@ -321,9 +331,11 @@ fn decode(path: &Path, tape: &Tape) -> anyhow::Result<()> {
         };
         buffer.copy_interleaved_ref(decoded);
         let channels = spec.channels.count().max(1);
-        let samples: Vec<Sample> = buffer
-            .samples()
-            .chunks_exact(channels)
+        let frames = buffer.samples().chunks_exact(channels);
+        let left = early.min(frames.len());
+        early -= left;
+        let samples: Vec<Sample> = frames
+            .skip(left)
             .map(|frame| [frame[0], *frame.get(1).unwrap_or(&frame[0])])
             .collect();
         let resampler = resampler.get_or_insert_with(|| Linear::new(spec.rate as usize));
@@ -429,13 +441,18 @@ mod tests {
         assert_eq!((song.id.as_str(), song.title.as_str()), ("file:tone.wav", "tone"));
         assert_eq!(song.length, Duration::from_millis(500));
         let tape = Tape::new();
-        decode(&root.join("tone.wav"), &tape).unwrap();
+        decode(&root.join("tone.wav"), &tape, Duration::ZERO).unwrap();
         let mut out = vec![[0.0; 2]; RATE];
         let read = tape.read(&mut out);
         assert!((read as i64 - RATE as i64 / 2).abs() <= 2, "{read}");
         // Both sides, as loud as it was.
         let loudest = out[..read].iter().fold(0.0f32, |m, [l, r]| m.max(l.abs()).max(r.abs()));
         assert!((loudest - 10_000.0 / 32_768.0).abs() < 0.01, "{loudest}");
+        // From further in, what's left.
+        let tape = Tape::new();
+        decode(&root.join("tone.wav"), &tape, Duration::from_millis(200)).unwrap();
+        let read = tape.read(&mut out);
+        assert!((read as i64 - RATE as i64 * 3 / 10).abs() <= 2, "{read}");
         assert!(out[..read].iter().all(|[l, r]| l == r));
         fs::remove_dir_all(&root).unwrap();
     }

@@ -2,7 +2,7 @@
 //! category, then each category with its own.
 
 use crate::{CategoryChoice, PlaceRow, log::Log, rooms::Rooms};
-use koeyo_common::proto::{Category, CategoryId, Channel, ChannelId, ChannelKind};
+use koeyo_common::proto::{Category, CategoryId, Channel, ChannelId, ChannelKind, ToServer};
 use slint::{Model, ModelRc, VecModel};
 use std::{
     collections::{HashMap, HashSet},
@@ -24,6 +24,23 @@ pub struct Layout {
     rows: Rc<VecModel<PlaceRow>>,
     choices: Rc<VecModel<CategoryChoice>>,
 }
+
+/// What an admin drags: its kind, as rows have it, and its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dragged {
+    pub kind: i32,
+    pub id: i64,
+}
+
+/// What happens if what's dragged is let go there: what the server is told, and where that
+/// shows: above the row at that index, or below it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Aim {
+    pub order: ToServer,
+    pub line: (usize, bool),
+}
+
+type Groups = Vec<(Option<CategoryId>, Vec<ChannelId>)>;
 
 /// What else shows beside the channels.
 pub struct Around<'a> {
@@ -178,13 +195,90 @@ impl Layout {
         Some(order)
     }
 
+    /// The channels' ids, by category.
+    fn id_groups(&self) -> Groups {
+        let ids = |(category, channels): (Option<&Category>, Vec<&Channel>)| {
+            (category.map(|c| c.id), channels.iter().map(|c| c.id).collect())
+        };
+        self.groups().into_iter().map(ids).collect()
+    }
+
+    /// What happens if what's dragged is let go over the row at that index: in its upper half or
+    /// not. `None` if nothing changes.
+    pub fn aim(&self, dragged: Dragged, index: usize, upper: bool) -> Option<Aim> {
+        let rows: Vec<PlaceRow> = self.rows.iter().collect();
+        let row = rows.get(index)?;
+        let row_category = || CategoryId(row.id.into());
+        match dragged.kind {
+            TEXT | VOICE => {
+                let id = ChannelId(dragged.id);
+                let mut groups = self.id_groups();
+                // Into which group, at which place, and where that shows.
+                let (group, at, line) = match row.kind {
+                    // First of those without a category, right below it.
+                    MUSIC => (0, 0, (index, true)),
+                    CATEGORY => {
+                        let group = groups.iter().position(|(c, _)| *c == Some(row_category()))?;
+                        match upper {
+                            // Last of those above the heading.
+                            true => (group - 1, groups[group - 1].1.len(), (index, false)),
+                            false => (group, 0, (index, true)),
+                        }
+                    }
+                    _ => {
+                        let target = ChannelId(row.id.into());
+                        let group = groups.iter().position(|(_, ids)| ids.contains(&target))?;
+                        let at = groups[group].1.iter().position(|c| *c == target)?;
+                        (group, at + usize::from(!upper), (index, !upper))
+                    }
+                };
+                let from = groups.iter().position(|(_, ids)| ids.contains(&id))?;
+                let was = groups[from].1.iter().position(|c| *c == id)?;
+                // (Those after it move up once it's out.)
+                let at = if from == group && was < at { at - 1 } else { at };
+                groups[from].1.remove(was);
+                groups[group].1.insert(at, id);
+                let order = flatten(groups);
+                (order != flatten(self.id_groups())).then_some(Aim { order: ToServer::ArrangeChannels(order), line })
+            }
+            CATEGORY => {
+                let id = CategoryId(dragged.id);
+                let before: Vec<CategoryId> = self.categories.iter().map(|c| c.id).collect();
+                // The category of the row, if any.
+                let of = match row.kind {
+                    CATEGORY => Some(row_category()),
+                    MUSIC => None,
+                    _ => self.channel(ChannelId(row.id.into()))?.category,
+                };
+                // Before which category it goes: none, to be last.
+                let next = match of {
+                    None => before.first().copied(),
+                    Some(of) if row.kind == CATEGORY && upper => Some(of),
+                    Some(of) => before.get(before.iter().position(|c| *c == of)? + 1).copied(),
+                };
+                if next == Some(id) {
+                    return None;
+                }
+                let heading = |category: CategoryId| {
+                    rows.iter().position(|r| r.kind == CATEGORY && CategoryId(r.id.into()) == category)
+                };
+                let line = match next {
+                    Some(next) => (heading(next)?, false),
+                    None => (rows.len() - 1, true),
+                };
+                let mut order = before.clone();
+                order.retain(|c| *c != id);
+                let at = next.and_then(|next| order.iter().position(|c| *c == next)).unwrap_or(order.len());
+                order.insert(at, id);
+                (order != before).then_some(Aim { order: ToServer::ArrangeCategories(order), line })
+            }
+            _ => None,
+        }
+    }
+
     /// The order of the channels once one moves up or down among those beside it.
     pub fn move_channel(&self, id: ChannelId, by: i32) -> Option<Vec<(ChannelId, Option<CategoryId>)>> {
-        let mut groups: Vec<(Option<CategoryId>, Vec<ChannelId>)> = self
-            .groups()
-            .into_iter()
-            .map(|(category, channels)| (category.map(|c| c.id), channels.iter().map(|c| c.id).collect()))
-            .collect();
+        let mut groups = self.id_groups();
         let (_, group) = groups.iter_mut().find(|(_, group)| group.contains(&id))?;
         let at = group.iter().position(|c| *c == id)?;
         let to = at.checked_add_signed(by as isize).filter(|to| *to < group.len())?;
@@ -194,18 +288,14 @@ impl Layout {
 
     /// The order of the channels once one is put last into another category, or none.
     pub fn move_to(&self, id: ChannelId, category: Option<CategoryId>) -> Option<Vec<(ChannelId, Option<CategoryId>)>> {
-        let mut groups: Vec<(Option<CategoryId>, Vec<ChannelId>)> = self
-            .groups()
-            .into_iter()
-            .map(|(category, channels)| (category.map(|c| c.id), channels.iter().map(|c| c.id).collect()))
-            .collect();
+        let mut groups = self.id_groups();
         groups.iter_mut().find(|(_, group)| group.contains(&id))?.1.retain(|c| *c != id);
         groups.iter_mut().find(|(c, _)| *c == category)?.1.push(id);
         Some(flatten(groups))
     }
 }
 
-fn flatten(groups: Vec<(Option<CategoryId>, Vec<ChannelId>)>) -> Vec<(ChannelId, Option<CategoryId>)> {
+fn flatten(groups: Groups) -> Vec<(ChannelId, Option<CategoryId>)> {
     let each = |(category, group): (Option<CategoryId>, Vec<ChannelId>)| {
         group.into_iter().map(move |id| (id, category))
     };
@@ -313,6 +403,62 @@ mod tests {
             Some(vec![CategoryId(11), CategoryId(10)])
         );
         assert_eq!(layout.move_category(CategoryId(11), 1), None);
+    }
+
+    #[test]
+    fn dragged_channels_go_where_they_are_let_go() {
+        let layout = layout();
+        // Rows: music 9, 1, Text 10: 2, 3, Voice 11: 4.
+        shown(&layout);
+        let channel = |id| Dragged { kind: TEXT, id };
+        let channels = |aim: Option<Aim>| match aim.map(|aim| (aim.order, aim.line)) {
+            Some((ToServer::ArrangeChannels(order), line)) => {
+                (order.into_iter().map(|(id, c)| (id.0, c.map(|c| c.0))).collect::<Vec<_>>(), line)
+            }
+            other => panic!("{other:?}"),
+        };
+        // Below 3: after it, in Text.
+        assert_eq!(
+            channels(layout.aim(channel(2), 4, false)),
+            (vec![(1, None), (3, Some(10)), (2, Some(10)), (4, Some(11))], (4, true))
+        );
+        // Over Voice's heading, low: first in Voice; high: last in Text.
+        assert_eq!(
+            channels(layout.aim(channel(1), 5, false)),
+            (vec![(2, Some(10)), (3, Some(10)), (1, Some(11)), (4, Some(11))], (5, true))
+        );
+        assert_eq!(
+            channels(layout.aim(channel(1), 5, true)),
+            (vec![(2, Some(10)), (3, Some(10)), (1, Some(10)), (4, Some(11))], (5, false))
+        );
+        // Below the music channel: first of all.
+        assert_eq!(
+            channels(layout.aim(Dragged { kind: VOICE, id: 4 }, 0, false)),
+            (vec![(4, None), (1, None), (2, Some(10)), (3, Some(10))], (0, true))
+        );
+        // Where it is already: nothing to do.
+        assert_eq!(layout.aim(channel(2), 3, true), None);
+        assert_eq!(layout.aim(channel(2), 3, false), None);
+        assert_eq!(layout.aim(channel(2), 4, true), None);
+    }
+
+    #[test]
+    fn dragged_categories_go_before_or_after_others() {
+        let layout = layout();
+        shown(&layout);
+        let category = |id| Dragged { kind: CATEGORY, id };
+        let categories = |aim: Option<Aim>| match aim.map(|aim| (aim.order, aim.line)) {
+            Some((ToServer::ArrangeCategories(order), line)) => (order.into_iter().map(|c| c.0).collect::<Vec<_>>(), line),
+            other => panic!("{other:?}"),
+        };
+        // Voice above Text, from Text's heading or anything above it.
+        assert_eq!(categories(layout.aim(category(11), 2, true)), (vec![11, 10], (2, false)));
+        assert_eq!(categories(layout.aim(category(11), 1, false)), (vec![11, 10], (2, false)));
+        // Text after Voice: over a channel of Voice; the line is below the last row.
+        assert_eq!(categories(layout.aim(category(10), 6, true)), (vec![11, 10], (6, true)));
+        // Over its own channels, or right before the one after it: where it is.
+        assert_eq!(layout.aim(category(10), 3, false), None);
+        assert_eq!(layout.aim(category(10), 5, true), None);
     }
 
     #[test]

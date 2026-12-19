@@ -799,7 +799,7 @@ impl Library for Tones {
         })
     }
 
-    fn load(&self, song: &Song) -> Tape {
+    fn load(&self, song: &Song, _from: Duration) -> Tape {
         let tape = Tape::new();
         if song.title == "broken" {
             tape.end();
@@ -846,12 +846,13 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
         }),
         ..Options::default()
     };
-    let server = Server::new(endpoint, Db::from(pool), options).await.unwrap();
+    let server = Server::new(endpoint, Db::from(pool.clone()), options).await.unwrap();
     tokio::spawn(async move { server.run().await });
 
     let mut zoe = Client::connect(addr).await;
-    let channels = match zoe.ask(register("zoe", PASSWORD)).await {
+    let (me, channels) = match zoe.ask(register("zoe", PASSWORD)).await {
         ToClient::Welcome {
+            you,
             session,
             channels,
             commands,
@@ -860,7 +861,7 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
             zoe.session = session;
             let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
             assert!(names.contains(&"play") && names.contains(&"skip"), "{names:?}");
-            channels
+            (you, channels)
         }
         other => panic!("{other:?}"),
     };
@@ -950,8 +951,26 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
     assert_eq!(playing.channel, Some(lounge));
     let song = playing.playing.unwrap();
     assert_eq!((song.title.as_str(), song.about.as_str(), song.length_ms), ("abc", "Tones", 3000));
+    assert_eq!(playing.by, Some(me.id));
     zoe.tell(ToServer::Control(Control::Pause)).await;
     zoe.wait_for(|heard| matches!(heard, ToClient::Queue(queue) if queue.paused).then_some(())).await;
+    // Who queued it moves about in it, without a word.
+    zoe.tell(ToServer::Control(Control::Seek(1500))).await;
+    let moved = |heard: ToClient| match heard {
+        ToClient::Queue(queue) if queue.loading && queue.played_ms == 1500 => Some(()),
+        _ => None,
+    };
+    zoe.wait_for(moved).await;
+    // Not past its end. (What it said before comes later than the queue does.)
+    zoe.tell(post(general, "/seek 0:09")).await;
+    let said = |heard: ToClient| match heard {
+        ToClient::Posted(message) if message.author.bot => {
+            assert!(!message.body.starts_with("Jumped"), "{}", message.body);
+            (message.body == "It's only 3s long.").then_some(())
+        }
+        _ => None,
+    };
+    zoe.wait_for(said).await;
     // This library can't search for more than songs.
     zoe.tell(ToServer::Search("  some   words ".into())).await;
     let found = zoe
@@ -964,6 +983,20 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
     // The owner can take it out of the channel.
     zoe.tell(ToServer::Disconnect(bot.session)).await;
     zoe.sees(bot.session, None).await;
+
+    // And rename it, but not with someone else's name, nor anyone but a bot. It keeps its name.
+    let bot = bot.user.id;
+    zoe.tell(ToServer::RenameBot { bot, name: " dj.kun ".into() }).await;
+    let renamed = |heard: ToClient| match heard {
+        ToClient::Changed(user) if user.id == bot => Some(user.name),
+        _ => None,
+    };
+    assert_eq!(zoe.wait_for(renamed).await, "dj.kun");
+    assert_eq!(zoe.refused(ToServer::RenameBot { bot, name: "ZOE".into() }).await, Refusal::NameTaken);
+    assert_eq!(zoe.refused(ToServer::RenameBot { bot, name: "d j".into() }).await, Refusal::BadName);
+    let not_a_bot = ToServer::RenameBot { bot: me.id, name: "zed".into() };
+    assert_eq!(zoe.refused(not_a_bot).await, Refusal::NotAllowed);
+    assert_eq!(Db::from(pool).bot("kun-bot").await.unwrap().name, "dj.kun");
 }
 
 #[sqlx::test]
@@ -1025,6 +1058,9 @@ async fn owners_and_admins_run_the_server(pool: PgPool) {
     assert_eq!(max.refused(unnamed).await, Refusal::BadChannelName);
     let music = ToServer::AddChannel { name: "x".into(), kind: ChannelKind::Music, category: None };
     assert_eq!(max.refused(music).await, Refusal::NotAllowed);
+    // Into a category that isn't there: refused, and not as if the server broke.
+    let nowhere = ToServer::AddChannel { name: "x".into(), kind: ChannelKind::Text, category: Some(CategoryId(0)) };
+    assert_eq!(max.refused(nowhere).await, Refusal::NoSuchChannel);
     // Games first, then the others; and lol on its own, first of all.
     max.tell(ToServer::ArrangeCategories(vec![games, categories[0].id, categories[1].id])).await;
     let (arranged, _) = eve.arranged().await;

@@ -6,7 +6,7 @@ use super::{
     files::{self, Whose},
 };
 use crate::{
-    AppWindow, Ask, Hub, PersonRow, Theme,
+    AppWindow, Ask, Hub, PersonRow, Places, Theme,
     log,
     net::Command,
     pictures::PERSON,
@@ -31,6 +31,7 @@ pub enum Asked {
     RemoveCategory(CategoryId),
     RemoveChannel(ChannelId),
     Delete(MessageId),
+    RenameBot(UserId),
 }
 
 /// What the question looks like.
@@ -60,6 +61,8 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     hub.on_choose_bot_picture(move || files::choose_picture(on.clone(), Whose::Bot));
     let on = app.clone();
     hub.on_remove_bot_picture(move || on.borrow().tell(ToServer::SetBotPicture(None)));
+    let on = app.clone();
+    hub.on_rename_bot(move |name| on.borrow().rename_bot(&name));
     let on = app.clone();
     hub.on_log_out(move || on.borrow_mut().log_out());
 }
@@ -105,6 +108,10 @@ impl App {
             Asked::RemoveCategory(id) => Ok(ToServer::RemoveCategory(id)),
             Asked::RemoveChannel(id) => Ok(ToServer::RemoveChannel(id)),
             Asked::Delete(id) => Ok(ToServer::Delete(id)),
+            Asked::RenameBot(bot) => {
+                let name = text.trim();
+                check_name(name).map(|()| ToServer::RenameBot { bot, name: name.to_owned() })
+            }
         };
         match message {
             // It stays, to be typed again.
@@ -235,6 +242,32 @@ impl App {
         }
     }
 
+    /// What an admin drags is over a row: where it would go shows.
+    pub(super) fn aim(&mut self, index: i32, upper: bool) {
+        let window = self.window();
+        let rows = window.global::<Places>();
+        let Some(chat) = &mut self.chat else { return };
+        let dragged = places::Dragged {
+            kind: rows.get_drag_kind(),
+            id: rows.get_drag_id().into(),
+        };
+        let aim = usize::try_from(index).ok().and_then(|index| chat.layout.aim(dragged, index, upper));
+        rows.set_line_at(aim.as_ref().map_or(-1, |aim| aim.line.0 as i32));
+        rows.set_line_below(aim.as_ref().is_some_and(|aim| aim.line.1));
+        chat.aim = aim.map(|aim| aim.order);
+    }
+
+    /// What was dragged is let go: it goes where it was over; unless the drag was cut short.
+    pub(super) fn drop_dragged(&mut self, done: bool) {
+        self.window().global::<Places>().set_line_at(-1);
+        let Some(order) = self.chat.as_mut().and_then(|chat| chat.aim.take()) else {
+            return;
+        };
+        if done {
+            self.tell(order);
+        }
+    }
+
     pub(super) fn move_to(&mut self, channel: ChannelId, category: Option<CategoryId>) {
         let Some(chat) = &self.chat else { return };
         if let Some(order) = chat.layout.move_to(channel, category) {
@@ -304,6 +337,7 @@ impl App {
                 && mine >= Role::Admin
                 && (user.role < Role::Owner || mine == Role::Owner),
             can_promote: mine == Role::Owner && !user.bot && user.role != Role::Owner,
+            can_rename: mine == Role::Owner && user.bot,
             admin: user.role == Role::Admin,
         });
     }
@@ -353,6 +387,39 @@ impl App {
             self.tell(ToServer::Disconnect(member.session));
         }
         self.close_person();
+    }
+
+    /// The owner renames the music bot, in the server's settings.
+    fn rename_bot(&self, typed: &str) {
+        let Some(chat) = &self.chat else { return };
+        let window = self.window();
+        let name = typed.trim();
+        match (chat.people.bot(), check_name(name)) {
+            (Some(bot), Ok(())) => self.tell(ToServer::RenameBot { bot: bot.id, name: name.to_owned() }),
+            (_, Err(why)) => window.set_notice(why.to_string().into()),
+            (None, _) => {}
+        }
+    }
+
+    /// The owner renames the bot that the person panel is about.
+    pub(super) fn ask_rename_person(&mut self) {
+        let Some(chat) = &self.chat else { return };
+        let Some(bot) = self.person.and_then(|who| chat.people.get(who.user)).map(|p| p.user.clone()) else {
+            return;
+        };
+        if !bot.bot {
+            return;
+        }
+        self.close_person();
+        let title = format!("Rename {}", bot.name);
+        let question = Question {
+            title: &title,
+            about: "Everyone sees it by that name, in its old messages too.",
+            field: Some((&bot.name, "Its name")),
+            confirm: "Rename",
+            danger: false,
+        };
+        self.ask(Asked::RenameBot(bot.id), &question);
     }
 
     pub(super) fn set_person_admin(&mut self, admin: bool) {

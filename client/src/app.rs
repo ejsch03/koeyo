@@ -8,7 +8,7 @@ use crate::{
     AppWindow, CommandRow, Crowd, Devices, Hub, MessageRow, Page, Places, Talk, Tunes,
     chime::{self, Chime},
     crowd::People,
-    jukebox::Jukebox,
+    jukebox::{self, Jukebox},
     log::{self, Change, Log, Shown},
     media::{Decoded, Media},
     net::{self, Command, Event, Login},
@@ -65,6 +65,8 @@ struct App {
     stage: Stage,
     pictures: Rc<RefCell<Pictures>>,
     media: Media,
+    /// A newer koeyo's installer, once it's fetched and checked.
+    update: Option<crate::update::Ready>,
     /// Whom the person panel is about.
     person: Option<Who>,
     /// Whether the user wants to be heard and to hear, in whatever voice channel.
@@ -113,6 +115,21 @@ struct Attachment {
     failed: bool,
 }
 
+impl Chat {
+    /// Whoever queued what plays may move about in it, from its voice channel.
+    fn seeking(&self) -> jukebox::Seeking {
+        let by = self.jukebox.by();
+        let there = self.jukebox.channel().is_some() && self.rooms.here() == self.jukebox.channel();
+        let (can, tip) = match (by == Some(self.me.id), there, by.and_then(|by| self.people.name(by))) {
+            (true, true, _) => (true, String::new()),
+            (true, false, _) => (false, "Join its voice channel to jump around in it".to_owned()),
+            (false, _, Some(name)) => (false, format!("Only {name}, who queued it, can jump around in it")),
+            (false, _, None) => (false, String::new()),
+        };
+        jukebox::Seeking { can, tip }
+    }
+}
+
 /// What the server told.
 struct Chat {
     address: String,
@@ -134,6 +151,8 @@ struct Chat {
     message_rows: Rc<VecModel<MessageRow>>,
     /// Since when each voice channel has had people in it.
     active: HashMap<ChannelId, Instant>,
+    /// What an admin's drag would do, if they let go now.
+    aim: Option<ToServer>,
     /// The channel that the user asked to join, until they're there.
     joining: Option<ChannelId>,
     /// When the user entered their voice channel, and when a ping last came back.
@@ -183,6 +202,7 @@ pub fn start(
     window.set_name(settings.name.as_str().into());
     window.set_keep_noise(settings.audio.keep_noise);
     window.global::<Hub>().set_looks(theme::rows());
+    window.global::<crate::Updates>().set_version(crate::update::version().into());
     let look = theme::find(&settings.theme);
     theme::apply(window, look);
     // Windows' bar only takes colors once there's a window.
@@ -199,6 +219,7 @@ pub fn start(
         stage: Stage::new(window.as_weak(), commands.clone(), settings.screen),
         pictures: Rc::new(RefCell::new(Pictures::new(pictures_folder()))),
         media: Media::new(decoded),
+        update: None,
         commands,
         settings,
         path,
@@ -342,6 +363,8 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     window.on_disconnect_person(move || on.borrow_mut().disconnect_person());
     let on = app.clone();
     window.on_set_person_admin(move |admin| on.borrow_mut().set_person_admin(admin));
+    let on = app.clone();
+    window.on_rename_person(move || on.borrow_mut().ask_rename_person());
     let (on, weak) = (app.clone(), window.as_weak());
     window.on_set_stream_quality(move |lines| {
         let fps = weak.unwrap().get_stream_fps();
@@ -436,6 +459,10 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     places.on_move(move |kind, id, by| on.borrow_mut().move_place(kind, id.into(), by));
     let on = app.clone();
+    places.on_aim(move |index, upper| on.borrow_mut().aim(index, upper));
+    let on = app.clone();
+    places.on_drop(move |done| on.borrow_mut().drop_dragged(done));
+    let on = app.clone();
     places.on_move_to(move |channel, category| {
         let category = (category >= 0).then(|| CategoryId(category.into()));
         on.borrow_mut().move_to(ChannelId(channel.into()), category);
@@ -480,6 +507,15 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
         };
         on.borrow().tell(ToServer::Control(control));
     });
+    let on = app.clone();
+    tunes.on_seek(move |fraction| on.borrow_mut().seek(fraction));
+
+    // A newer koeyo, once it's ready.
+    crate::update::watch(|ready| {
+        let _ = slint::invoke_from_event_loop(move || with_app(|app| app.update_ready(ready)));
+    });
+    let on = app.clone();
+    window.global::<crate::Updates>().on_install(move || on.borrow().install_update());
 
     files::wire(window, app);
     manage::wire(window, app);
@@ -1003,6 +1039,7 @@ impl App {
             current: None,
             message_rows,
             active: welcome.active,
+            aim: None,
             joining: None,
             entered: None,
             latency: None,
@@ -1210,7 +1247,8 @@ impl App {
             && chat.jukebox.is_playing()
         {
             let tunes = window.global::<Tunes>();
-            chat.jukebox.show_playing(&tunes, &mut self.pictures.borrow_mut(), Instant::now());
+            let seeking = chat.seeking();
+            chat.jukebox.show_playing(&tunes, &mut self.pictures.borrow_mut(), Instant::now(), &seeking);
         }
         // GIFs don't move where nobody sees them.
         let seen = window.window().is_visible() && !window.window().is_minimized();
@@ -1285,12 +1323,43 @@ impl App {
         chat.people.show(&chat.rooms, &mut self.pictures.borrow_mut(), light, &playing);
     }
 
+    /// A newer koeyo was fetched and checked.
+    fn update_ready(&mut self, ready: crate::update::Ready) {
+        let window = self.window();
+        let updates = window.global::<crate::Updates>();
+        let named = crate::update::named(&ready.manifest.version, Some(ready.manifest.build));
+        updates.set_ready_version(named.into());
+        updates.set_ready(true);
+        self.update = Some(ready);
+    }
+
+    /// It installs, which closes this koeyo; the new one starts.
+    fn install_update(&self) {
+        let Some(ready) = &self.update else { return };
+        match ready.install() {
+            Ok(()) => drop(slint::quit_event_loop()),
+            Err(e) => self.window().set_notice(format!("The update can't be installed: {e:#}.").into()),
+        }
+    }
+
+    /// The user clicked so far along the song that plays.
+    fn seek(&mut self, fraction: f32) {
+        let Some(chat) = &mut self.chat else { return };
+        if !chat.seeking().can {
+            return;
+        }
+        if let Some(to) = chat.jukebox.seek(fraction) {
+            self.tell(ToServer::Control(Control::Seek(to)));
+            self.show_tunes();
+        }
+    }
+
     /// Shows the music, and what was looked for.
     fn show_tunes(&self) {
         let Some(chat) = &self.chat else { return };
         let window = self.window();
         let tunes = window.global::<Tunes>();
-        chat.jukebox.show(&tunes, &mut self.pictures.borrow_mut(), Instant::now());
+        chat.jukebox.show(&tunes, &mut self.pictures.borrow_mut(), Instant::now(), &chat.seeking());
         let channel = chat.jukebox.channel().and_then(|c| chat.layout.channel(c));
         tunes.set_channel(channel.map_or("", |c| c.name.as_str()).into());
         let words = chat.jukebox.words();

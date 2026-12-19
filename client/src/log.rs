@@ -417,7 +417,7 @@ fn when(ms: i64, today: Date) -> When {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koeyo_common::proto::{ChannelId, Reply, Role};
+    use koeyo_common::proto::{Card, ChannelId, Reply, Role};
 
     fn user(id: i64, name: &str) -> User {
         User {
@@ -546,6 +546,20 @@ mod tests {
         let reaction = slint::Model::row_data(&row.reactions, 0).unwrap();
         assert_eq!((reaction.count, reaction.mine), (2, true));
         assert_eq!(reaction.who, "You and max reacted with 👍");
+    }
+
+    #[test]
+    fn the_bot_answers_with_its_card_alone() {
+        let mut log = Log::default();
+        let me = user(1, "zoë");
+        let mut answer = message(1, 2, 0);
+        answer.author = User { bot: true, ..user(2, "kun-bot") };
+        answer.body = "Paused.".into();
+        answer.card = Some(Card { lines: vec!["Paused.".into()], ..Card::default() });
+        log.posted(answer);
+        let row = &rows(&log, &me)[0];
+        // (Its words stay in the message, for replies to it.)
+        assert!(row.card && !row.has_text);
     }
 
     #[test]

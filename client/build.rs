@@ -15,6 +15,8 @@ fn main() {
 
     // The icon, for Windows to show the program with, and for its installer.
     println!("cargo::rerun-if-changed=src/logo.rs");
+    // Which build it is, for updates: the website's are numbered.
+    println!("cargo::rerun-if-env-changed=KOEYO_BUILD");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo says where"));
     let icon = out.join("koeyo.ico");
     fs::write(&icon, ico()).expect("the icon is written");

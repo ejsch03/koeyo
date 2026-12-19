@@ -3,9 +3,9 @@
 
 use super::{App, Attachment, is_typing};
 use crate::{
-    AppWindow, GifRow, Hub, Pending, Talk,
+    AppWindow, GifRow, Hub, Pending, Talk, Viewer,
     log,
-    media::Key,
+    media::{self, Key},
     net::Command,
     pictures,
 };
@@ -51,7 +51,12 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     talk.on_copy(move |id| on.borrow().copy(MessageId(id.into())));
     let on = app.clone();
-    talk.on_open_file(move |id| on.borrow_mut().open_file(FileId(id.into())));
+    talk.on_open_file(move |id| on.borrow_mut().view_file(FileId(id.into())));
+    let viewer = window.global::<Viewer>();
+    let on = app.clone();
+    viewer.on_open_outside(move |id| on.borrow_mut().open_file(FileId(id.into())));
+    let on = app.clone();
+    viewer.on_save(move |id| save_file(on.clone(), FileId(id.into())));
     let on = app.clone();
     talk.on_save_file(move |id| save_file(on.clone(), FileId(id.into())));
     let on = app.clone();
@@ -330,6 +335,30 @@ impl App {
             Ok(()) => self.toast("Copied."),
             Err(e) => warn!("can't copy: {e}"),
         }
+    }
+
+    /// A picture shows large, in the middle of the window; other files open as they did.
+    fn view_file(&mut self, id: FileId) {
+        let Some((w, h, name)) = self.file(id).and_then(|file| Some((file.image?.0, file.image?.1, file.name.clone()))) else {
+            return self.open_file(id);
+        };
+        let window = self.window();
+        let scale = window.window().scale_factor();
+        let size = window.window().size().to_logical(scale);
+        let room = (size.width * 0.85, size.height * 0.85 - 44.0);
+        let physical = |(w, h): (f32, f32)| ((w * scale).round() as u32, (h * scale).round() as u32);
+        let (large_w, large_h) = media::viewed_size(w, h, room);
+        let small = self.media.slot(Key::File(id), physical(media::shown_size(w, h, media::MOST_SHOWN)));
+        let large = self.media.slot(Key::Large(id), physical((large_w, large_h)));
+        let viewer = window.global::<Viewer>();
+        viewer.set_file(id.0 as i32);
+        viewer.set_name(name.into());
+        viewer.set_small(small as i32);
+        viewer.set_large(large as i32);
+        viewer.set_width(large_w);
+        viewer.set_height(large_h);
+        viewer.set_shown(true);
+        self.ask_for_pictures();
     }
 
     fn open_file(&mut self, id: FileId) {

@@ -325,6 +325,10 @@ impl Session<'_> {
                 let done = shared.set_bot_picture(&seat.user(), picture).await;
                 self.settle(done).await?;
             }
+            ToServer::RenameBot { bot, name } => {
+                let done = shared.rename_bot(&seat.user(), bot, &name).await;
+                self.settle(done).await?;
+            }
             ToServer::SetAdmin { user, admin } => {
                 let done = shared.set_admin(&seat.user(), user, admin).await;
                 self.settle(done).await?;

@@ -21,6 +21,7 @@ mod settings;
 mod stage;
 mod theme;
 mod tray;
+mod update;
 mod voice;
 
 slint::include_modules!();

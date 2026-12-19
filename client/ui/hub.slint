@@ -11,6 +11,14 @@ export struct LookRow {
     text: color,
 }
 
+// Updates: which koeyo this is, and a newer one once it's fetched and checked.
+export global Updates {
+    in property <string> version;
+    in property <bool> ready;
+    in property <string> ready-version;
+    callback install();
+}
+
 export global Hub {
     in property <string> name;
     in property <image> icon;
@@ -41,6 +49,7 @@ export global Hub {
     callback remove-icon();
     callback choose-bot-picture();
     callback remove-bot-picture();
+    callback rename-bot(string);
     callback log-out();
 }
 
@@ -218,11 +227,47 @@ export component ServerPanel inherits Rectangle {
                     clicked => { Hub.remove-bot-picture(); }
                 }
             }
+            if Hub.has-bot: HorizontalLayout {
+                spacing: 8px;
+                bot-name := Field {
+                    label: "Bot's name";
+                    text: Hub.bot-name;
+                    horizontal-stretch: 1;
+                    accepted => { Hub.rename-bot(self.text); }
+                }
+                VerticalLayout {
+                    alignment: end;
+                    PrimaryButton {
+                        width: 70px;
+                        text: "Save";
+                        tip: "Rename the music bot";
+                        enabled: bot-name.text != Hub.bot-name;
+                        clicked => { Hub.rename-bot(bot-name.text); }
+                    }
+                }
+            }
             Text {
                 text: "Right-click someone in the member list to make them an admin. Admins can change channels and disconnect people.";
                 color: Theme.faint;
                 font-size: 12px;
                 wrap: word-wrap;
+            }
+        }
+        HorizontalLayout {
+            padding-left: 4px;
+            spacing: 10px;
+            Text {
+                text: Updates.ready ? "koeyo " + Updates.ready-version + " is ready" : "koeyo " + Updates.version;
+                overflow: elide;
+                color: Theme.faint;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if Updates.ready: LinkButton {
+                text: "Update";
+                tip: "Installs it, and koeyo starts again";
+                clicked => { Updates.install(); }
             }
         }
         MenuLine {

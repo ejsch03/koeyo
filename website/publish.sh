@@ -2,12 +2,33 @@
 # Builds the client and its installer for others to download, and puts them on the website with
 # everything else there. For Git Bash on Windows, with NSIS installed. `publish.sh --dry-run`
 # leaves the result in target/website.
+#
+# Clients update themselves from update.json, which is signed with the key at
+# ~/.koeyo-publish/update-signing.pem (or KOEYO_SIGNING_KEY): client/src/update.rs has its public
+# half. Keep a copy of it somewhere safe: without it, those who installed koeyo can't be updated.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 host=gronk
 target=x86_64-pc-windows-msvc
 out=target/website
 makensis="${MAKENSIS:-/c/Program Files (x86)/NSIS/makensis.exe}"
+key="${KOEYO_SIGNING_KEY:-$HOME/.koeyo-publish/update-signing.pem}"
+
+# The key is the one that clients check updates with.
+if [ ! -f "$key" ]; then
+    echo "There's no key to sign updates with at $key." >&2
+    exit 1
+fi
+ours=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | xxd -p -c 32)
+theirs=$(grep -o '0x[0-9a-f][0-9a-f]' client/src/update.rs | head -32 | sed 's/0x//' | tr -d '\n')
+if [ "$ours" != "$theirs" ]; then
+    echo "Clients check updates with another key than $key." >&2
+    exit 1
+fi
+
+# Builds are numbered by when they were made: a newer one is an update.
+KOEYO_BUILD=$(date +%s)
+export KOEYO_BUILD
 
 # The client mustn't need a runtime that not everyone has installed, nor tell where it was built.
 home=$(cygpath -w "$HOME")
@@ -34,17 +55,27 @@ w() { cygpath -aw "$1"; }  # makensis reads paths from its script's folder
 
 # What changes has its version in its link, for nobody to get an old one from a cache.
 version=$(cd $out && cat koeyo-setup.exe *.css *.js *.svg *.webp *.txt | sha256sum | cut -c1-12)
+size=$(stat -c %s $out/koeyo-setup.exe)
+sha256=$(sha256sum $out/koeyo-setup.exe | cut -d' ' -f1)
+
+# What clients update to.
+printf '{"build": %s, "version": "%s", "file": "koeyo-setup.exe?v=%s", "size": %s, "sha256": "%s"}\n' \
+    "$KOEYO_BUILD" "$number" "$version" "$size" "$sha256" > $out/update.json
+openssl pkeyutl -sign -rawin -inkey "$key" -in $out/update.json -out $out/update.sig
+openssl pkey -in "$key" -pubout -out $out/key.pub
+openssl pkeyutl -verify -rawin -pubin -inkey $out/key.pub -in $out/update.json -sigfile $out/update.sig > /dev/null
+rm $out/key.pub
 sed -i \
     -e "s/{{V}}/$version/g" \
     -e "s/{{VERSION}}/$number/" \
     -e "s/{{DATE}}/$(LC_ALL=C date '+%B %-d, %Y')/" \
-    -e "s/{{MB}}/$(($(stat -c %s $out/koeyo-setup.exe) / 1000000))/" \
-    -e "s/{{SHA256}}/$(sha256sum $out/koeyo-setup.exe | cut -d' ' -f1)/" \
+    -e "s/{{MB}}/$((size / 1000000))/" \
+    -e "s/{{SHA256}}/$sha256/" \
     $out/index.html
 if grep -F '{{' $out/index.html; then exit 1; fi
 
 [ "${1:-}" = --dry-run ] && exit
-# The page comes last, when all that it links to is there.
-tar -C $out -c --exclude index.html . | ssh $host 'tar -C /var/www/koeyo -x --no-same-permissions'
-tar -C $out -c index.html | ssh $host 'tar -C /var/www/koeyo -x --no-same-permissions'
-echo "https://koeyo.rustychads.com has version $version."
+# The page and the update come last, when all that they name is there.
+tar -C $out -c --exclude index.html --exclude 'update.*' . | ssh $host 'tar -C /var/www/koeyo -x --no-same-permissions'
+tar -C $out -c index.html update.json update.sig | ssh $host 'tar -C /var/www/koeyo -x --no-same-permissions'
+echo "https://koeyo.rustychads.com has version $version (build $KOEYO_BUILD)."

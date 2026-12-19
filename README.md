@@ -29,10 +29,11 @@ that a shared screen doesn't give them away.
 ## Who may do what
 
 The server's owner is the account named in `KOEYO_OWNER`, which they make like anyone else.
-They name the server, give it and the music bot their pictures (click the server's name), and
-make others admins (click someone). Admins add, rename, arrange and remove categories and
-channels (right-click one, or "Add a category" under them), delete any message, and disconnect
-anyone from voice, the bot too. The list on the right shows who's what.
+They name the server, give it and the music bot their pictures (click the server's name), rename
+the bot (there, or by clicking it), and make others admins (click someone). Admins add, rename,
+arrange and remove categories and channels (right-click one, or "Add a category" under them, or
+drag one where it should be, into another category too), delete any message, and disconnect
+anyone from voice, the bot too. The list on the right shows who's what, the bots last.
 
 Each chooses a look for themselves, among koeyo's own and Squint's.
 
@@ -95,6 +96,7 @@ works too. The others:
 | `/pause`, `/resume` | `/stop`, `/continue` | |
 | `/queue` | `/q` | Show the queue |
 | `/remove <position>` | `/rm` | Remove a song by its number in the queue; 0 skips the current song |
+| `/seek <time>` | `/jump` | Jump to a time in the current song, such as `1:30`, if you queued it |
 | `/clear`, `/shuffle` | `/clean`, `/mix` | |
 | `/join`, `/leave` | `/j`, `/hop-in`, `/quit`, `/dip` | |
 | `/list <folder>` | `/ls` | List the songs in a folder on the server |
@@ -119,7 +121,9 @@ The server finds the account in `spotify/credentials.json` in its data folder, a
 keeps it (librespot's `--cache` folder, after logging in once), and there's no bot without it.
 Links to other music services are turned into Spotify's by [MusicLink](https://musiclink.one), with
 the key in `KOEYO_MUSICLINK_KEY`; without one, the bot only takes Spotify's links.
-`KOEYO_BOT_NAME` is what the bot is called (`kun-bot` unless it's set). Finding more than
+`KOEYO_BOT_NAME` is what the bot is called when its account is made (`kun-bot` unless it's set);
+the owner may rename it later. Who queued the song that plays may also click along its bar in the
+music channel to jump there. Finding more than
 songs in the music channel takes a Spotify app (developer.spotify.com): its id and secret,
 `{"client_id": "…", "client_secret": "…"}`, in `spotify/app.json` there.
 
@@ -221,6 +225,14 @@ To publish a new version of the page or the client, from Git Bash on Windows (wi
 ```sh
 website/publish.sh             # or with --dry-run, to only have it in target/website
 ```
+
+Clients update themselves: a few hours apart, they read `update.json` from the website, which
+names the newest installer, its size and its SHA-256, and is signed (`update.sig`, Ed25519). A
+newer one is fetched and checked, and an "Update" button installs it without a word, after which
+koeyo starts again. `publish.sh` signs with `~/.koeyo-publish/update-signing.pem`, whose public
+half is in `client/src/update.rs`; keep a copy of that key somewhere safe, for without it,
+nobody's koeyo can be updated anymore. Builds are numbered by when they were published
+(`KOEYO_BUILD`), and others, such as `cargo run`'s, aren't updated.
 
 When the version in `common/src/proto.rs` changed, update the server along with it. Should
 the server's identity ever change, change the fingerprint in `website/index.html` too.

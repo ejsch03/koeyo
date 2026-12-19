@@ -35,13 +35,23 @@ const USUAL_DELAY: Duration = Duration::from_millis(100);
 pub enum Key {
     File(FileId),
     Gif(String),
+    /// A picture made larger, for the viewer.
+    Large(FileId),
 }
 
 impl Key {
     fn fetch(&self) -> Fetch {
         match self {
-            Key::File(id) => Fetch::File(*id),
+            Key::File(id) | Key::Large(id) => Fetch::File(*id),
             Key::Gif(id) => Fetch::GifPreview(id.clone()),
+        }
+    }
+
+    /// What may wait for what's fetched.
+    fn waiting(fetch: &Fetch) -> Vec<Self> {
+        match fetch {
+            Fetch::File(id) => vec![Key::File(*id), Key::Large(*id)],
+            other => vec![Key::of(other)],
         }
     }
 
@@ -141,19 +151,16 @@ impl Media {
 
     /// The server sent what was asked for, if it could. Whether it was.
     pub fn arrived(&mut self, fetch: &Fetch, content: Option<Vec<u8>>) -> bool {
-        let Some(&slot) = self.slots.get(&Key::of(fetch)) else {
-            return false;
-        };
-        let state = &mut self.state[slot];
-        if !state.asked || state.done {
-            return false;
+        let slots = Key::waiting(fetch).into_iter().filter_map(|key| self.slots.get(&key).copied());
+        let waiting: Vec<usize> = slots.filter(|&slot| self.state[slot].asked && !self.state[slot].done).collect();
+        for &slot in &waiting {
+            self.state[slot].asked = false;
+            match &content {
+                Some(content) => self.decode(slot, content.clone()),
+                None => self.state[slot].done = true,
+            }
         }
-        state.asked = false;
-        match content {
-            Some(content) => self.decode(slot, content),
-            None => state.done = true,
-        }
-        true
+        !waiting.is_empty()
     }
 
     fn decode(&self, slot: usize, content: Vec<u8>) {
@@ -245,6 +252,16 @@ impl Media {
 pub fn shown_size(width: u32, height: u32, most: (f32, f32)) -> (f32, f32) {
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let scale = (most.0 / w).min(most.1 / h).min(1.0);
+    ((w * scale).round().max(16.0), (h * scale).round().max(16.0))
+}
+
+/// How large a picture shows in the viewer, in logical pixels: larger than in its message, as
+/// large as it is if there's room, and within `room`.
+pub fn viewed_size(width: u32, height: u32, room: (f32, f32)) -> (f32, f32) {
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    let (thumb, _) = shown_size(width, height, MOST_SHOWN);
+    let grown = (1.5 * thumb / w).max(1.0);
+    let scale = (room.0.max(16.0) / w).min(room.1.max(16.0) / h).min(grown);
     ((w * scale).round().max(16.0), (h * scale).round().max(16.0))
 }
 
@@ -343,6 +360,32 @@ mod tests {
         assert_eq!(shown_size(100, 50, MOST_SHOWN), (100.0, 50.0));
         assert_eq!(shown_size(4000, 100, MOST_SHOWN), (400.0, 16.0));
         assert_eq!(shown_size(0, 0, MOST_SHOWN), (16.0, 16.0));
+    }
+
+    #[test]
+    fn viewed_pictures_are_larger() {
+        let room = (1000.0, 700.0);
+        // Small ones grow; large ones show as large as they are, or as fits.
+        assert_eq!(viewed_size(100, 50, room), (150.0, 75.0));
+        assert_eq!(viewed_size(800, 600, room), (800.0, 600.0));
+        assert_eq!(viewed_size(4000, 3000, room), (933.0, 700.0));
+    }
+
+    #[test]
+    fn a_larger_one_comes_with_the_same_file() {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut media = Media::new(sender);
+        media.slot(Key::File(FileId(7)), (20, 10));
+        media.wanted();
+        assert!(media.arrived(&Fetch::File(FileId(7)), Some(gif(1))));
+        media.decoded(receiver.blocking_recv().unwrap());
+        let large = media.slot(Key::Large(FileId(7)), (80, 40));
+        assert_eq!(media.wanted(), [Fetch::File(FileId(7))]);
+        assert!(media.arrived(&Fetch::File(FileId(7)), Some(gif(1))));
+        let decoded = receiver.blocking_recv().unwrap();
+        assert_eq!((decoded.slot, decoded.frames[0].0.width()), (large, 80));
+        // (Once each.)
+        assert!(!media.arrived(&Fetch::File(FileId(7)), Some(gif(1))));
     }
 
     #[test]
