@@ -32,16 +32,24 @@ export global Tips {
     in-out property <length> width;
     in-out property <length> height;
     in-out property <bool> shown;
-    public function show(text: string, x: length, y: length, width: length, height: length) {
+    // Which hint it is: each has its number.
+    in-out property <int> turn;
+    // What takes the hint with that number away, once nobody has it anymore.
+    callback hold(int) -> [int];
+    // Returns its number.
+    public function show(text: string, x: length, y: length, width: length, height: length) -> int {
         self.text = text;
         self.x = x;
         self.y = y;
         self.width = width;
         self.height = height;
         self.shown = false;
+        self.turn += 1;
+        return self.turn;
     }
-    public function hide(text: string) {
-        if (self.text == text) {
+    // Unless there's another one by now.
+    public function hide(turn: int) {
+        if (self.turn == turn) {
             self.text = "";
             self.shown = false;
         }
@@ -51,14 +59,20 @@ export global Tips {
 // Shows a hint for what's under the pointer: put it where it's hovered.
 export component Tip inherits TouchArea {
     in property <string> tip;
+    private property <int> turn;
+    // This goes when the whole of it does, which nothing else tells: then it's neither hovered nor
+    // not anymore.
+    private property <[int]> held;
     changed has-hover => {
         if (self.has-hover && root.tip != "") {
-            Tips.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+            root.turn = Tips.show(root.tip, self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+            root.held = Tips.hold(root.turn);
         } else {
-            Tips.hide(root.tip);
+            Tips.hide(root.turn);
+            root.held = [];
         }
     }
-    changed pressed => { if (self.pressed) { Tips.hide(root.tip); } }
+    changed pressed => { if (self.pressed) { Tips.hide(root.turn); } }
 }
 
 // The hint itself, above all else.

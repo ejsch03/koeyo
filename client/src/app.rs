@@ -7,7 +7,7 @@ mod setup;
 
 use crate::{
     AppWindow, CommandRow, Crowd, Devices, Hub, Lending, MessageRow, Named, Page, Places, Scale,
-    Talk, Tunes,
+    Talk, Tips, Tunes,
     chime::{self, Chime},
     crowd::People,
     jukebox::{self, Jukebox},
@@ -28,7 +28,7 @@ use koeyo_common::{
 };
 use koeyo_screen::share;
 use slint::{
-    ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel, Weak,
+    ComponentHandle, Model, ModelRc, ModelTracker, SharedString, Timer, TimerMode, VecModel, Weak,
     winit_030::{
         EventResult, WinitWindowAccessor,
         winit::event::{ElementState, MouseButton, WindowEvent},
@@ -222,6 +222,40 @@ fn with_app(act: impl FnOnce(&mut App)) {
     }
 }
 
+/// What has a hint about it has this too, while it's hovered. The hint goes away with it.
+struct Hint {
+    window: Weak<AppWindow>,
+    turn: i32,
+}
+
+impl Model for Hint {
+    type Data = i32;
+
+    fn row_count(&self) -> usize {
+        0
+    }
+
+    fn row_data(&self, _: usize) -> Option<i32> {
+        None
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &()
+    }
+}
+
+impl Drop for Hint {
+    fn drop(&mut self) {
+        let (window, turn) = (self.window.clone(), self.turn);
+        // (The window is busy with what's in it.)
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(window) = window.upgrade() {
+                window.global::<Tips>().invoke_hide(turn);
+            }
+        });
+    }
+}
+
 /// Everything in the window is this large from now on, in percent, as far as its screen has room
 /// for that. (Once the window is done with what it's doing.)
 fn zoom_to(percent: u32) {
@@ -357,6 +391,13 @@ pub fn start(
 
     wire_window(window, &app);
     wire_globals(window, &app);
+    let weak = window.as_weak();
+    window.global::<Tips>().on_hold(move |turn| {
+        ModelRc::new(Hint {
+            window: weak.clone(),
+            turn,
+        })
+    });
     window
         .global::<Hub>()
         .on_choose_scale(|percent| zoom_to(percent.max(0) as u32));
