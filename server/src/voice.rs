@@ -121,7 +121,12 @@ impl Voice {
 
     /// Tells one client something that only newer ones understand, if it's one.
     pub fn tell_newer(&self, client: SessionId, message: ToClient) {
-        if let Some(client) = self.sessions().all.get(&client).filter(|client| client.can_control) {
+        if let Some(client) = self
+            .sessions()
+            .all
+            .get(&client)
+            .filter(|client| client.can_control)
+        {
             // It's fine if it's just leaving.
             let _ = client.mailbox.send(message);
         }
@@ -130,11 +135,16 @@ impl Voice {
     /// Someone isn't on the server anymore: all their clients leave, and are told why.
     pub fn remove(&self, shared: &Shared, user: UserId, why: &str) {
         let mut sessions = self.sessions();
-        let theirs = sessions.all.iter().filter(|(_, client)| client.user.id == user);
+        let theirs = sessions
+            .all
+            .iter()
+            .filter(|(_, client)| client.user.id == user);
         let theirs: Vec<SessionId> = theirs.map(|(id, _)| *id).collect();
         for id in theirs {
             sessions.leave(shared, id);
-            sessions.all[&id].connection.close(net::REMOVED, why.as_bytes());
+            sessions.all[&id]
+                .connection
+                .close(net::REMOVED, why.as_bytes());
         }
     }
 
@@ -142,11 +152,17 @@ impl Voice {
     pub fn close(&self, shared: &Shared, channel: ChannelId) {
         let mut sessions = self.sessions();
         let there = sessions.places().map(|place| &place.member);
-        let there: Vec<SessionId> = there.filter(|m| m.channel == channel).map(|m| m.session).collect();
+        let there: Vec<SessionId> = there
+            .filter(|m| m.channel == channel)
+            .map(|m| m.session)
+            .collect();
         for who in there {
             sessions.leave(shared, who);
         }
-        let bot_there = sessions.bot.as_ref().is_some_and(|bot| bot.channel == channel);
+        let bot_there = sessions
+            .bot
+            .as_ref()
+            .is_some_and(|bot| bot.channel == channel);
         if let (true, Some(music)) = (bot_there, &shared.music) {
             music.disconnect();
         }
@@ -162,7 +178,10 @@ impl Voice {
             let music = shared.music.as_ref().filter(|_| sessions.bot.is_some());
             return music.map(Music::disconnect).ok_or(Refusal::NotInVoice);
         }
-        let client = sessions.all.get(&who).filter(|client| client.place.is_some());
+        let client = sessions
+            .all
+            .get(&who)
+            .filter(|client| client.place.is_some());
         let client = client.ok_or(Refusal::NotInVoice)?;
         if client.user.role == Role::Owner && by.role < Role::Owner {
             return Err(Refusal::NotAllowed);
@@ -356,9 +375,15 @@ impl<'a> Seat<'a> {
             .map(after)
             .find(|id| *id != BOT && !sessions.all.contains_key(id))?;
         sessions.latest = id;
-        let first = !sessions.all.values().any(|client| client.user.id == user.id);
+        let first = !sessions
+            .all
+            .values()
+            .any(|client| client.user.id == user.id);
         if first {
-            let online = ToClient::Online { user: user.id, online: true };
+            let online = ToClient::Online {
+                user: user.id,
+                online: true,
+            };
             shared.tell_everyone(&online);
         }
         let (mailbox, mail) = mpsc::unbounded_channel();
@@ -649,7 +674,10 @@ impl Drop for Seat<'_> {
         };
         let user = client.user.id;
         if !sessions.all.values().any(|client| client.user.id == user) {
-            let online = ToClient::Online { user, online: false };
+            let online = ToClient::Online {
+                user,
+                online: false,
+            };
             self.shared.tell_everyone(&online);
         }
     }

@@ -213,7 +213,9 @@ impl Settings {
     /// What the user calls others on a server.
     pub fn nicknames(&self, server: &str) -> HashMap<UserId, String> {
         let names = self.nicknames.get(server).into_iter().flatten();
-        names.filter_map(|(who, name)| Some((UserId(who.parse().ok()?), name.clone()))).collect()
+        names
+            .filter_map(|(who, name)| Some((UserId(who.parse().ok()?), name.clone())))
+            .collect()
     }
 
     /// Calls someone so from now on, or not anymore if there's nothing to it.
@@ -228,7 +230,13 @@ impl Settings {
     }
 
     pub fn muted(&self, server: &str) -> HashSet<ChannelId> {
-        self.muted.get(server).into_iter().flatten().copied().map(ChannelId).collect()
+        self.muted
+            .get(server)
+            .into_iter()
+            .flatten()
+            .copied()
+            .map(ChannelId)
+            .collect()
     }
 
     /// Mutes a channel, or not anymore.
@@ -241,13 +249,17 @@ impl Settings {
 
     /// How strong a theme's colors are, in percent.
     pub fn intensity(&self, theme: &str) -> u32 {
-        self.intensity.get(theme).map_or(100, |percent| (*percent).min(STRONGEST))
+        self.intensity
+            .get(theme)
+            .map_or(100, |percent| (*percent).min(STRONGEST))
     }
 
     pub fn set_intensity(&mut self, theme: &str, percent: u32) {
         match percent {
             100 => self.intensity.remove(theme),
-            _ => self.intensity.insert(theme.to_owned(), percent.min(STRONGEST)),
+            _ => self
+                .intensity
+                .insert(theme.to_owned(), percent.min(STRONGEST)),
         };
     }
 
@@ -260,7 +272,12 @@ impl Settings {
     /// What the user reacts with most, then what's usual.
     pub fn favorites(&self) -> Vec<String> {
         let mut used: Vec<(&String, &u32)> = self.reactions.iter().collect();
-        let usual = |emoji: &str| USUAL_REACTIONS.iter().position(|usual| *usual == emoji).unwrap_or(usize::MAX);
+        let usual = |emoji: &str| {
+            USUAL_REACTIONS
+                .iter()
+                .position(|usual| *usual == emoji)
+                .unwrap_or(usize::MAX)
+        };
         used.sort_by_key(|(emoji, times)| (std::cmp::Reverse(**times), usual(emoji)));
         let mut favorites: Vec<String> = used.into_iter().map(|(emoji, _)| emoji.clone()).collect();
         for emoji in USUAL_REACTIONS {
@@ -299,7 +316,13 @@ mod tests {
         settings.set_nickname("a", UserId(3), &"x".repeat(50));
         settings.set_nickname("b", UserId(2), "else");
         let kept: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
-        assert_eq!(kept.nicknames("a"), HashMap::from([(UserId(2), "Kaiju".into()), (UserId(3), "x".repeat(MAX_NICKNAME))]));
+        assert_eq!(
+            kept.nicknames("a"),
+            HashMap::from([
+                (UserId(2), "Kaiju".into()),
+                (UserId(3), "x".repeat(MAX_NICKNAME))
+            ])
+        );
         settings.set_nickname("a", UserId(2), " ");
         assert_eq!(settings.nicknames("a").len(), 1);
         assert_eq!(settings.nicknames("c").len(), 0);

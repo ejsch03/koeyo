@@ -37,7 +37,9 @@ impl Web {
     }
 
     pub fn new(app: App) -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
         Ok(Self {
             app,
             http,
@@ -51,10 +53,15 @@ impl Web {
 
     /// Whether Spotify knows the app. What's wrong, if it doesn't.
     pub async fn check(&self) -> Result<(), Sorry> {
-        match self.ask_for_token().await.map_err(unreachable_spotify)?.status() {
-            status if status.is_client_error() => {
-                Err(Sorry("Spotify doesn't know that app. Check its ID and its secret.".into()))
-            }
+        match self
+            .ask_for_token()
+            .await
+            .map_err(unreachable_spotify)?
+            .status()
+        {
+            status if status.is_client_error() => Err(Sorry(
+                "Spotify doesn't know that app. Check its ID and its secret.".into(),
+            )),
             _ => self.token().await.map(drop),
         }
     }
@@ -74,13 +81,21 @@ impl Web {
         {
             return Ok(token.clone());
         }
-        let answer = self.ask_for_token().await.and_then(|answer| answer.error_for_status());
+        let answer = self
+            .ask_for_token()
+            .await
+            .and_then(|answer| answer.error_for_status());
         let answer: Value = match answer {
             Ok(answer) => json(answer).await.map_err(unreachable_spotify)?,
             Err(e) => return Err(unreachable_spotify(e)),
         };
-        let token = answer["access_token"].as_str().ok_or_else(|| Sorry("Spotify didn't let me in.".into()))?;
-        let lasts = answer["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60);
+        let token = answer["access_token"]
+            .as_str()
+            .ok_or_else(|| Sorry("Spotify didn't let me in.".into()))?;
+        let lasts = answer["expires_in"]
+            .as_u64()
+            .unwrap_or(3600)
+            .saturating_sub(60);
         let until = Instant::now() + Duration::from_secs(lasts);
         *self.token.lock().unwrap() = Some((token.to_owned(), until));
         Ok(token.to_owned())
@@ -98,7 +113,9 @@ impl Web {
         match answer.status().as_u16() {
             200 => json(answer).await.map_err(unreachable_spotify),
             404 | 400 => Err(Sorry("Spotify doesn't have that.".into())),
-            429 => Err(Sorry("Spotify wants me to wait a little: try again soon.".into())),
+            429 => Err(Sorry(
+                "Spotify wants me to wait a little: try again soon.".into(),
+            )),
             status => {
                 tracing::warn!("Spotify answered {status} to {path}");
                 Err(Sorry("Spotify didn't answer.".into()))
@@ -109,7 +126,9 @@ impl Web {
     pub async fn search(&self, words: &str, covers: &Covers) -> Result<Vec<Music>, Sorry> {
         let words: String = url_encode(words);
         let found = self
-            .get(&format!("search?q={words}&type=track,album,playlist,artist&limit={FOUND}"))
+            .get(&format!(
+                "search?q={words}&type=track,album,playlist,artist&limit={FOUND}"
+            ))
             .await?;
         let mut all = Vec::new();
         for (key, kind) in [
@@ -128,7 +147,8 @@ impl Web {
     pub async fn browse(&self, uri: &str, covers: &Covers) -> Result<(Music, Vec<Music>), Sorry> {
         let nothing = || Sorry("Spotify doesn't have that.".into());
         let mut parts = uri.split(':');
-        let (Some("spotify"), Some(kind), Some(id), None) = (parts.next(), parts.next(), parts.next(), parts.next())
+        let (Some("spotify"), Some(kind), Some(id), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
         else {
             return Err(nothing());
         };
@@ -145,15 +165,28 @@ impl Web {
                 let cover = images(&album).0;
                 let songs = album["tracks"]["items"].as_array().into_iter().flatten();
                 let songs = songs.filter_map(|song| music(song, MusicKind::Song, None));
-                (what, songs.map(|(song, own)| (song, own.or(cover.clone()))).collect())
+                (
+                    what,
+                    songs
+                        .map(|(song, own)| (song, own.or(cover.clone())))
+                        .collect(),
+                )
             }
             "playlist" => {
                 let list = self.get(&format!("playlists/{id}")).await?;
                 let what = music(&list, MusicKind::Playlist, Some(Big)).ok_or_else(nothing)?;
-                let page = if list["items"]["items"].is_array() { &list["items"] } else { &list["tracks"] };
+                let page = if list["items"]["items"].is_array() {
+                    &list["items"]
+                } else {
+                    &list["tracks"]
+                };
                 let entries = page["items"].as_array().into_iter().flatten();
                 let songs = entries.filter_map(|entry| {
-                    let song = if entry["item"].is_object() { &entry["item"] } else { &entry["track"] };
+                    let song = if entry["item"].is_object() {
+                        &entry["item"]
+                    } else {
+                        &entry["track"]
+                    };
                     if song["type"] != "track" {
                         return None;
                     }
@@ -165,10 +198,17 @@ impl Web {
                 let artist = self.get(&format!("artists/{id}")).await?;
                 let what = music(&artist, MusicKind::Artist, Some(Big)).ok_or_else(nothing)?;
                 let albums = self
-                    .get(&format!("artists/{id}/albums?include_groups=album,single,compilation&limit=50"))
+                    .get(&format!(
+                        "artists/{id}/albums?include_groups=album,single,compilation&limit=50"
+                    ))
                     .await?;
                 let albums = albums["items"].as_array().into_iter().flatten();
-                (what, albums.filter_map(|album| music(album, MusicKind::Album, None)).collect())
+                (
+                    what,
+                    albums
+                        .filter_map(|album| music(album, MusicKind::Album, None))
+                        .collect(),
+                )
             }
             _ => return Err(nothing()),
         };
@@ -188,10 +228,19 @@ fn music(item: &Value, kind: MusicKind, big: Option<Big>) -> Option<(Music, Opti
     let uri = item["uri"].as_str()?.to_owned();
     let title = item["name"].as_str()?.to_owned();
     let names = |artists: &Value| {
-        let names = artists.as_array().into_iter().flatten().filter_map(|a| a["name"].as_str());
+        let names = artists
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a["name"].as_str());
         names.collect::<Vec<_>>().join(", ")
     };
-    let year = |album: &Value| album["release_date"].as_str().and_then(|date| date.get(..4)).map(str::to_owned);
+    let year = |album: &Value| {
+        album["release_date"]
+            .as_str()
+            .and_then(|date| date.get(..4))
+            .map(str::to_owned)
+    };
     let about = match kind {
         MusicKind::Song => names(&item["artists"]),
         MusicKind::Album => {
@@ -205,7 +254,9 @@ fn music(item: &Value, kind: MusicKind, big: Option<Big>) -> Option<(Music, Opti
         }
         MusicKind::Playlist => {
             let by = item["owner"]["display_name"].as_str().unwrap_or_default();
-            let songs = item["items"]["total"].as_u64().or(item["tracks"]["total"].as_u64());
+            let songs = item["items"]["total"]
+                .as_u64()
+                .or(item["tracks"]["total"].as_u64());
             let mut about = vec![format!("By {by}")];
             about.extend(songs.map(|songs| format!("{songs} songs")));
             about.join(" · ")
@@ -234,7 +285,12 @@ fn images(item: &Value) -> (Option<String>, Option<String>) {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|image| Some((image["width"].as_u64().unwrap_or(300), image["url"].as_str()?)))
+        .filter_map(|image| {
+            Some((
+                image["width"].as_u64().unwrap_or(300),
+                image["url"].as_str()?,
+            ))
+        })
         .collect();
     all.sort();
     let at_least = |size| {
@@ -259,7 +315,10 @@ async fn with_covers(
         if !url.starts_with("https://i.scdn.co/") && !url.starts_with("https://mosaic.scdn.co/") {
             return None;
         }
-        let got = tokio::time::timeout(COVER_FOR, async { http.get(&url).send().await?.bytes().await }).await;
+        let got = tokio::time::timeout(COVER_FOR, async {
+            http.get(&url).send().await?.bytes().await
+        })
+        .await;
         let content = got.ok()?.ok()?;
         covers.keep_from(&url, content.to_vec())
     };
@@ -285,7 +344,9 @@ pub fn url_encode(words: &str) -> String {
     let mut encoded = String::new();
     for byte in words.bytes() {
         match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => encoded.push(byte as char),
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                encoded.push(byte as char)
+            }
             _ => encoded.push_str(&format!("%{byte:02X}")),
         }
     }

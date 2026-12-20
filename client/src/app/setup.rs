@@ -54,7 +54,10 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     setup.on_set_app(move |id, secret| {
         let app = on.borrow();
         app.show_step(TRYING_APP);
-        app.tell(ToServer::SetUpMusic(SetUpMusic::App { id: id.into(), secret: secret.into() }));
+        app.tell(ToServer::SetUpMusic(SetUpMusic::App {
+            id: id.into(),
+            secret: secret.into(),
+        }));
     });
     let on = app.clone();
     setup.on_forget(move || {
@@ -95,7 +98,12 @@ impl App {
         let window = self.window();
         let has = chat.music.unwrap_or_default();
         let setup = window.global::<Setup>();
-        setup.set_bot(chat.people.bot().map_or("the bot", |bot| bot.name.as_str()).into());
+        setup.set_bot(
+            chat.people
+                .bot()
+                .map_or("the bot", |bot| bot.name.as_str())
+                .into(),
+        );
         setup.set_connected(has.account);
         setup.set_app(has.app);
         window.global::<Hub>().set_bot_connected(has.account);
@@ -198,7 +206,11 @@ impl App {
         match done {
             Ok(()) => {
                 self.show_step(NOTHING);
-                let connected = self.chat.as_ref().and_then(|chat| chat.music).is_some_and(|has| has.account);
+                let connected = self
+                    .chat
+                    .as_ref()
+                    .and_then(|chat| chat.music)
+                    .is_some_and(|has| has.account);
                 setup.set_done(match (step, connected) {
                     (TRYING_APP, _) => "That works: it finds more now.".into(),
                     (_, true) => "That works. Try /play in any channel.".into(),
@@ -209,7 +221,11 @@ impl App {
         }
         if !setup.get_shown() {
             let said = setup.get_trouble();
-            self.toast(if said.is_empty() { "The bot can play music now." } else { &said });
+            self.toast(if said.is_empty() {
+                "The bot can play music now."
+            } else {
+                &said
+            });
         }
     }
 }
@@ -226,7 +242,8 @@ fn wait_for(
         listener.set_nonblocking(true)?;
         Ok(listener)
     });
-    let listener = listener.map_err(|e| format!("koeyo can't wait for your browser at {host}: {e}."))?;
+    let listener =
+        listener.map_err(|e| format!("koeyo can't wait for your browser at {host}: {e}."))?;
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
     thread::spawn(move || {
@@ -238,7 +255,9 @@ fn wait_for(
                         return say(said);
                     }
                 }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(100)),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(100))
+                }
                 Err(e) => return say(Err(format!("koeyo can't wait for your browser: {e}."))),
             }
             if Instant::now() > until {
@@ -251,7 +270,9 @@ fn wait_for(
 
 /// Where Spotify's page goes: what to listen at, and what it asks for there.
 fn returns() -> (&'static str, &'static str) {
-    let at = SPOTIFY_RETURNS.strip_prefix("http://").expect("it's on this computer");
+    let at = SPOTIFY_RETURNS
+        .strip_prefix("http://")
+        .expect("it's on this computer");
     at.split_at(at.find('/').expect("it has a path"))
 }
 
@@ -271,9 +292,21 @@ fn serve(mut browser: TcpStream, path: &str, state: &str) -> Option<Result<Strin
     let asked = String::from_utf8_lossy(&asked);
     let said = came_back(asked.lines().next()?, path, state);
     let (status, title, text) = match &said {
-        Some(Ok(_)) => ("200 OK", "You're logged in", "Go back to koeyo: the server tries the account now. You can close this page."),
-        Some(Err(_)) => ("200 OK", "You didn't log in", "Go back to koeyo to try again. You can close this page."),
-        None => ("404 Not Found", "There's nothing here", "koeyo waits for Spotify here."),
+        Some(Ok(_)) => (
+            "200 OK",
+            "You're logged in",
+            "Go back to koeyo: the server tries the account now. You can close this page.",
+        ),
+        Some(Err(_)) => (
+            "200 OK",
+            "You didn't log in",
+            "Go back to koeyo to try again. You can close this page.",
+        ),
+        None => (
+            "404 Not Found",
+            "There's nothing here",
+            "koeyo waits for Spotify here.",
+        ),
     };
     let page = format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>koeyo</title>\
@@ -286,7 +319,9 @@ fn serve(mut browser: TcpStream, path: &str, state: &str) -> Option<Result<Strin
          Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",
         page.len()
     );
-    let _ = browser.write_all(head.as_bytes()).and_then(|()| browser.write_all(page.as_bytes()));
+    let _ = browser
+        .write_all(head.as_bytes())
+        .and_then(|()| browser.write_all(page.as_bytes()));
     said
 }
 
@@ -319,7 +354,9 @@ fn query(page: &str, name: &str) -> Option<String> {
             byte => byte,
         });
     }
-    String::from_utf8(plain).ok().filter(|value| !value.is_empty())
+    String::from_utf8(plain)
+        .ok()
+        .filter(|value| !value.is_empty())
 }
 
 #[cfg(test)]
@@ -330,8 +367,14 @@ mod tests {
     #[test]
     fn only_the_right_page_comes_back() {
         let back = |line: &str| came_back(line, "/login", "a-b_c");
-        assert_eq!(back("GET /login?code=x%2Fy&state=a-b_c HTTP/1.1"), Some(Ok("x/y".into())));
-        assert!(matches!(back("GET /login?error=access_denied&state=a-b_c HTTP/1.1"), Some(Err(_))));
+        assert_eq!(
+            back("GET /login?code=x%2Fy&state=a-b_c HTTP/1.1"),
+            Some(Ok("x/y".into()))
+        );
+        assert!(matches!(
+            back("GET /login?error=access_denied&state=a-b_c HTTP/1.1"),
+            Some(Err(_))
+        ));
         for other in [
             "GET /login?code=x&state=else HTTP/1.1",
             "GET /login?code=x HTTP/1.1",
@@ -346,8 +389,16 @@ mod tests {
 
     #[test]
     fn addresses_are_read() {
-        assert_eq!(query("https://x.y/z?a=1&state=q%20r&b=", "state").as_deref(), Some("q r"));
-        for nothing in ["https://x.y/z", "https://x.y/z?state=", "https://x.y/z?state=%2", "https://x.y/z?b=1"] {
+        assert_eq!(
+            query("https://x.y/z?a=1&state=q%20r&b=", "state").as_deref(),
+            Some("q r")
+        );
+        for nothing in [
+            "https://x.y/z",
+            "https://x.y/z?state=",
+            "https://x.y/z?state=%2",
+            "https://x.y/z?b=1",
+        ] {
             assert_eq!(query(nothing, "state"), None, "{nothing}");
         }
         assert_eq!(returns(), ("127.0.0.1:8898", "/login"));
@@ -373,7 +424,10 @@ mod tests {
         assert!(ask("GET /favicon.ico HTTP/1.1").starts_with("HTTP/1.1 404 "));
         assert_eq!(said.recv().unwrap(), None);
         let answer = ask("GET /login?code=c&state=s HTTP/1.1");
-        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n") && answer.contains("You're logged in"), "{answer}");
+        assert!(
+            answer.starts_with("HTTP/1.1 200 OK\r\n") && answer.contains("You're logged in"),
+            "{answer}"
+        );
         assert_eq!(said.recv().unwrap(), Some(Ok("c".into())));
         serving.join().unwrap();
     }

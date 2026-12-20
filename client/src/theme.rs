@@ -29,28 +29,196 @@ pub struct Look {
 /// koeyo's first, then the others as Squint lists them, then the very dark ones. The picker shows
 /// them in threes, and has no room for an eighth row in the smallest window.
 pub const LOOKS: [Look; 21] = [
-    look("koeyo", "Koeyo", false, [0x15161c, 0x1b1d25, 0x2a2d39, 0x282b37, 0xe7e9f0, 0xa2a8ba, 0x7c8cff, 0x10121a, 0xff7b7b, 0x4fd18b]),
-    look("github-dark", "GitHub Dark", false, [0x0d1117, 0x161b22, 0x30363d, 0x21262d, 0xe6edf3, 0x9198a1, 0x1f6feb, 0xffffff, 0xf85149, 0x3fb950]),
-    look("github-light", "GitHub Light", true, [0xf6f8fa, 0xffffff, 0xd1d9e0, 0xeaeef2, 0x1f2328, 0x59636e, 0x0969da, 0xffffff, 0xd1242f, 0x1a7f37]),
-    look("dracula", "Dracula", false, [0x282a36, 0x2f3240, 0x44475a, 0x383b4b, 0xf8f8f2, 0x9aa0b5, 0xbd93f9, 0x21222c, 0xff5555, 0x50fa7b]),
-    look("one-dark", "One Dark", false, [0x282c34, 0x2f343f, 0x3e4451, 0x353b45, 0xdcdfe4, 0x9199a6, 0x61afef, 0x1b1f27, 0xe06c75, 0x98c379]),
-    look("nord", "Nord", false, [0x2e3440, 0x3b4252, 0x434c5e, 0x434c5e, 0xeceff4, 0xa3aec1, 0x88c0d0, 0x22272f, 0xbf616a, 0xa3be8c]),
-    look("catppuccin", "Catppuccin", false, [0x1e1e2e, 0x313244, 0x45475a, 0x3b3d51, 0xcdd6f4, 0xa6adc8, 0x89b4fa, 0x11111b, 0xf38ba8, 0xa6e3a1]),
-    look("tokyo-night", "Tokyo Night", false, [0x1a1b26, 0x24283b, 0x2f334d, 0x292e42, 0xc0caf5, 0xa9b1d6, 0x7aa2f7, 0x16161e, 0xf7768e, 0x9ece6a]),
-    look("gruvbox", "Gruvbox", false, [0x282828, 0x32302f, 0x504945, 0x3c3836, 0xebdbb2, 0xa89984, 0xfe8019, 0x1d2021, 0xfb4934, 0xb8bb26]),
-    look("monokai", "Monokai", false, [0x272822, 0x31322a, 0x494a41, 0x3e3d32, 0xf8f8f2, 0xb6b5a6, 0xf92672, 0x14150f, 0xfd971f, 0xa6e22e]),
-    look("everforest", "Everforest", false, [0x2d353b, 0x343f44, 0x475258, 0x3d484d, 0xd3c6aa, 0x9da9a0, 0xa7c080, 0x2d353b, 0xe67e80, 0x83c092]),
-    look("kanagawa", "Kanagawa", false, [0x1f1f28, 0x2a2a37, 0x363646, 0x2f2f3d, 0xdcd7ba, 0xa9a48f, 0x7e9cd8, 0x1f1f28, 0xe46876, 0x98bb6c]),
-    look("solarized-light", "Solarized Light", true, [0xfdf6e3, 0xfffbf0, 0xe5dcc3, 0xf2ead5, 0x073642, 0x657b83, 0x2076b3, 0xffffff, 0xdc322f, 0x859900]),
-    look("bubblegum-dark", "Bubblegum Dark", false, [0x1a0f16, 0x241722, 0x3d2434, 0x2e1c29, 0xfbe9f3, 0xbd94aa, 0xff5eb0, 0x2a0512, 0xff8a72, 0x5fd38d]),
-    look("bubblegum-light", "Bubblegum Light", true, [0xfff0f7, 0xffffff, 0xf5b8d4, 0xffe3f0, 0x3d0d28, 0x8a5f77, 0xd81b7f, 0xffffff, 0xb3261e, 0x1f8a4c]),
+    look(
+        "koeyo",
+        "Koeyo",
+        false,
+        [
+            0x15161c, 0x1b1d25, 0x2a2d39, 0x282b37, 0xe7e9f0, 0xa2a8ba, 0x7c8cff, 0x10121a,
+            0xff7b7b, 0x4fd18b,
+        ],
+    ),
+    look(
+        "github-dark",
+        "GitHub Dark",
+        false,
+        [
+            0x0d1117, 0x161b22, 0x30363d, 0x21262d, 0xe6edf3, 0x9198a1, 0x1f6feb, 0xffffff,
+            0xf85149, 0x3fb950,
+        ],
+    ),
+    look(
+        "github-light",
+        "GitHub Light",
+        true,
+        [
+            0xf6f8fa, 0xffffff, 0xd1d9e0, 0xeaeef2, 0x1f2328, 0x59636e, 0x0969da, 0xffffff,
+            0xd1242f, 0x1a7f37,
+        ],
+    ),
+    look(
+        "dracula",
+        "Dracula",
+        false,
+        [
+            0x282a36, 0x2f3240, 0x44475a, 0x383b4b, 0xf8f8f2, 0x9aa0b5, 0xbd93f9, 0x21222c,
+            0xff5555, 0x50fa7b,
+        ],
+    ),
+    look(
+        "one-dark",
+        "One Dark",
+        false,
+        [
+            0x282c34, 0x2f343f, 0x3e4451, 0x353b45, 0xdcdfe4, 0x9199a6, 0x61afef, 0x1b1f27,
+            0xe06c75, 0x98c379,
+        ],
+    ),
+    look(
+        "nord",
+        "Nord",
+        false,
+        [
+            0x2e3440, 0x3b4252, 0x434c5e, 0x434c5e, 0xeceff4, 0xa3aec1, 0x88c0d0, 0x22272f,
+            0xbf616a, 0xa3be8c,
+        ],
+    ),
+    look(
+        "catppuccin",
+        "Catppuccin",
+        false,
+        [
+            0x1e1e2e, 0x313244, 0x45475a, 0x3b3d51, 0xcdd6f4, 0xa6adc8, 0x89b4fa, 0x11111b,
+            0xf38ba8, 0xa6e3a1,
+        ],
+    ),
+    look(
+        "tokyo-night",
+        "Tokyo Night",
+        false,
+        [
+            0x1a1b26, 0x24283b, 0x2f334d, 0x292e42, 0xc0caf5, 0xa9b1d6, 0x7aa2f7, 0x16161e,
+            0xf7768e, 0x9ece6a,
+        ],
+    ),
+    look(
+        "gruvbox",
+        "Gruvbox",
+        false,
+        [
+            0x282828, 0x32302f, 0x504945, 0x3c3836, 0xebdbb2, 0xa89984, 0xfe8019, 0x1d2021,
+            0xfb4934, 0xb8bb26,
+        ],
+    ),
+    look(
+        "monokai",
+        "Monokai",
+        false,
+        [
+            0x272822, 0x31322a, 0x494a41, 0x3e3d32, 0xf8f8f2, 0xb6b5a6, 0xf92672, 0x14150f,
+            0xfd971f, 0xa6e22e,
+        ],
+    ),
+    look(
+        "everforest",
+        "Everforest",
+        false,
+        [
+            0x2d353b, 0x343f44, 0x475258, 0x3d484d, 0xd3c6aa, 0x9da9a0, 0xa7c080, 0x2d353b,
+            0xe67e80, 0x83c092,
+        ],
+    ),
+    look(
+        "kanagawa",
+        "Kanagawa",
+        false,
+        [
+            0x1f1f28, 0x2a2a37, 0x363646, 0x2f2f3d, 0xdcd7ba, 0xa9a48f, 0x7e9cd8, 0x1f1f28,
+            0xe46876, 0x98bb6c,
+        ],
+    ),
+    look(
+        "solarized-light",
+        "Solarized Light",
+        true,
+        [
+            0xfdf6e3, 0xfffbf0, 0xe5dcc3, 0xf2ead5, 0x073642, 0x657b83, 0x2076b3, 0xffffff,
+            0xdc322f, 0x859900,
+        ],
+    ),
+    look(
+        "bubblegum-dark",
+        "Bubblegum Dark",
+        false,
+        [
+            0x1a0f16, 0x241722, 0x3d2434, 0x2e1c29, 0xfbe9f3, 0xbd94aa, 0xff5eb0, 0x2a0512,
+            0xff8a72, 0x5fd38d,
+        ],
+    ),
+    look(
+        "bubblegum-light",
+        "Bubblegum Light",
+        true,
+        [
+            0xfff0f7, 0xffffff, 0xf5b8d4, 0xffe3f0, 0x3d0d28, 0x8a5f77, 0xd81b7f, 0xffffff,
+            0xb3261e, 0x1f8a4c,
+        ],
+    ),
     // Black where nothing is, so that an OLED screen turns those pixels off: lines part things.
-    look("amoled", "AMOLED", false, [0x000000, 0x000000, 0x27272c, 0x1e1e23, 0xf2f2f5, 0xa0a0aa, 0x7c8cff, 0x000000, 0xff6b6b, 0x3ddc84]),
-    look("midnight", "Midnight", false, [0x07090f, 0x0c0f18, 0x1d2335, 0x1a2032, 0xdfe6f5, 0x8f9bb6, 0x5ec8f2, 0x04121a, 0xff7a85, 0x4fd6a0]),
-    look("moonfly", "Moonfly", false, [0x080808, 0x121212, 0x2a2a2a, 0x242424, 0xc6c6c6, 0x949494, 0x80a0ff, 0x080808, 0xff5454, 0x36c692]),
-    look("ayu-dark", "Ayu Dark", false, [0x0b0e14, 0x11151c, 0x232a35, 0x1e242e, 0xd1cec6, 0x8a9199, 0xe6b450, 0x0b0e14, 0xf07178, 0xaad94c]),
-    look("vesper", "Vesper", false, [0x101010, 0x171717, 0x2c2c2c, 0x262626, 0xffffff, 0xa0a0a0, 0xffc799, 0x101010, 0xff8080, 0x99ffe4]),
-    look("night-owl", "Night Owl", false, [0x011627, 0x071f33, 0x173550, 0x153048, 0xd6deeb, 0x89a4bb, 0x82aaff, 0x011627, 0xef5350, 0x22da6e]),
+    look(
+        "amoled",
+        "AMOLED",
+        false,
+        [
+            0x000000, 0x000000, 0x27272c, 0x1e1e23, 0xf2f2f5, 0xa0a0aa, 0x7c8cff, 0x000000,
+            0xff6b6b, 0x3ddc84,
+        ],
+    ),
+    look(
+        "midnight",
+        "Midnight",
+        false,
+        [
+            0x07090f, 0x0c0f18, 0x1d2335, 0x1a2032, 0xdfe6f5, 0x8f9bb6, 0x5ec8f2, 0x04121a,
+            0xff7a85, 0x4fd6a0,
+        ],
+    ),
+    look(
+        "moonfly",
+        "Moonfly",
+        false,
+        [
+            0x080808, 0x121212, 0x2a2a2a, 0x242424, 0xc6c6c6, 0x949494, 0x80a0ff, 0x080808,
+            0xff5454, 0x36c692,
+        ],
+    ),
+    look(
+        "ayu-dark",
+        "Ayu Dark",
+        false,
+        [
+            0x0b0e14, 0x11151c, 0x232a35, 0x1e242e, 0xd1cec6, 0x8a9199, 0xe6b450, 0x0b0e14,
+            0xf07178, 0xaad94c,
+        ],
+    ),
+    look(
+        "vesper",
+        "Vesper",
+        false,
+        [
+            0x101010, 0x171717, 0x2c2c2c, 0x262626, 0xffffff, 0xa0a0a0, 0xffc799, 0x101010,
+            0xff8080, 0x99ffe4,
+        ],
+    ),
+    look(
+        "night-owl",
+        "Night Owl",
+        false,
+        [
+            0x011627, 0x071f33, 0x173550, 0x153048, 0xd6deeb, 0x89a4bb, 0x82aaff, 0x011627,
+            0xef5350, 0x22da6e,
+        ],
+    ),
 ];
 
 const fn look(id: &'static str, name: &'static str, light: bool, c: [u32; 10]) -> Look {
@@ -105,7 +273,11 @@ fn bubble(look: &Look) -> Color {
 fn lab(rgb: u32) -> [f32; 3] {
     let linear = |shift: u32| {
         let c = ((rgb >> shift) & 0xff) as f32 / 255.0;
-        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
     };
     let (r, g, b) = (linear(16), linear(8), linear(0));
     let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
@@ -133,7 +305,11 @@ fn from_lab([light, a, b]: [f32; 3]) -> Option<u32> {
     }
     let part = |c: f32| {
         let c = c.clamp(0.0, 1.0);
-        let c = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        let c = if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
         (c * 255.0).round() as u32
     };
     Some(part(linear[0]) << 16 | part(linear[1]) << 8 | part(linear[2]))
@@ -144,7 +320,11 @@ fn from_lab([light, a, b]: [f32; 3]) -> Option<u32> {
 fn stronger(rgb: u32, times: f32, lean: [f32; 2]) -> u32 {
     let [light, a, b] = lab(rgb);
     // (Toward the opposite, it would only get weaker.)
-    let lean = if a * lean[0] + b * lean[1] < -1e-5 { [0.0, 0.0] } else { lean };
+    let lean = if a * lean[0] + b * lean[1] < -1e-5 {
+        [0.0, 0.0]
+    } else {
+        lean
+    };
     let (a, b) = (a * times + lean[0], b * times + lean[1]);
     let found = (0..=20).rev().find_map(|part| {
         let part = part as f32 / 20.0;
@@ -198,7 +378,11 @@ pub fn apply(window: &AppWindow, look: &Look, percent: u32) {
     theme.set_on_accent(color(look.on_accent));
     theme.set_danger(color(look.danger));
     theme.set_live(color(look.live));
-    theme.set_mention(if look.light { color(0xb7791f) } else { color(0xf0b232) });
+    theme.set_mention(if look.light {
+        color(0xb7791f)
+    } else {
+        color(0xf0b232)
+    });
     // Lighter than the background, also where panels aren't.
     theme.set_hover(match look.panel == look.base {
         true => color(look.raised).with_alpha(0.5),
@@ -302,10 +486,18 @@ mod tests {
                 (look.text, none.text, strong.text),
             ] {
                 assert!(gray(none) < 0.006, "{}: {none:06x}", look.name);
-                assert!(gray(strong) >= gray(as_it_is) - 0.004, "{}: {as_it_is:06x} {strong:06x}", look.name);
+                assert!(
+                    gray(strong) >= gray(as_it_is) - 0.004,
+                    "{}: {as_it_is:06x} {strong:06x}",
+                    look.name
+                );
                 // As light as ever, so it's as easy to read.
                 for other in [none, strong] {
-                    assert!((lab(other)[0] - lab(as_it_is)[0]).abs() < 0.012, "{}: {as_it_is:06x} {other:06x}", look.name);
+                    assert!(
+                        (lab(other)[0] - lab(as_it_is)[0]).abs() < 0.012,
+                        "{}: {as_it_is:06x} {other:06x}",
+                        look.name
+                    );
                 }
             }
             assert_eq!((none.danger, strong.live), (look.danger, look.live));
@@ -316,6 +508,9 @@ mod tests {
 
     #[test]
     fn faint_is_between_dim_and_the_background() {
-        assert_eq!(between(0x000000, 0xffffff, 0.5), Color::from_rgb_u8(128, 128, 128));
+        assert_eq!(
+            between(0x000000, 0xffffff, 0.5),
+            Color::from_rgb_u8(128, 128, 128)
+        );
     }
 }

@@ -30,8 +30,16 @@ mod imp {
         // SAFETY: the blobs point at what lives until the call returns, and Windows allocates
         // the output, which is copied and then freed.
         unsafe {
-            CryptProtectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)
-                .ok()?;
+            CryptProtectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+            .ok()?;
             Some(take(output))
         }
     }
@@ -41,8 +49,16 @@ mod imp {
         let mut output = CRYPT_INTEGER_BLOB::default();
         // SAFETY: as in protect.
         unsafe {
-            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut output)
-                .ok()?;
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+            .ok()?;
             Some(take(output))
         }
     }

@@ -165,13 +165,23 @@ impl Db {
     /// Makes the user of this name the owner, and nobody else. Returns the owner, if there's
     /// such a user yet. (Whoever became the owner by this name is it, also by another.)
     pub async fn set_owner(&self, name: Option<&str>) -> Result<Option<User>> {
-        let owner = concat!("SELECT ", user!(), " FROM users WHERE role = 'owner'
-             AND EXISTS (SELECT FROM server WHERE lower(owner_name) = lower($1))");
-        let owner: Option<UserRow> = sqlx::query_as(owner).bind(name).fetch_optional(&self.0).await?;
+        let owner = concat!(
+            "SELECT ",
+            user!(),
+            " FROM users WHERE role = 'owner'
+             AND EXISTS (SELECT FROM server WHERE lower(owner_name) = lower($1))"
+        );
+        let owner: Option<UserRow> = sqlx::query_as(owner)
+            .bind(name)
+            .fetch_optional(&self.0)
+            .await?;
         if let Some(owner) = owner {
             return Ok(Some(owner.into()));
         }
-        sqlx::query("UPDATE server SET owner_name = $1").bind(name).execute(&self.0).await?;
+        sqlx::query("UPDATE server SET owner_name = $1")
+            .bind(name)
+            .execute(&self.0)
+            .await?;
         let set = concat!("UPDATE users SET role = CASE WHEN lower(name) = lower($1) THEN 'owner' ELSE 'member' END,
                 status = CASE WHEN lower(name) = lower($1) THEN 'member' ELSE status END
              WHERE NOT bot AND (role = 'owner' OR lower(name) = lower($1)) RETURNING ", user!());
@@ -218,17 +228,30 @@ impl Db {
 
     /// Lets someone sign up again, if they're banned.
     pub async fn unban(&self, user: UserId) -> Result<bool> {
-        let unbanned = sqlx::query("UPDATE users SET status = 'kicked' WHERE id = $1 AND status = 'banned'");
-        Ok(unbanned.bind(user.0).execute(&self.0).await?.rows_affected() == 1)
+        let unbanned =
+            sqlx::query("UPDATE users SET status = 'kicked' WHERE id = $1 AND status = 'banned'");
+        Ok(unbanned
+            .bind(user.0)
+            .execute(&self.0)
+            .await?
+            .rows_affected()
+            == 1)
     }
 
     pub async fn is_member(&self, user: UserId) -> Result<bool> {
         let is = "SELECT EXISTS (SELECT FROM users WHERE id = $1 AND status = 'member')";
-        Ok(sqlx::query_scalar(is).bind(user.0).fetch_one(&self.0).await?)
+        Ok(sqlx::query_scalar(is)
+            .bind(user.0)
+            .fetch_one(&self.0)
+            .await?)
     }
 
     pub async fn banned(&self) -> Result<Vec<User>> {
-        let banned = concat!("SELECT ", user!(), " FROM users WHERE status = 'banned' ORDER BY lower(name)");
+        let banned = concat!(
+            "SELECT ",
+            user!(),
+            " FROM users WHERE status = 'banned' ORDER BY lower(name)"
+        );
         let rows: Vec<UserRow> = sqlx::query_as(banned).fetch_all(&self.0).await?;
         Ok(rows.into_iter().map(User::from).collect())
     }
@@ -236,8 +259,11 @@ impl Db {
     /// Makes someone an admin, or a member. Not the owner, nor the bot.
     pub async fn set_admin(&self, user: UserId, admin: bool) -> Result<Option<User>> {
         let role = role_name(if admin { Role::Admin } else { Role::Member });
-        let set = concat!("UPDATE users SET role = $2 WHERE id = $1 AND NOT bot AND role <> 'owner'
-             RETURNING ", user!());
+        let set = concat!(
+            "UPDATE users SET role = $2 WHERE id = $1 AND NOT bot AND role <> 'owner'
+             RETURNING ",
+            user!()
+        );
         let user: Option<UserRow> = sqlx::query_as(set)
             .bind(user.0)
             .bind(role)
@@ -248,7 +274,11 @@ impl Db {
 
     /// Everyone on the server, the bot too.
     pub async fn users(&self) -> Result<Vec<User>> {
-        let all = concat!("SELECT ", user!(), " FROM users WHERE status = 'member' ORDER BY lower(name)");
+        let all = concat!(
+            "SELECT ",
+            user!(),
+            " FROM users WHERE status = 'member' ORDER BY lower(name)"
+        );
         let rows: Vec<UserRow> = sqlx::query_as(all).fetch_all(&self.0).await?;
         Ok(rows.into_iter().map(User::from).collect())
     }
@@ -283,33 +313,56 @@ impl Db {
 
     /// The server's own user: by this name if it's new. (The owner may have renamed it since.)
     pub async fn bot(&self, name: &str) -> Result<User> {
-        let found = concat!("SELECT ", user!(), " FROM users WHERE bot ORDER BY id LIMIT 1");
+        let found = concat!(
+            "SELECT ",
+            user!(),
+            " FROM users WHERE bot ORDER BY id LIMIT 1"
+        );
         let found: Option<UserRow> = sqlx::query_as(found).fetch_optional(&self.0).await?;
         if let Some(bot) = found {
             return Ok(bot.into());
         }
         // (No password has this hash.)
-        let new = concat!("INSERT INTO users (name, password, bot) VALUES ($1, '', true) RETURNING ", user!());
+        let new = concat!(
+            "INSERT INTO users (name, password, bot) VALUES ($1, '', true) RETURNING ",
+            user!()
+        );
         let new: UserRow = sqlx::query_as(new).bind(name).fetch_one(&self.0).await?;
         Ok(new.into())
     }
 
     /// Renames someone, or a bot. Returns who they are now: `Err` if the name is someone else's,
     /// `None` if there's no such user, or no such bot.
-    pub async fn rename(&self, user: UserId, bot: bool, name: &str) -> Result<Result<Option<User>, Taken>> {
-        let renamed = concat!("UPDATE users SET name = $3 WHERE id = $1 AND bot = $2 RETURNING ", user!());
+    pub async fn rename(
+        &self,
+        user: UserId,
+        bot: bool,
+        name: &str,
+    ) -> Result<Result<Option<User>, Taken>> {
+        let renamed = concat!(
+            "UPDATE users SET name = $3 WHERE id = $1 AND bot = $2 RETURNING ",
+            user!()
+        );
         let renamed = sqlx::query_as(renamed).bind(user.0).bind(bot).bind(name);
         let renamed: Result<Option<UserRow>, sqlx::Error> = renamed.fetch_optional(&self.0).await;
         match renamed {
             Ok(renamed) => Ok(Ok(renamed.map(User::from))),
-            Err(e) if e.as_database_error().is_some_and(|e| e.is_unique_violation()) => Ok(Err(Taken)),
+            Err(e)
+                if e.as_database_error()
+                    .is_some_and(|e| e.is_unique_violation()) =>
+            {
+                Ok(Err(Taken))
+            }
             Err(e) => Err(e.into()),
         }
     }
 
     /// Changes a user's picture. Returns who they are now.
     pub async fn set_picture(&self, user: UserId, picture: Option<&[u8]>) -> Result<User> {
-        let set = concat!("UPDATE users SET picture = $2 WHERE id = $1 RETURNING ", user!());
+        let set = concat!(
+            "UPDATE users SET picture = $2 WHERE id = $1 RETURNING ",
+            user!()
+        );
         let user: UserRow = sqlx::query_as(set)
             .bind(user.0)
             .bind(picture)
@@ -334,9 +387,11 @@ impl Db {
             password: String,
             status: String,
         }
-        let row: Option<Row> = sqlx::query_as(
-            concat!("SELECT ", user!(), ", password, status FROM users WHERE lower(name) = lower($1) AND NOT bot"),
-        )
+        let row: Option<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            user!(),
+            ", password, status FROM users WHERE lower(name) = lower($1) AND NOT bot"
+        ))
         .bind(name)
         .fetch_optional(&self.0)
         .await?;
@@ -347,7 +402,7 @@ impl Db {
         }))
     }
 
-/// The categories, and the channels in the order they show: the music channel first (if
+    /// The categories, and the channels in the order they show: the music channel first (if
     /// there's a bot to play), then those without a category, then those of each category.
     pub async fn layout(&self, music: bool) -> Result<(Vec<Category>, Vec<Channel>)> {
         let rows: Vec<(i64, String)> =
@@ -452,7 +507,8 @@ impl Db {
     /// Removes a channel, but not the music channel. Returns whether it was a voice channel,
     /// if there was one.
     pub async fn remove_channel(&self, id: ChannelId) -> Result<Option<bool>> {
-        let removed = "DELETE FROM channels WHERE id = $1 AND kind <> 'music' RETURNING kind = 'voice'";
+        let removed =
+            "DELETE FROM channels WHERE id = $1 AND kind <> 'music' RETURNING kind = 'voice'";
         let removed = sqlx::query_scalar(removed).bind(id.0);
         Ok(removed.fetch_optional(&self.0).await?)
     }
@@ -479,7 +535,10 @@ impl Db {
 
     /// Puts all channels but the music channel in this order, each in that category. `false`
     /// if those aren't all of them, or a category isn't there.
-    pub async fn arrange_channels(&self, order: &[(ChannelId, Option<CategoryId>)]) -> Result<bool> {
+    pub async fn arrange_channels(
+        &self,
+        order: &[(ChannelId, Option<CategoryId>)],
+    ) -> Result<bool> {
         let mut tx = self.0.begin().await?;
         let all: Vec<i64> =
             sqlx::query_scalar("SELECT id FROM channels WHERE kind <> 'music' FOR UPDATE")
@@ -488,7 +547,8 @@ impl Db {
         let categories: Vec<i64> = sqlx::query_scalar("SELECT id FROM categories FOR UPDATE")
             .fetch_all(&mut *tx)
             .await?;
-        let known = |category: &Option<CategoryId>| category.is_none_or(|c| categories.contains(&c.0));
+        let known =
+            |category: &Option<CategoryId>| category.is_none_or(|c| categories.contains(&c.0));
         if !same(&all, order.iter().map(|(id, _)| id.0)) || !order.iter().all(|(_, c)| known(c)) {
             return Ok(false);
         }
@@ -577,7 +637,12 @@ impl Db {
 
     /// Changes what a message says, if it's `by`'s: where it is, and whether it shows that it was
     /// edited.
-    pub async fn edit(&self, id: MessageId, by: UserId, body: &str) -> Result<Result<(ChannelId, bool), Refusal>> {
+    pub async fn edit(
+        &self,
+        id: MessageId,
+        by: UserId,
+        body: &str,
+    ) -> Result<Result<(ChannelId, bool), Refusal>> {
         let edited: Option<(i64, bool)> = sqlx::query_as(concat!(
             "UPDATE messages m SET body = $3,
                 edited = m.edited OR (m.body <> $3 AND now() - m.sent > ", unnoticed!(), ")
@@ -631,10 +696,11 @@ impl Db {
         on: bool,
     ) -> Result<Result<(ChannelId, Vec<Reaction>), Refusal>> {
         let mut tx = self.0.begin().await?;
-        let channel: Option<i64> = sqlx::query_scalar("SELECT channel FROM messages WHERE id = $1 FOR UPDATE")
-            .bind(id.0)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let channel: Option<i64> =
+            sqlx::query_scalar("SELECT channel FROM messages WHERE id = $1 FOR UPDATE")
+                .bind(id.0)
+                .fetch_optional(&mut *tx)
+                .await?;
         let Some(channel) = channel else {
             return Ok(Err(Refusal::NoSuchMessage));
         };
@@ -665,7 +731,10 @@ impl Db {
         }
         let mut reactions = reactions(&mut tx, &[id.0]).await?;
         tx.commit().await?;
-        Ok(Ok((ChannelId(channel), reactions.remove(&id.0).unwrap_or_default())))
+        Ok(Ok((
+            ChannelId(channel),
+            reactions.remove(&id.0).unwrap_or_default(),
+        )))
     }
 
     /// Keeps a file that someone sent, until it's posted. `image` is how big it is, if it's
@@ -711,8 +780,12 @@ impl Db {
 
     /// Forgets files that were sent a day ago and never posted.
     pub async fn forget_unposted(&self) -> Result<u64> {
-        let forgotten = "DELETE FROM files WHERE message IS NULL AND uploaded < now() - interval '1 day'";
-        Ok(sqlx::query(forgotten).execute(&self.0).await?.rows_affected())
+        let forgotten =
+            "DELETE FROM files WHERE message IS NULL AND uploaded < now() - interval '1 day'";
+        Ok(sqlx::query(forgotten)
+            .execute(&self.0)
+            .await?
+            .rows_affected())
     }
 
     /// Keeps a token that logs `user` in: its SHA-256.
@@ -783,13 +856,17 @@ impl Db {
         let askers: Vec<i64> = rows.iter().filter_map(|row| row.asked_by).collect();
         let askers: HashMap<i64, User> = match askers.is_empty() {
             true => HashMap::new(),
-            false => sqlx::query_as::<_, UserRow>(concat!("SELECT ", user!(), " FROM users WHERE id = ANY($1)"))
-                .bind(&askers)
-                .fetch_all(&self.0)
-                .await?
-                .into_iter()
-                .map(|row| (row.id, User::from(row)))
-                .collect(),
+            false => sqlx::query_as::<_, UserRow>(concat!(
+                "SELECT ",
+                user!(),
+                " FROM users WHERE id = ANY($1)"
+            ))
+            .bind(&askers)
+            .fetch_all(&self.0)
+            .await?
+            .into_iter()
+            .map(|row| (row.id, User::from(row)))
+            .collect(),
         };
         let message = |row: Row| Message {
             id: MessageId(row.message),
@@ -805,16 +882,24 @@ impl Db {
             files: Vec::new(),
             reactions: Vec::new(),
             card: row.card.and_then(|card| serde_json::from_str(&card).ok()),
-            asked: row.asked_by.and_then(|id| askers.get(&id)).zip(row.asked).map(|(by, command)| Asked {
-                by: by.clone(),
-                command,
-            }),
+            asked: row
+                .asked_by
+                .and_then(|id| askers.get(&id))
+                .zip(row.asked)
+                .map(|(by, command)| Asked {
+                    by: by.clone(),
+                    command,
+                }),
         };
         let mut messages: Vec<_> = rows.into_iter().take(HISTORY_PAGE).map(message).collect();
         messages.reverse();
         let mut connection = self.0.acquire().await?;
         fill(&mut connection, &mut messages, false).await?;
-        Ok(Page { messages, more, edited })
+        Ok(Page {
+            messages,
+            more,
+            edited,
+        })
     }
 }
 
@@ -837,7 +922,11 @@ async fn fill(db: &mut sqlx::PgConnection, messages: &mut [Message], new: bool) 
         message: i64,
         body: String,
     }
-    let answered: Vec<i64> = messages.iter().filter_map(|m| m.reply.as_ref()).map(|r| r.id.0).collect();
+    let answered: Vec<i64> = messages
+        .iter()
+        .filter_map(|m| m.reply.as_ref())
+        .map(|r| r.id.0)
+        .collect();
     if !answered.is_empty() {
         let rows: Vec<Answered> = sqlx::query_as(
             "SELECT u.id, u.name, u.picture_id, u.bot, u.role, m.id AS message, m.body
@@ -849,7 +938,11 @@ async fn fill(db: &mut sqlx::PgConnection, messages: &mut [Message], new: bool) 
         let rows: HashMap<i64, Answered> = rows.into_iter().map(|row| (row.message, row)).collect();
         for reply in messages.iter_mut().filter_map(|m| m.reply.as_mut()) {
             if let Some(row) = rows.get(&reply.id.0) {
-                let body = if row.body.is_empty() { "(a file)" } else { &row.body };
+                let body = if row.body.is_empty() {
+                    "(a file)"
+                } else {
+                    &row.body
+                };
                 reply.snippet = snippet(body);
                 reply.author = Some(User::from(row.author.clone()));
             }
@@ -867,7 +960,12 @@ async fn fill(db: &mut sqlx::PgConnection, messages: &mut [Message], new: bool) 
     let mut files: HashMap<i64, Vec<File>> = HashMap::new();
     for (message, id, name, size, width, height) in rows {
         let image = width.zip(height).map(|(w, h)| (w as u32, h as u32));
-        let file = File { id: FileId(id), name, size: size as u64, image };
+        let file = File {
+            id: FileId(id),
+            name,
+            size: size as u64,
+            image,
+        };
         files.entry(message).or_default().push(file);
     }
     let mut reactions = match new {
@@ -882,7 +980,10 @@ async fn fill(db: &mut sqlx::PgConnection, messages: &mut [Message], new: bool) 
 }
 
 /// What's under these messages, in the order it was first put there.
-async fn reactions(db: &mut sqlx::PgConnection, ids: &[i64]) -> Result<HashMap<i64, Vec<Reaction>>> {
+async fn reactions(
+    db: &mut sqlx::PgConnection,
+    ids: &[i64],
+) -> Result<HashMap<i64, Vec<Reaction>>> {
     let rows: Vec<(i64, String, i64)> = sqlx::query_as(
         "SELECT message, emoji, by_user FROM reactions WHERE message = ANY($1)
          ORDER BY message, min(at) OVER (PARTITION BY message, emoji), emoji, at",
@@ -895,7 +996,10 @@ async fn reactions(db: &mut sqlx::PgConnection, ids: &[i64]) -> Result<HashMap<i
         let reactions = all.entry(message).or_default();
         match reactions.last_mut() {
             Some(last) if last.emoji == emoji => last.by.push(UserId(by)),
-            _ => reactions.push(Reaction { emoji, by: vec![UserId(by)] }),
+            _ => reactions.push(Reaction {
+                emoji,
+                by: vec![UserId(by)],
+            }),
         }
     }
     Ok(all)

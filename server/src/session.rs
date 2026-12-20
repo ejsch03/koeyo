@@ -8,11 +8,11 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use koeyo_common::{
     proto::*,
     wire::{self, MAX_TO_SERVER, Reader},
 };
-use futures_util::{StreamExt, stream::FuturesUnordered};
 use quinn::{Connection, Incoming, RecvStream, SendStream, VarInt};
 use std::{future::Future, pin::Pin, time::Duration};
 use tokio::{
@@ -249,10 +249,20 @@ impl Session<'_> {
 
     async fn answer(&mut self, message: ToServer, seat: &Seat<'_>, shared: &Shared) -> Result<()> {
         match message {
-            ToServer::Post { channel, body, reply, files } => {
+            ToServer::Post {
+                channel,
+                body,
+                reply,
+                files,
+            } => {
                 // Commands aren't posted: the bot answers them.
                 let user = seat.user();
-                if files.is_empty() && shared.music.as_ref().is_some_and(|m| m.command(seat.id, &user, channel, &body)) {
+                if files.is_empty()
+                    && shared
+                        .music
+                        .as_ref()
+                        .is_some_and(|m| m.command(seat.id, &user, channel, &body))
+                {
                     return Ok(());
                 }
                 if let Err(why) = shared.post(&user, channel, &body, reply, &files).await {
@@ -260,18 +270,31 @@ impl Session<'_> {
                     self.outbox.tell(&sorry).await?;
                 }
             }
-            ToServer::PostGif { channel, gif, reply } => {
+            ToServer::PostGif {
+                channel,
+                gif,
+                reply,
+            } => {
                 if let Err(why) = shared.post_gif(&seat.user(), channel, &gif, reply).await {
-                    let sorry = ToClient::NotPosted { channel, body: String::new(), why };
+                    let sorry = ToClient::NotPosted {
+                        channel,
+                        body: String::new(),
+                        why,
+                    };
                     self.outbox.tell(&sorry).await?;
                 }
             }
             ToServer::React { message, emoji, on } => {
-                self.settle(shared.react(&seat.user(), message, &emoji, on).await).await?;
+                self.settle(shared.react(&seat.user(), message, &emoji, on).await)
+                    .await?;
             }
-            ToServer::Delete(message) => self.settle(shared.delete(&seat.user(), message).await).await?,
+            ToServer::Delete(message) => {
+                self.settle(shared.delete(&seat.user(), message).await)
+                    .await?
+            }
             ToServer::Edit { message, body } => {
-                self.settle(shared.edit(&seat.user(), message, &body).await).await?;
+                self.settle(shared.edit(&seat.user(), message, &body).await)
+                    .await?;
             }
             ToServer::FindGifs(words) => {
                 let Some(gifs) = &shared.gifs else {
@@ -289,7 +312,11 @@ impl Session<'_> {
             }
             ToServer::History { channel, before } => {
                 let page = shared.db.history(channel, before).await;
-                let Page { messages, more, edited } = page.inspect_err(|e| {
+                let Page {
+                    messages,
+                    more,
+                    edited,
+                } = page.inspect_err(|e| {
                     error!("can't read messages: {e:#}");
                     let why = Refusal::ServerError.to_string();
                     self.connection.close(BROKEN, why.as_bytes());
@@ -327,7 +354,10 @@ impl Session<'_> {
                 self.newer = true;
                 seat.can_control();
                 if let Some(spotify) = shared.music.as_ref().and_then(Music::spotify) {
-                    let setup = ToClient::MusicSetup { has: spotify.has(), wanted: false };
+                    let setup = ToClient::MusicSetup {
+                        has: spotify.has(),
+                        wanted: false,
+                    };
                     self.outbox.tell(&setup).await?;
                 }
             }
@@ -379,29 +409,51 @@ impl Session<'_> {
                 self.settle(done).await?;
             }
             ToServer::Disconnect(who) => self.settle(seat.disconnect(who)).await?,
-            ToServer::AddCategory(name) => self.arrange(seat, shared, Arrange::AddCategory(name)).await?,
-            ToServer::AddChannel { name, kind, category } => {
+            ToServer::AddCategory(name) => {
+                self.arrange(seat, shared, Arrange::AddCategory(name))
+                    .await?
+            }
+            ToServer::AddChannel {
+                name,
+                kind,
+                category,
+            } => {
                 let voice = match kind {
                     ChannelKind::Text => false,
                     ChannelKind::Voice => true,
                     // There's only one.
                     ChannelKind::Music => return self.settle(Err(Refusal::NotAllowed)).await,
                 };
-                let add = Arrange::AddChannel { name, voice, category };
+                let add = Arrange::AddChannel {
+                    name,
+                    voice,
+                    category,
+                };
                 self.arrange(seat, shared, add).await?;
             }
             ToServer::RenameCategory(id, name) => {
-                self.arrange(seat, shared, Arrange::RenameCategory(id, name)).await?;
+                self.arrange(seat, shared, Arrange::RenameCategory(id, name))
+                    .await?;
             }
             ToServer::RenameChannel(id, name) => {
-                self.arrange(seat, shared, Arrange::RenameChannel(id, name)).await?;
+                self.arrange(seat, shared, Arrange::RenameChannel(id, name))
+                    .await?;
             }
-            ToServer::RemoveCategory(id) => self.arrange(seat, shared, Arrange::RemoveCategory(id)).await?,
-            ToServer::RemoveChannel(id) => self.arrange(seat, shared, Arrange::RemoveChannel(id)).await?,
+            ToServer::RemoveCategory(id) => {
+                self.arrange(seat, shared, Arrange::RemoveCategory(id))
+                    .await?
+            }
+            ToServer::RemoveChannel(id) => {
+                self.arrange(seat, shared, Arrange::RemoveChannel(id))
+                    .await?
+            }
             ToServer::ArrangeCategories(order) => {
-                self.arrange(seat, shared, Arrange::Categories(order)).await?;
+                self.arrange(seat, shared, Arrange::Categories(order))
+                    .await?;
             }
-            ToServer::ArrangeChannels(order) => self.arrange(seat, shared, Arrange::Channels(order)).await?,
+            ToServer::ArrangeChannels(order) => {
+                self.arrange(seat, shared, Arrange::Channels(order)).await?
+            }
             ToServer::Search(words) => {
                 let (Some(music), Some(words)) = (&shared.music, clean_search(&words)) else {
                     return Ok(());
@@ -448,7 +500,12 @@ impl Session<'_> {
     }
 
     /// An admin sets up what the bot plays music with.
-    async fn set_up_music(&mut self, step: SetUpMusic, seat: &Seat<'_>, shared: &Shared) -> Result<()> {
+    async fn set_up_music(
+        &mut self,
+        step: SetUpMusic,
+        seat: &Seat<'_>,
+        shared: &Shared,
+    ) -> Result<()> {
         let by = seat.user();
         let spotify = shared.music.as_ref().and_then(Music::spotify);
         let Some(spotify) = spotify.filter(|_| by.role >= Role::Admin).cloned() else {
@@ -473,7 +530,10 @@ impl Session<'_> {
                 _ => Err("Begin again, please.".into()),
             };
             if done.is_ok() {
-                info!("{} changed what the bot plays music with: {step:?}", by.name);
+                info!(
+                    "{} changed what the bot plays music with: {step:?}",
+                    by.name
+                );
             }
             let _ = mailbox.send(ToClient::MusicSetUp(done));
         });
@@ -506,22 +566,37 @@ impl Session<'_> {
 /// Keeps a file that the client sends on a stream of its own.
 async fn receive(stream: RecvStream, by: User, shared: &Shared) -> Option<ToClient> {
     let mut stream = Reader::<Upload>::new(stream, 1024);
-    let upload = timeout(TRANSFER_TIMEOUT, stream.next()).await.ok()?.ok()??;
+    let upload = timeout(TRANSFER_TIMEOUT, stream.next())
+        .await
+        .ok()?
+        .ok()??;
     let file = async {
         if upload.size > MAX_FILE {
             return Err(Refusal::TooBig);
         }
         let content = timeout(TRANSFER_TIMEOUT, stream.rest(upload.size as usize)).await;
-        let content = content.map_err(|_| Refusal::NotSent)?.map_err(|_| Refusal::NotSent)?;
-        let content = content.filter(|content| content.len() as u64 == upload.size).ok_or(Refusal::NotSent)?;
+        let content = content
+            .map_err(|_| Refusal::NotSent)?
+            .map_err(|_| Refusal::NotSent)?;
+        let content = content
+            .filter(|content| content.len() as u64 == upload.size)
+            .ok_or(Refusal::NotSent)?;
         shared.keep_file(&by, &upload.name, &content).await
     };
     let file = file.await;
-    Some(ToClient::Uploaded { tag: upload.tag, file })
+    Some(ToClient::Uploaded {
+        tag: upload.tag,
+        file,
+    })
 }
 
 /// Sends what the client asks for on a stream of its own: a file, or a GIF's preview.
-async fn fetch(mut send: SendStream, asked: RecvStream, by: User, shared: &Shared) -> Option<ToClient> {
+async fn fetch(
+    mut send: SendStream,
+    asked: RecvStream,
+    by: User,
+    shared: &Shared,
+) -> Option<ToClient> {
     let mut asked = Reader::<Fetch>::new(asked, 1024);
     let what = timeout(WRITE_TIMEOUT, asked.next()).await.ok()?.ok()??;
     let content = match what {

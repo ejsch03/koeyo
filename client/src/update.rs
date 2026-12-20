@@ -23,8 +23,8 @@ const SITE: &str = "https://github.com/ejsch03/koeyo/releases/latest/download/";
 
 /// What the release's key signs with. (Its private half never leaves whoever publishes.)
 const KEY: [u8; 32] = [
-    0xda, 0x48, 0xba, 0x65, 0xa6, 0xbd, 0xd4, 0x93, 0x8c, 0x5a, 0xc3, 0x79, 0x0d, 0x12, 0x24, 0xe3, 0x51, 0x81,
-    0x37, 0x63, 0x3b, 0xb0, 0x6e, 0x0a, 0x9b, 0xf6, 0xd9, 0x2e, 0xef, 0xf2, 0x61, 0x6d,
+    0xda, 0x48, 0xba, 0x65, 0xa6, 0xbd, 0xd4, 0x93, 0x8c, 0x5a, 0xc3, 0x79, 0x0d, 0x12, 0x24, 0xe3,
+    0x51, 0x81, 0x37, 0x63, 0x3b, 0xb0, 0x6e, 0x0a, 0x9b, 0xf6, 0xd9, 0x2e, 0xef, 0xf2, 0x61, 0x6d,
 ];
 
 /// How long after starting it looks first, and then how often.
@@ -49,8 +49,11 @@ pub fn version() -> String {
 /// A koeyo as it's shown: its version, and when it was published, for the version may well be
 /// the same.
 pub fn named(version: &str, build: Option<u64>) -> String {
-    let published = build.and_then(|build| jiff::Timestamp::from_second(i64::try_from(build).ok()?).ok());
-    let Some(published) = published else { return version.into() };
+    let published =
+        build.and_then(|build| jiff::Timestamp::from_second(i64::try_from(build).ok()?).ok());
+    let Some(published) = published else {
+        return version.into();
+    };
     let here = published.to_zoned_datetime(jiff::tz::TimeZone::system());
     format!("{version}, {}", here.strftime("%B %-d, %-I:%M %p"))
 }
@@ -69,17 +72,27 @@ pub struct Manifest {
 /// What the release says, if its key signed it.
 fn read(manifest: &[u8], signature: &[u8], key: &[u8]) -> Result<Manifest> {
     let signed = UnparsedPublicKey::new(&ED25519, key).verify(manifest, signature);
-    signed.ok().context("what the release says of itself isn't signed by its key")?;
-    let manifest: Manifest = serde_json::from_slice(manifest).context("what the release says of itself")?;
+    signed
+        .ok()
+        .context("what the release says of itself isn't signed by its key")?;
+    let manifest: Manifest =
+        serde_json::from_slice(manifest).context("what the release says of itself")?;
     // Only an installer that's there, by name.
     let name = manifest.file.split('?').next().unwrap_or_default();
-    ensure!(name == "koeyo-setup.exe" && !manifest.file.contains(['/', '\\', '#']), "the update isn't koeyo's installer");
+    ensure!(
+        name == "koeyo-setup.exe" && !manifest.file.contains(['/', '\\', '#']),
+        "the update isn't koeyo's installer"
+    );
     Ok(manifest)
 }
 
 /// Whether that's the installer the manifest names.
 fn is_it(manifest: &Manifest, content: &[u8]) -> bool {
-    let hash: String = digest(&SHA256, content).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let hash: String = digest(&SHA256, content)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     content.len() as u64 == manifest.size && hash.eq_ignore_ascii_case(&manifest.sha256)
 }
 
@@ -96,7 +109,10 @@ impl Ready {
     pub fn install(&self) -> Result<()> {
         // (As it was checked: nothing changed it meanwhile.)
         let content = fs::read(&self.path).context("the installer is gone")?;
-        ensure!(is_it(&self.manifest, &content), "the installer changed since it was checked");
+        ensure!(
+            is_it(&self.manifest, &content),
+            "the installer changed since it was checked"
+        );
         std::process::Command::new(&self.path)
             .args(["/S", "/relaunch"])
             .spawn()
@@ -111,25 +127,29 @@ pub fn watch(ready: impl Fn(Ready) + Send + 'static) {
         return debug!("this build isn't updated");
     };
     let site = std::env::var("KOEYO_UPDATES").unwrap_or_else(|_| SITE.into());
-    let spawned = std::thread::Builder::new().name("updates".into()).spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-        let Ok(runtime) = runtime else { return };
-        runtime.block_on(async {
-            let Ok(client) = client() else { return };
-            tokio::time::sleep(FIRST).await;
-            loop {
-                match look(&client, &site, ours, &KEY).await {
-                    Ok(Some(found)) => {
-                        info!("koeyo {} is ready to install", found.manifest.version);
-                        return ready(found);
+    let spawned = std::thread::Builder::new()
+        .name("updates".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build();
+            let Ok(runtime) = runtime else { return };
+            runtime.block_on(async {
+                let Ok(client) = client() else { return };
+                tokio::time::sleep(FIRST).await;
+                loop {
+                    match look(&client, &site, ours, &KEY).await {
+                        Ok(Some(found)) => {
+                            info!("koeyo {} is ready to install", found.manifest.version);
+                            return ready(found);
+                        }
+                        Ok(None) => debug!("koeyo is up to date"),
+                        Err(e) => debug!("no update: {e:#}"),
                     }
-                    Ok(None) => debug!("koeyo is up to date"),
-                    Err(e) => debug!("no update: {e:#}"),
+                    tokio::time::sleep(EVERY).await;
                 }
-                tokio::time::sleep(EVERY).await;
-            }
+            });
         });
-    });
     if let Err(e) = spawned {
         debug!("no updates: {e}");
     }
@@ -154,9 +174,17 @@ fn client() -> Result<reqwest::Client> {
 
 /// Looks once: a newer build's installer, if there is one, fetched (unless it was already) and
 /// checked.
-async fn look(client: &reqwest::Client, site: &str, ours: u64, key: &[u8]) -> Result<Option<Ready>> {
+async fn look(
+    client: &reqwest::Client,
+    site: &str,
+    ours: u64,
+    key: &[u8],
+) -> Result<Option<Ready>> {
     // (Past any cache.)
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let manifest = get(client, &format!("{site}update.json?t={now}"), MOST_MANIFEST).await?;
     let signature = get(client, &format!("{site}update.sig?t={now}"), MOST_SIGNATURE).await?;
     let manifest = read(&manifest, &signature, key)?;
@@ -168,7 +196,10 @@ async fn look(client: &reqwest::Client, site: &str, ours: u64, key: &[u8]) -> Re
     let fetched = fs::read(&path).is_ok_and(|content| is_it(&manifest, &content));
     if !fetched {
         let content = get(client, &format!("{site}{}", manifest.file), MOST_INSTALLER).await?;
-        ensure!(is_it(&manifest, &content), "the installer isn't the one that was signed");
+        ensure!(
+            is_it(&manifest, &content),
+            "the installer isn't the one that was signed"
+        );
         // (Older ones are of no more use.)
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder)?;
@@ -201,7 +232,11 @@ mod tests {
     }
 
     fn manifest(file: &str, content: &[u8]) -> Vec<u8> {
-        let sha256: String = digest(&SHA256, content).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let sha256: String = digest(&SHA256, content)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         let size = content.len();
         format!(r#"{{"build": 1766100000, "version": "0.2.0", "file": "{file}", "size": {size}, "sha256": "{sha256}"}}"#)
             .into_bytes()
@@ -214,16 +249,28 @@ mod tests {
         let said = manifest("koeyo-setup.exe?v=abc", b"installer");
         let read = read(&said, keys.sign(&said).as_ref(), key).unwrap();
         assert_eq!((read.build, read.version.as_str()), (1766100000, "0.2.0"));
-        assert!(is_it(&read, b"installer") && !is_it(&read, b"installer!") && !is_it(&read, b"Installer"));
+        assert!(
+            is_it(&read, b"installer")
+                && !is_it(&read, b"installer!")
+                && !is_it(&read, b"Installer")
+        );
         // Another key, or a word changed.
         assert!(super::read(&said, other.sign(&said).as_ref(), key).is_err());
         let mut changed = said.clone();
         changed[12] ^= 1;
         assert!(super::read(&changed, keys.sign(&said).as_ref(), key).is_err());
         // Nothing but koeyo's installer, even signed.
-        for file in ["evil.exe", "../koeyo-setup.exe", "https://elsewhere/koeyo-setup.exe", "x/koeyo-setup.exe"] {
+        for file in [
+            "evil.exe",
+            "../koeyo-setup.exe",
+            "https://elsewhere/koeyo-setup.exe",
+            "x/koeyo-setup.exe",
+        ] {
             let said = manifest(file, b"installer");
-            assert!(super::read(&said, keys.sign(&said).as_ref(), key).is_err(), "{file}");
+            assert!(
+                super::read(&said, keys.sign(&said).as_ref(), key).is_err(),
+                "{file}"
+            );
         }
     }
 
@@ -237,11 +284,20 @@ mod tests {
                 let mut request = vec![0; 4096];
                 let read = stream.read(&mut request).await.unwrap_or(0);
                 let request = String::from_utf8_lossy(&request[..read]);
-                let path = request.split(' ').nth(1).unwrap_or("").trim_start_matches('/');
+                let path = request
+                    .split(' ')
+                    .nth(1)
+                    .unwrap_or("")
+                    .trim_start_matches('/');
                 let path = path.split('?').next().unwrap_or("");
                 let found = files.iter().find(|(name, _)| *name == path);
-                let (status, body) = found.map_or(("404 Not Found", &[][..]), |(_, body)| ("200 OK", &body[..]));
-                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let (status, body) = found.map_or(("404 Not Found", &[][..]), |(_, body)| {
+                    ("200 OK", &body[..])
+                });
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
                 let _ = stream.write_all(head.as_bytes()).await;
                 let _ = stream.write_all(body).await;
             }
@@ -267,7 +323,12 @@ mod tests {
         let ready = look(&client, &site, 1, &key).await.unwrap().unwrap();
         assert_eq!(fs::read(&ready.path).unwrap(), installer);
         // Not newer: nothing to do.
-        assert!(look(&client, &site, 1766100000, &key).await.unwrap().is_none());
+        assert!(
+            look(&client, &site, 1766100000, &key)
+                .await
+                .unwrap()
+                .is_none()
+        );
         fs::remove_file(&ready.path).unwrap();
         // Another installer than the one that was signed isn't taken.
         let site = website(vec![
@@ -287,7 +348,10 @@ mod tests {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/website");
         let said = fs::read(out.join("update.json")).unwrap();
         let read = read(&said, &fs::read(out.join("update.sig")).unwrap(), &KEY).unwrap();
-        assert!(is_it(&read, &fs::read(out.join("koeyo-setup.exe")).unwrap()));
+        assert!(is_it(
+            &read,
+            &fs::read(out.join("koeyo-setup.exe")).unwrap()
+        ));
         println!("{read:?}");
     }
 
@@ -296,12 +360,22 @@ mod tests {
         assert_eq!(named("0.1.0", None), "0.1.0");
         // (When, depends on where.)
         let named = named("0.1.0", Some(1797639584));
-        assert!(named.starts_with("0.1.0, December 1") && named.ends_with('M'), "{named}");
+        assert!(
+            named.starts_with("0.1.0, December 1") && named.ends_with('M'),
+            "{named}"
+        );
     }
 
     #[test]
     fn the_website_key_is_a_key() {
-        assert!(UnparsedPublicKey::new(&ED25519, &KEY).verify(b"x", &[0; 64]).is_err());
-        assert_eq!(build(), option_env!("KOEYO_BUILD").and_then(|b| b.parse().ok()));
+        assert!(
+            UnparsedPublicKey::new(&ED25519, &KEY)
+                .verify(b"x", &[0; 64])
+                .is_err()
+        );
+        assert_eq!(
+            build(),
+            option_env!("KOEYO_BUILD").and_then(|b| b.parse().ok())
+        );
     }
 }

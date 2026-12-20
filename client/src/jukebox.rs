@@ -190,8 +190,10 @@ impl Jukebox {
     /// Shows all of it.
     pub fn show(&self, tunes: &Tunes, pictures: &mut Pictures, now: Instant, seeking: &Seeking) {
         self.show_playing(tunes, pictures, now, seeking);
-        let row = |music: &Music, index: i32, pictures: &mut Pictures| tune_row(music, index, pictures);
-        let (page, mut rows, mut opened, mut busy, mut note) = (0, Vec::new(), TuneRow::default(), false, String::new());
+        let row =
+            |music: &Music, index: i32, pictures: &mut Pictures| tune_row(music, index, pictures);
+        let (page, mut rows, mut opened, mut busy, mut note) =
+            (0, Vec::new(), TuneRow::default(), false, String::new());
         let page = match self.page() {
             Page::Queue => {
                 let next = self.queue.iter().flat_map(|q| &q.next).enumerate();
@@ -264,7 +266,13 @@ impl Jukebox {
     }
 
     /// Shows what plays, and how far it is: every second, while it plays.
-    pub fn show_playing(&self, tunes: &Tunes, pictures: &mut Pictures, now: Instant, seeking: &Seeking) {
+    pub fn show_playing(
+        &self,
+        tunes: &Tunes,
+        pictures: &mut Pictures,
+        now: Instant,
+        seeking: &Seeking,
+    ) {
         let queue = self.queue.as_ref();
         let playing = queue.and_then(|q| q.playing.as_ref());
         tunes.set_has_playing(playing.is_some());
@@ -295,7 +303,9 @@ impl Jukebox {
 
     /// Whether what plays moves on, so it's shown again every second.
     pub fn is_playing(&self) -> bool {
-        self.queue.as_ref().is_some_and(|q| q.playing.is_some() && !q.paused)
+        self.queue
+            .as_ref()
+            .is_some_and(|q| q.playing.is_some() && !q.paused)
     }
 }
 
@@ -335,7 +345,10 @@ fn summary(count: usize, total_ms: u64, more: bool) -> String {
         0 => String::new(),
         1 => format!("1 song · {}", minutes(Duration::from_millis(total_ms))),
         _ if more => format!("{count} songs"),
-        _ => format!("{count} songs · {}", minutes(Duration::from_millis(total_ms))),
+        _ => format!(
+            "{count} songs · {}",
+            minutes(Duration::from_millis(total_ms))
+        ),
     }
 }
 
@@ -346,12 +359,24 @@ mod tests {
     #[test]
     fn pages_go_back_and_forth() {
         let mut jukebox = Jukebox::default();
-        assert_eq!(jukebox.search("daft"), Some(ToServer::Search("daft".into())));
+        assert_eq!(
+            jukebox.search("daft"),
+            Some(ToServer::Search("daft".into()))
+        );
         // Typing on doesn't make a page of every word.
-        assert_eq!(jukebox.search("daft punk"), Some(ToServer::Search("daft punk".into())));
+        assert_eq!(
+            jukebox.search("daft punk"),
+            Some(ToServer::Search("daft punk".into()))
+        );
         jukebox.found("daft punk".into(), Ok(Vec::new()));
-        assert_eq!(jukebox.open("spotify:artist:1"), Some(ToServer::Browse("spotify:artist:1".into())));
-        jukebox.browsed("spotify:artist:1".into(), Err("Spotify doesn't answer.".into()));
+        assert_eq!(
+            jukebox.open("spotify:artist:1"),
+            Some(ToServer::Browse("spotify:artist:1".into()))
+        );
+        jukebox.browsed(
+            "spotify:artist:1".into(),
+            Err("Spotify doesn't answer.".into()),
+        );
         assert_eq!(jukebox.back(), None, "what was found is known");
         assert_eq!(jukebox.words(), "daft punk");
         assert_eq!(jukebox.back(), None);
@@ -359,8 +384,14 @@ mod tests {
         assert_eq!(jukebox.back(), None);
         assert_eq!(jukebox.forward(), None);
         // What went wrong is tried again.
-        assert_eq!(jukebox.forward(), Some(ToServer::Browse("spotify:artist:1".into())));
-        assert_eq!(jukebox.forward(), Some(ToServer::Browse("spotify:artist:1".into())));
+        assert_eq!(
+            jukebox.forward(),
+            Some(ToServer::Browse("spotify:artist:1".into()))
+        );
+        assert_eq!(
+            jukebox.forward(),
+            Some(ToServer::Browse("spotify:artist:1".into()))
+        );
         jukebox.home();
         assert_eq!(*jukebox.page(), Page::Queue);
         assert_eq!(jukebox.forward(), None, "going home ends what was ahead");
@@ -378,7 +409,12 @@ mod tests {
             length_ms: 200_000,
             picture: None,
         };
-        jukebox.set_queue(Queue { playing: Some(song), played_ms: 5_000, by: Some(UserId(3)), ..Queue::default() });
+        jukebox.set_queue(Queue {
+            playing: Some(song),
+            played_ms: 5_000,
+            by: Some(UserId(3)),
+            ..Queue::default()
+        });
         assert_eq!(jukebox.by(), Some(UserId(3)));
         assert_eq!(jukebox.seek(0.25), Some(50_000));
         // (Not at the very end.)
@@ -402,7 +438,11 @@ mod tests {
         };
         let mut jukebox = Jukebox::default();
         let mut changes = |next: &[&str], paused| {
-            jukebox.set_queue(Queue { next: songs(next), paused, ..Queue::default() });
+            jukebox.set_queue(Queue {
+                next: songs(next),
+                paused,
+                ..Queue::default()
+            });
             jukebox.changes
         };
         assert_eq!(changes(&[], false), 0);

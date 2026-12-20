@@ -42,7 +42,9 @@ async fn serve(pool: PgPool, options: Options) -> SocketAddr {
     let identity = Identity::generate().unwrap();
     let endpoint = net::listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
     let addr = endpoint.local_addr().unwrap();
-    let server = Server::new(endpoint, Db::from(pool), options).await.unwrap();
+    let server = Server::new(endpoint, Db::from(pool), options)
+        .await
+        .unwrap();
     tokio::spawn(async move { server.run().await });
     addr
 }
@@ -103,7 +105,8 @@ impl Client {
         loop {
             match self.hear_all().await {
                 ToClient::Online { .. } | ToClient::Active { .. } => {}
-                ToClient::Changed(user) if user.picture.is_none() && user.role == Role::Member && self.newcomers => {}
+                ToClient::Changed(user)
+                    if user.picture.is_none() && user.role == Role::Member && self.newcomers => {}
                 heard => return heard,
             }
         }
@@ -203,7 +206,11 @@ impl Client {
     /// Sends a file, and waits to hear what became of it.
     async fn upload(&mut self, name: &str, content: &[u8]) -> Result<File, Refusal> {
         let mut stream = self.connection.open_uni().await.unwrap();
-        let upload = Upload { tag: 9, name: name.into(), size: content.len() as u64 };
+        let upload = Upload {
+            tag: 9,
+            name: name.into(),
+            size: content.len() as u64,
+        };
         stream.write_all(&wire::encode(&upload)).await.unwrap();
         // (It may stop reading what's too much.)
         let _ = stream.write_all(content).await;
@@ -236,7 +243,10 @@ impl Client {
     /// How the channels are, once an admin changes them.
     async fn arranged(&mut self) -> (Vec<Category>, Vec<Channel>) {
         self.wait_for(|heard| match heard {
-            ToClient::Channels { categories, channels } => Some((categories, channels)),
+            ToClient::Channels {
+                categories,
+                channels,
+            } => Some((categories, channels)),
             _ => None,
         })
         .await
@@ -252,7 +262,9 @@ impl Client {
 
     async fn reacted(&mut self) -> (MessageId, Vec<Reaction>) {
         self.wait_for(|heard| match heard {
-            ToClient::Reacted { message, reactions, .. } => Some((message, reactions)),
+            ToClient::Reacted {
+                message, reactions, ..
+            } => Some((message, reactions)),
             _ => None,
         })
         .await
@@ -290,7 +302,12 @@ fn register_with(name: &str, password: &str, sign_up_password: &str) -> ToServer
 
 fn post(channel: ChannelId, body: &str) -> ToServer {
     let body = body.to_owned();
-    ToServer::Post { channel, body, reply: None, files: Vec::new() }
+    ToServer::Post {
+        channel,
+        body,
+        reply: None,
+        files: Vec::new(),
+    }
 }
 
 #[sqlx::test]
@@ -810,13 +827,16 @@ async fn everyone_sees_who_has_which_picture(pool: PgPool) {
     assert_eq!(me.picture, None);
     let mut max = Client::connect(addr).await;
     match max.ask(register("max", PASSWORD)).await {
-        ToClient::Welcome { server, commands, .. } => {
+        ToClient::Welcome {
+            server, commands, ..
+        } => {
             assert!(commands.is_empty(), "there's no bot");
             assert_eq!(server, ServerInfo::default());
         }
         other => panic!("{other:?}"),
     };
-    let max_came = |heard| matches!(heard, ToClient::Changed(user) if user.name == "max").then_some(());
+    let max_came =
+        |heard| matches!(heard, ToClient::Changed(user) if user.name == "max").then_some(());
     zoe.wait_for(max_came).await;
     zoe.newcomers = false;
     max.newcomers = false;
@@ -847,7 +867,8 @@ async fn everyone_sees_who_has_which_picture(pool: PgPool) {
     // It's theirs from now on, wherever they are.
     let lounge = channels[2].id;
     zoe.enter(lounge, VoiceState::default()).await;
-    max.sees(zoe.session, Some((lounge, VoiceState::default()))).await;
+    max.sees(zoe.session, Some((lounge, VoiceState::default())))
+        .await;
     zoe.ask(post(channels[0].id, "hi")).await;
     assert!(matches!(max.hear().await, ToClient::Posted(_)));
     let (messages, _) = max.history(channels[0].id, None).await;
@@ -949,7 +970,9 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
         }),
         ..Options::default()
     };
-    let server = Server::new(endpoint, Db::from(pool.clone()), options).await.unwrap();
+    let server = Server::new(endpoint, Db::from(pool.clone()), options)
+        .await
+        .unwrap();
     tokio::spawn(async move { server.run().await });
 
     let mut zoe = Client::connect(addr).await;
@@ -963,18 +986,30 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
         } => {
             zoe.session = session;
             let names: Vec<_> = commands.iter().map(|c| c.name.as_str()).collect();
-            assert!(names.contains(&"play") && names.contains(&"skip"), "{names:?}");
+            assert!(
+                names.contains(&"play") && names.contains(&"skip"),
+                "{names:?}"
+            );
             (you, channels)
         }
         other => panic!("{other:?}"),
     };
-    let named = |name: &str| channels.iter().find(|channel| channel.name == name).unwrap().id;
+    let named = |name: &str| {
+        channels
+            .iter()
+            .find(|channel| channel.name == name)
+            .unwrap()
+            .id
+    };
     let (general, lounge) = (named("general"), named("Lounge"));
     // The music channel comes first, when there's a bot.
     assert_eq!(channels[0].kind, ChannelKind::Music);
     // Nobody can be the bot.
     let mut eve = Client::connect(addr).await;
-    for asked in [register("kun-bot", PASSWORD), ToServer::LogIn(login("kun-bot", ""))] {
+    for asked in [
+        register("kun-bot", PASSWORD),
+        ToServer::LogIn(login("kun-bot", "")),
+    ] {
         assert!(matches!(eve.ask(asked).await, ToClient::Refused(_)));
     }
 
@@ -998,9 +1033,15 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
     assert_eq!(said.body, "Playing **abc** by Tones (0:03).");
     // It shows a card, which tells who asked.
     let asked = said.asked.unwrap();
-    assert_eq!((asked.by.name.as_str(), asked.command.as_str()), ("zoe", "play"));
+    assert_eq!(
+        (asked.by.name.as_str(), asked.command.as_str()),
+        ("zoe", "play")
+    );
     let card = said.card.unwrap();
-    assert_eq!((card.tone, card.title.as_str(), card.footer.as_str()), (Tone::Good, "Now Playing", "Queue Length: 1"));
+    assert_eq!(
+        (card.tone, card.title.as_str(), card.footer.as_str()),
+        (Tone::Good, "Now Playing", "Queue Length: 1")
+    );
     assert_eq!(card.lines, ["**abc** ◦ Tones · 3s"]);
     assert_eq!(bot.channel, lounge);
     assert_eq!(bot.playing.as_deref(), Some("abc · Tones"));
@@ -1018,7 +1059,10 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
         loudest = out.iter().fold(loudest, |m, s| m.max(s.abs()));
     }
     let took = started.elapsed();
-    assert!(took > Duration::from_millis(900) && took < Duration::from_millis(1500), "{took:?}");
+    assert!(
+        took > Duration::from_millis(900) && took < Duration::from_millis(1500),
+        "{took:?}"
+    );
     // (It fades in over 1.5 s, to half as loud as a song is.)
     assert!(loudest > 0.08, "{loudest}");
 
@@ -1028,7 +1072,10 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
     assert_eq!(bot_says(&mut zoe).await, "Up next: 2 songs of **Mix**.");
     zoe.tell(post(general, "/q")).await;
     let queue = bot_says(&mut zoe).await;
-    assert_eq!(queue, "Now: **abc** by Tones (0:03)\n\n1. **x** by Tones (0:01)\n2. **broken** by Tones (0:06)");
+    assert_eq!(
+        queue,
+        "Now: **abc** by Tones (0:03)\n\n1. **x** by Tones (0:01)\n2. **broken** by Tones (0:06)"
+    );
     zoe.tell(post(general, "/skip")).await;
     assert_eq!(bot_says(&mut zoe).await, "Skipped **abc** by Tones (0:03).");
     // "x" plays, and then "broken" doesn't.
@@ -1043,7 +1090,11 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
 
     // The music channel's buttons work as commands do, and everyone hears what it plays.
     let music = channels[0].id;
-    zoe.tell(ToServer::Enqueue { uri: "abc".into(), next: false }).await;
+    zoe.tell(ToServer::Enqueue {
+        uri: "abc".into(),
+        next: false,
+    })
+    .await;
     let playing = loop {
         match zoe.hear().await {
             ToClient::Queue(queue) if queue.playing.is_some() => break queue,
@@ -1053,10 +1104,14 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
     };
     assert_eq!(playing.channel, Some(lounge));
     let song = playing.playing.unwrap();
-    assert_eq!((song.title.as_str(), song.about.as_str(), song.length_ms), ("abc", "Tones", 3000));
+    assert_eq!(
+        (song.title.as_str(), song.about.as_str(), song.length_ms),
+        ("abc", "Tones", 3000)
+    );
     assert_eq!(playing.by, Some(me.id));
     zoe.tell(ToServer::Control(Control::Pause)).await;
-    zoe.wait_for(|heard| matches!(heard, ToClient::Queue(queue) if queue.paused).then_some(())).await;
+    zoe.wait_for(|heard| matches!(heard, ToClient::Queue(queue) if queue.paused).then_some(()))
+        .await;
     // Who queued it moves about in it, without a word.
     zoe.tell(ToServer::Control(Control::Seek(1500))).await;
     let moved = |heard: ToClient| match heard {
@@ -1077,19 +1132,32 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
     // Songs that are next move about, without a word when they're dragged.
     let next = |wanted: [&'static str; 3]| {
         move |heard: ToClient| match heard {
-            ToClient::Queue(queue) if queue.next.iter().map(|m| m.title.as_str()).eq(wanted) => Some(()),
+            ToClient::Queue(queue) if queue.next.iter().map(|m| m.title.as_str()).eq(wanted) => {
+                Some(())
+            }
             ToClient::Posted(message) if message.author.bot => panic!("{}", message.body),
             _ => None,
         }
     };
-    zoe.tell(ToServer::Enqueue { uri: "x,y,z".into(), next: false }).await;
+    zoe.tell(ToServer::Enqueue {
+        uri: "x,y,z".into(),
+        next: false,
+    })
+    .await;
     bot_says(&mut zoe).await;
-    zoe.tell(ToServer::Control(Control::Move { from: 3, to: 1 })).await;
+    zoe.tell(ToServer::Control(Control::Move { from: 3, to: 1 }))
+        .await;
     zoe.wait_for(next(["z", "x", "y"])).await;
     zoe.tell(post(general, "/move 1 2")).await;
-    assert_eq!(bot_says(&mut zoe).await, "Moved **z** by Tones (0:01) to number 2.");
+    assert_eq!(
+        bot_says(&mut zoe).await,
+        "Moved **z** by Tones (0:01) to number 2."
+    );
     zoe.tell(post(general, "/move 1 4")).await;
-    assert_eq!(bot_says(&mut zoe).await, "There's no song with that number.");
+    assert_eq!(
+        bot_says(&mut zoe).await,
+        "There's no song with that number."
+    );
     zoe.tell(ToServer::Control(Control::Clear)).await;
     assert_eq!(bot_says(&mut zoe).await, "Cleared the queue.");
     // This library can't search for more than songs.
@@ -1100,22 +1168,46 @@ async fn the_bot_plays_what_it_is_told_to(pool: PgPool) {
             _ => None,
         })
         .await;
-    assert_eq!(found, ("some words".into(), Err("I can't search here.".into())));
+    assert_eq!(
+        found,
+        ("some words".into(), Err("I can't search here.".into()))
+    );
     // The owner can take it out of the channel.
     zoe.tell(ToServer::Disconnect(bot.session)).await;
     zoe.sees(bot.session, None).await;
 
     // And rename it, but not with someone else's name, nor anyone but a bot. It keeps its name.
     let bot = bot.user.id;
-    zoe.tell(ToServer::RenameBot { bot, name: " dj.kun ".into() }).await;
+    zoe.tell(ToServer::RenameBot {
+        bot,
+        name: " dj.kun ".into(),
+    })
+    .await;
     let renamed = |heard: ToClient| match heard {
         ToClient::Changed(user) if user.id == bot => Some(user.name),
         _ => None,
     };
     assert_eq!(zoe.wait_for(renamed).await, "dj.kun");
-    assert_eq!(zoe.refused(ToServer::RenameBot { bot, name: "ZOE".into() }).await, Refusal::NameTaken);
-    assert_eq!(zoe.refused(ToServer::RenameBot { bot, name: "d j".into() }).await, Refusal::BadName);
-    let not_a_bot = ToServer::RenameBot { bot: me.id, name: "zed".into() };
+    assert_eq!(
+        zoe.refused(ToServer::RenameBot {
+            bot,
+            name: "ZOE".into()
+        })
+        .await,
+        Refusal::NameTaken
+    );
+    assert_eq!(
+        zoe.refused(ToServer::RenameBot {
+            bot,
+            name: "d j".into()
+        })
+        .await,
+        Refusal::BadName
+    );
+    let not_a_bot = ToServer::RenameBot {
+        bot: me.id,
+        name: "zed".into(),
+    };
     assert_eq!(zoe.refused(not_a_bot).await, Refusal::NotAllowed);
     assert_eq!(Db::from(pool).bot("kun-bot").await.unwrap().name, "dj.kun");
 }
@@ -1133,60 +1225,119 @@ async fn owners_and_admins_run_the_server(pool: PgPool) {
     let (mut max, max_user, _) = Client::join(addr, "max").await;
     let (mut eve, eve_user, _) = Client::join(addr, "eve").await;
     assert_eq!(max_user.role, Role::Member);
-    let lounge = channels.iter().find(|c| c.kind == ChannelKind::Voice).unwrap().id;
+    let lounge = channels
+        .iter()
+        .find(|c| c.kind == ChannelKind::Voice)
+        .unwrap()
+        .id;
 
     // Members can't change the server.
     for asked in [
         ToServer::RenameServer("Mine".into()),
-        ToServer::SetAdmin { user: eve_user.id, admin: true },
+        ToServer::SetAdmin {
+            user: eve_user.id,
+            admin: true,
+        },
         ToServer::AddCategory("Mine".into()),
         ToServer::RemoveChannel(channels[0].id),
     ] {
         assert_eq!(max.refused(asked).await, Refusal::NotAllowed);
     }
     // The owner names it, and gives it a picture.
-    zoe.tell(ToServer::RenameServer("  The   Den ".into())).await;
-    let named = ServerInfo { name: Some("The Den".into()), icon: None };
+    zoe.tell(ToServer::RenameServer("  The   Den ".into()))
+        .await;
+    let named = ServerInfo {
+        name: Some("The Den".into()),
+        icon: None,
+    };
     assert_eq!(max.hear().await, ToClient::Server(named.clone()));
     let icon = png(5, 1000);
     zoe.tell(ToServer::SetServerIcon(Some(icon.clone()))).await;
     let id = PictureId::of(&icon);
-    assert_eq!(max.hear().await, ToClient::Server(ServerInfo { icon: Some(id), ..named }));
-    assert_eq!(max.ask(ToServer::GetPicture(id)).await, ToClient::Picture { id, content: Some(icon) });
+    assert_eq!(
+        max.hear().await,
+        ToClient::Server(ServerInfo {
+            icon: Some(id),
+            ..named
+        })
+    );
+    assert_eq!(
+        max.ask(ToServer::GetPicture(id)).await,
+        ToClient::Picture {
+            id,
+            content: Some(icon)
+        }
+    );
 
     // The owner makes max an admin, who can then arrange the channels.
-    zoe.tell(ToServer::SetAdmin { user: max_user.id, admin: true }).await;
+    zoe.tell(ToServer::SetAdmin {
+        user: max_user.id,
+        admin: true,
+    })
+    .await;
     let admin = eve.wait_for(|heard| match heard {
         ToClient::Changed(user) if user.role == Role::Admin => Some(user),
         _ => None,
     });
     assert_eq!(admin.await.id, max_user.id);
     // Nobody can make the owner anything else.
-    assert_eq!(zoe.refused(ToServer::SetAdmin { user: me.id, admin: true }).await, Refusal::NotAllowed);
+    assert_eq!(
+        zoe.refused(ToServer::SetAdmin {
+            user: me.id,
+            admin: true
+        })
+        .await,
+        Refusal::NotAllowed
+    );
     max.tell(ToServer::AddCategory("Games".into())).await;
     let (categories, after) = eve.arranged().await;
     let names: Vec<_> = categories.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["Text channels", "Voice channels", "Games"]);
     assert_eq!(after, channels);
     let games = categories[2].id;
-    let add = ToServer::AddChannel { name: "  lol ".into(), kind: ChannelKind::Voice, category: Some(games) };
+    let add = ToServer::AddChannel {
+        name: "  lol ".into(),
+        kind: ChannelKind::Voice,
+        category: Some(games),
+    };
     max.tell(add).await;
     let (_, after) = eve.arranged().await;
     let lol = after.last().unwrap();
-    assert_eq!((lol.name.as_str(), lol.kind, lol.category), ("lol", ChannelKind::Voice, Some(games)));
+    assert_eq!(
+        (lol.name.as_str(), lol.kind, lol.category),
+        ("lol", ChannelKind::Voice, Some(games))
+    );
     let lol = lol.id;
-    let unnamed = ToServer::AddChannel { name: " ".into(), kind: ChannelKind::Text, category: None };
+    let unnamed = ToServer::AddChannel {
+        name: " ".into(),
+        kind: ChannelKind::Text,
+        category: None,
+    };
     assert_eq!(max.refused(unnamed).await, Refusal::BadChannelName);
-    let music = ToServer::AddChannel { name: "x".into(), kind: ChannelKind::Music, category: None };
+    let music = ToServer::AddChannel {
+        name: "x".into(),
+        kind: ChannelKind::Music,
+        category: None,
+    };
     assert_eq!(max.refused(music).await, Refusal::NotAllowed);
     // Into a category that isn't there: refused, and not as if the server broke.
-    let nowhere = ToServer::AddChannel { name: "x".into(), kind: ChannelKind::Text, category: Some(CategoryId(0)) };
+    let nowhere = ToServer::AddChannel {
+        name: "x".into(),
+        kind: ChannelKind::Text,
+        category: Some(CategoryId(0)),
+    };
     assert_eq!(max.refused(nowhere).await, Refusal::NoSuchChannel);
     // Games first, then the others; and lol on its own, first of all.
-    max.tell(ToServer::ArrangeCategories(vec![games, categories[0].id, categories[1].id])).await;
+    max.tell(ToServer::ArrangeCategories(vec![
+        games,
+        categories[0].id,
+        categories[1].id,
+    ]))
+    .await;
     let (arranged, _) = eve.arranged().await;
     assert_eq!(arranged[0].id, games);
-    let mut order: Vec<(ChannelId, Option<CategoryId>)> = after.iter().map(|c| (c.id, c.category)).collect();
+    let mut order: Vec<(ChannelId, Option<CategoryId>)> =
+        after.iter().map(|c| (c.id, c.category)).collect();
     order.retain(|(id, _)| *id != lol);
     order.insert(0, (lol, None));
     max.tell(ToServer::ArrangeChannels(order.clone())).await;
@@ -1194,8 +1345,12 @@ async fn owners_and_admins_run_the_server(pool: PgPool) {
     assert_eq!((arranged[0].id, arranged[0].category), (lol, None));
     // Not all of them: not done.
     order.pop();
-    assert_eq!(max.refused(ToServer::ArrangeChannels(order)).await, Refusal::NoSuchChannel);
-    max.tell(ToServer::RenameChannel(lol, "League".into())).await;
+    assert_eq!(
+        max.refused(ToServer::ArrangeChannels(order)).await,
+        Refusal::NoSuchChannel
+    );
+    max.tell(ToServer::RenameChannel(lol, "League".into()))
+        .await;
     let (_, renamed) = eve.arranged().await;
     assert_eq!(renamed[0].name, "League");
 
@@ -1203,14 +1358,20 @@ async fn owners_and_admins_run_the_server(pool: PgPool) {
     // everyone out.
     eve.enter(lol, VoiceState::default()).await;
     zoe.enter(lol, VoiceState::default()).await;
-    assert_eq!(max.refused(ToServer::Disconnect(zoe.session)).await, Refusal::NotAllowed);
+    assert_eq!(
+        max.refused(ToServer::Disconnect(zoe.session)).await,
+        Refusal::NotAllowed
+    );
     max.tell(ToServer::Disconnect(eve.session)).await;
     let by = eve.wait_for(|heard| match heard {
         ToClient::Disconnected { by } => Some(by),
         _ => None,
     });
     assert_eq!(by.await.id, max_user.id);
-    assert_eq!(max.refused(ToServer::Disconnect(eve.session)).await, Refusal::NotInVoice);
+    assert_eq!(
+        max.refused(ToServer::Disconnect(eve.session)).await,
+        Refusal::NotInVoice
+    );
     max.tell(ToServer::RemoveChannel(lol)).await;
     zoe.sees(zoe.session, None).await;
     max.tell(ToServer::RemoveCategory(games)).await;
@@ -1229,11 +1390,19 @@ async fn owners_and_admins_run_the_server(pool: PgPool) {
     drop(eve);
 
     // When the server starts with another owner, zoe isn't anymore.
-    let options = Options { owner: Some("max".into()), ..Options::default() };
+    let options = Options {
+        owner: Some("max".into()),
+        ..Options::default()
+    };
     let addr = serve(pool, options).await;
     let mut zoe = Client::connect(addr).await;
     match zoe.ask(ToServer::LogIn(login("zoe", PASSWORD))).await {
-        ToClient::Welcome { you, people, server, .. } => {
+        ToClient::Welcome {
+            you,
+            people,
+            server,
+            ..
+        } => {
             assert_eq!(you.role, Role::Member);
             let max = people.iter().find(|p| p.user.id == max_user.id).unwrap();
             assert_eq!(max.user.role, Role::Owner);
@@ -1252,13 +1421,24 @@ async fn messages_have_files_replies_and_reactions(pool: PgPool) {
 
     // Files are sent on streams of their own, then posted.
     let picture = png_sized(40, 30, 3000);
-    let file = zoe.upload("C:\\Users\\zoe\\cat.png", &picture).await.unwrap();
-    assert_eq!((file.name.as_str(), file.size, file.image), ("cat.png", 3000, Some((40, 30))));
+    let file = zoe
+        .upload("C:\\Users\\zoe\\cat.png", &picture)
+        .await
+        .unwrap();
+    assert_eq!(
+        (file.name.as_str(), file.size, file.image),
+        ("cat.png", 3000, Some((40, 30)))
+    );
     let other = zoe.upload("notes.txt", b"hello").await.unwrap();
     assert_eq!(other.image, None);
     // Others can't post them, nor fetch them before they're posted.
     assert_eq!(max.fetch(Fetch::File(file.id)).await, b"");
-    let with = |body: &str, reply, files| ToServer::Post { channel: general, body: body.into(), reply, files };
+    let with = |body: &str, reply, files| ToServer::Post {
+        channel: general,
+        body: body.into(),
+        reply,
+        files,
+    };
     max.tell(with("", None, vec![file.id])).await;
     let why = max.wait_for(|heard| match heard {
         ToClient::NotPosted { why, .. } => Some(why),
@@ -1293,10 +1473,17 @@ async fn messages_have_files_replies_and_reactions(pool: PgPool) {
         }
     };
     let shown = answer.reply.unwrap();
-    assert_eq!((shown.id, shown.author.unwrap().id, shown.snippet.as_str()), (first.id, me.id, "first line"));
+    assert_eq!(
+        (shown.id, shown.author.unwrap().id, shown.snippet.as_str()),
+        (first.id, me.id, "first line")
+    );
 
     // Reactions come in the order they were first put there.
-    let react = |emoji: &str| ToServer::React { message: first.id, emoji: emoji.into(), on: true };
+    let react = |emoji: &str| ToServer::React {
+        message: first.id,
+        emoji: emoji.into(),
+        on: true,
+    };
     // (One after the other.)
     max.tell(react("👍")).await;
     max.reacted().await;
@@ -1308,28 +1495,61 @@ async fn messages_have_files_replies_and_reactions(pool: PgPool) {
         (message, last) = max.reacted().await;
     }
     assert_eq!(message, first.id);
-    let thumbs = Reaction { emoji: "👍".into(), by: vec![max_user.id, me.id] };
-    assert_eq!(last, [thumbs, Reaction { emoji: "😂".into(), by: vec![me.id] }]);
-    let word = ToServer::React { message: first.id, emoji: "lol".into(), on: true };
+    let thumbs = Reaction {
+        emoji: "👍".into(),
+        by: vec![max_user.id, me.id],
+    };
+    assert_eq!(
+        last,
+        [
+            thumbs,
+            Reaction {
+                emoji: "😂".into(),
+                by: vec![me.id]
+            }
+        ]
+    );
+    let word = ToServer::React {
+        message: first.id,
+        emoji: "lol".into(),
+        on: true,
+    };
     assert_eq!(max.refused(word).await, Refusal::NotAllowed);
-    max.tell(ToServer::React { message: first.id, emoji: "👍".into(), on: false }).await;
+    max.tell(ToServer::React {
+        message: first.id,
+        emoji: "👍".into(),
+        on: false,
+    })
+    .await;
     let (_, reactions) = max.reacted().await;
     assert_eq!(reactions[0].by, [me.id]);
     let (history, _) = max.history(general, None).await;
     let kept = history.iter().find(|m| m.id == first.id).unwrap();
     assert_eq!(kept.reactions, reactions);
-    assert_eq!(history.last().unwrap().reply.as_ref().unwrap().snippet, "first line");
-    assert_eq!(history.iter().find(|m| m.id == posted.id).unwrap().files, posted.files);
+    assert_eq!(
+        history.last().unwrap().reply.as_ref().unwrap().snippet,
+        "first line"
+    );
+    assert_eq!(
+        history.iter().find(|m| m.id == posted.id).unwrap().files,
+        posted.files
+    );
 
     // Only its author deletes a message (or an admin). Replies to it stay.
-    assert_eq!(max.refused(ToServer::Delete(first.id)).await, Refusal::NotAllowed);
+    assert_eq!(
+        max.refused(ToServer::Delete(first.id)).await,
+        Refusal::NotAllowed
+    );
     zoe.tell(ToServer::Delete(first.id)).await;
     let deleted = max.wait_for(|heard| match heard {
         ToClient::Deleted { channel, message } => Some((channel, message)),
         _ => None,
     });
     assert_eq!(deleted.await, (general, first.id));
-    assert_eq!(max.refused(ToServer::Delete(first.id)).await, Refusal::NoSuchMessage);
+    assert_eq!(
+        max.refused(ToServer::Delete(first.id)).await,
+        Refusal::NoSuchMessage
+    );
     let (history, _) = max.history(general, None).await;
     let reply = history.last().unwrap().reply.as_ref().unwrap();
     assert_eq!((reply.id, reply.author.as_ref()), (first.id, None));
@@ -1341,7 +1561,10 @@ async fn messages_have_files_replies_and_reactions(pool: PgPool) {
         ToClient::Gifs { words, found } => Some((words, found)),
         _ => None,
     });
-    assert_eq!(found.await, ("cat".into(), Err(Refusal::NoGifs.to_string())));
+    assert_eq!(
+        found.await,
+        ("cat".into(), Err(Refusal::NoGifs.to_string()))
+    );
 }
 
 #[sqlx::test]
@@ -1366,11 +1589,17 @@ async fn tokens_log_in_until_logging_out(pool: PgPool) {
     again.history(ChannelId(1), None).await;
     let mut fourth = Client::connect(addr).await;
     let refused = welcome(fourth.ask(ToServer::Resume(token)).await);
-    assert_eq!(*refused.unwrap_err(), ToClient::Refused(Refusal::WrongLogin));
+    assert_eq!(
+        *refused.unwrap_err(),
+        ToClient::Refused(Refusal::WrongLogin)
+    );
     assert!(welcome(fourth.ask(ToServer::Resume(other)).await).is_ok());
     let mut fifth = Client::connect(addr).await;
     let made_up = welcome(fifth.ask(ToServer::Resume(Token("0".repeat(64)))).await);
-    assert_eq!(*made_up.unwrap_err(), ToClient::Refused(Refusal::WrongLogin));
+    assert_eq!(
+        *made_up.unwrap_err(),
+        ToClient::Refused(Refusal::WrongLogin)
+    );
 }
 
 /// What a client that understands everything hears next of what older ones aren't told.
@@ -1387,31 +1616,54 @@ async fn messages_are_edited_by_who_wrote_them(pool: PgPool) {
     let (mut bob, ..) = newer(addr, "bob").await;
     let (mut old, ..) = Client::join(addr, "old").await;
     let channel = channels[0].id;
-    let edit = |message, body: &str| ToServer::Edit { message, body: body.into() };
+    let edit = |message, body: &str| ToServer::Edit {
+        message,
+        body: body.into(),
+    };
     ada.tell(post(channel, "helo")).await;
     let message = ada.posted().await.id;
     // Right away, that doesn't show.
     ada.tell(edit(message, "  hello ")).await;
-    let edited = |body: &str, shows| ToClient::Edited { channel, message, body: body.into(), shows };
+    let edited = |body: &str, shows| ToClient::Edited {
+        channel,
+        message,
+        body: body.into(),
+        shows,
+    };
     assert_eq!(ada.hear().await, edited("hello", false));
     bob.posted().await;
     assert_eq!(bob.hear().await, edited("hello", false));
     assert_eq!(bob.refused(edit(message, "bye")).await, Refusal::NotAllowed);
     assert_eq!(ada.refused(edit(message, " ")).await, Refusal::BadBody);
-    assert_eq!(ada.refused(edit(message, &"a".repeat(MAX_BODY + 1))).await, Refusal::BadBody);
-    assert_eq!(ada.refused(edit(MessageId(99), "hi")).await, Refusal::NoSuchMessage);
+    assert_eq!(
+        ada.refused(edit(message, &"a".repeat(MAX_BODY + 1))).await,
+        Refusal::BadBody
+    );
+    assert_eq!(
+        ada.refused(edit(MessageId(99), "hi")).await,
+        Refusal::NoSuchMessage
+    );
     assert_eq!(ada.history(channel, None).await.0[0].body, "hello");
     // Later, it does, if it says something else.
-    sqlx::query("UPDATE messages SET sent = sent - interval '16 seconds'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE messages SET sent = sent - interval '16 seconds'")
+        .execute(&pool)
+        .await
+        .unwrap();
     ada.tell(edit(message, "hello")).await;
     assert_eq!(ada.hear().await, edited("hello", false));
     ada.tell(edit(message, "hello all")).await;
     assert_eq!(ada.hear().await, edited("hello all", true));
     ada.tell(post(channel, "and then")).await;
     ada.posted().await;
-    ada.tell(ToServer::History { channel, before: None }).await;
+    ada.tell(ToServer::History {
+        channel,
+        before: None,
+    })
+    .await;
     assert_eq!(ada.hear().await, ToClient::WereEdited(vec![message]));
-    let ToClient::History { messages, .. } = ada.hear().await else { panic!("no history") };
+    let ToClient::History { messages, .. } = ada.hear().await else {
+        panic!("no history")
+    };
     assert_eq!(messages[0].body, "hello all");
     // Older clients hear nothing that they wouldn't understand.
     assert_eq!(old.posted().await.body, "helo");
@@ -1436,32 +1688,72 @@ async fn users_rename_themselves(pool: PgPool) {
         _ => None,
     });
     assert_eq!(renamed.await, "Lovelace");
-    let refused = [("zoe", Refusal::NameTaken), ("l o", Refusal::BadName), ("x", Refusal::BadName)];
+    let refused = [
+        ("zoe", Refusal::NameTaken),
+        ("l o", Refusal::BadName),
+        ("x", Refusal::BadName),
+    ];
     for (name, why) in refused {
-        assert_eq!(ada.refused(ToServer::Rename(name.into())).await, why, "{name}");
+        assert_eq!(
+            ada.refused(ToServer::Rename(name.into())).await,
+            why,
+            "{name}"
+        );
     }
     // The owner is the owner by any name, also after the server starts again. And nobody
     // becomes it by taking the name they had.
     zoe.tell(ToServer::Rename("boss".into())).await;
-    zoe.wait_for(|heard| matches!(heard, ToClient::Changed(user) if user.name == "boss").then_some(())).await;
-    assert_eq!(ada.refused(ToServer::Rename("ZOE".into())).await, Refusal::NameTaken);
+    zoe.wait_for(|heard| {
+        matches!(heard, ToClient::Changed(user) if user.name == "boss").then_some(())
+    })
+    .await;
+    assert_eq!(
+        ada.refused(ToServer::Rename("ZOE".into())).await,
+        Refusal::NameTaken
+    );
     let addr = serve(pool.clone(), options()).await;
     let mut other = Client::connect(addr).await;
-    assert_eq!(other.ask(register("zoe", PASSWORD)).await, ToClient::Refused(Refusal::NameTaken));
+    assert_eq!(
+        other.ask(register("zoe", PASSWORD)).await,
+        ToClient::Refused(Refusal::NameTaken)
+    );
     let mut zoe = Client::connect(addr).await;
-    let ToClient::Welcome { you, people, .. } = zoe.ask(ToServer::LogIn(login("Boss", PASSWORD))).await else {
+    let ToClient::Welcome { you, people, .. } =
+        zoe.ask(ToServer::LogIn(login("Boss", PASSWORD))).await
+    else {
         panic!("not welcome")
     };
     assert_eq!((you.name.as_str(), you.role), ("boss", Role::Owner));
-    assert_eq!(people.iter().filter(|person| person.user.role == Role::Owner).count(), 1);
+    assert_eq!(
+        people
+            .iter()
+            .filter(|person| person.user.role == Role::Owner)
+            .count(),
+        1
+    );
     // Unless the settings name someone else.
-    let addr = serve(pool, Options { owner: Some("lovelace".into()), ..options() }).await;
+    let addr = serve(
+        pool,
+        Options {
+            owner: Some("lovelace".into()),
+            ..options()
+        },
+    )
+    .await;
     let mut ada = Client::connect(addr).await;
-    let ToClient::Welcome { you, people, .. } = ada.ask(ToServer::LogIn(login("lovelace", PASSWORD))).await else {
+    let ToClient::Welcome { you, people, .. } =
+        ada.ask(ToServer::LogIn(login("lovelace", PASSWORD))).await
+    else {
         panic!("not welcome")
     };
     assert_eq!(you.role, Role::Owner);
-    assert_eq!(people.iter().filter(|person| person.user.role == Role::Owner).count(), 1);
+    assert_eq!(
+        people
+            .iter()
+            .filter(|person| person.user.role == Role::Owner)
+            .count(),
+        1
+    );
 }
 
 #[sqlx::test]
@@ -1475,53 +1767,130 @@ async fn the_owner_kicks_and_bans(pool: PgPool) {
     let (mut zoe, me, channels) = newer(addr, "zoe").await;
     let (mut ada, ada_is, _) = newer(addr, "ada").await;
     let mut bob = Client::connect(addr).await;
-    let ToClient::Welcome { you: bob_is, token, .. } = bob.ask(register("bob", PASSWORD)).await else {
+    let ToClient::Welcome {
+        you: bob_is, token, ..
+    } = bob.ask(register("bob", PASSWORD)).await
+    else {
         panic!("not welcome")
     };
     let channel = channels[0].id;
     bob.tell(post(channel, "hi")).await;
     bob.posted().await;
     // Only the owner, and not themselves.
-    zoe.tell(ToServer::SetAdmin { user: ada_is.id, admin: true }).await;
-    for what in [ToServer::Kick(bob_is.id), ToServer::Ban { user: me.id, banned: true }, ToServer::GetBans] {
+    zoe.tell(ToServer::SetAdmin {
+        user: ada_is.id,
+        admin: true,
+    })
+    .await;
+    for what in [
+        ToServer::Kick(bob_is.id),
+        ToServer::Ban {
+            user: me.id,
+            banned: true,
+        },
+        ToServer::GetBans,
+    ] {
         assert_eq!(ada.refused(what).await, Refusal::NotAllowed);
     }
-    assert_eq!(zoe.refused(ToServer::Kick(me.id)).await, Refusal::NotAllowed);
-    assert_eq!(zoe.refused(ToServer::Kick(UserId(99))).await, Refusal::NotAllowed);
+    assert_eq!(
+        zoe.refused(ToServer::Kick(me.id)).await,
+        Refusal::NotAllowed
+    );
+    assert_eq!(
+        zoe.refused(ToServer::Kick(UserId(99))).await,
+        Refusal::NotAllowed
+    );
     // They're thrown out, and everyone hears that they're gone. What they wrote stays.
-    let gone = |who| move |heard| matches!(heard, ToClient::Gone(user) if user == who).then_some(());
+    let gone =
+        |who| move |heard| matches!(heard, ToClient::Gone(user) if user == who).then_some(());
     zoe.tell(ToServer::Kick(bob_is.id)).await;
-    assert!(bob.end().await.contains("You were removed from this server."));
+    assert!(
+        bob.end()
+            .await
+            .contains("You were removed from this server.")
+    );
     ada.wait_for(gone(bob_is.id)).await;
     zoe.wait_for(gone(bob_is.id)).await;
     assert_eq!(zoe.history(channel, None).await.0[0].author.name, "bob");
     // They can't come back by themselves, but with the sign-up password.
     let mut bob = Client::connect(addr).await;
-    assert_eq!(bob.ask(ToServer::Resume(token)).await, ToClient::Refused(Refusal::WrongLogin));
+    assert_eq!(
+        bob.ask(ToServer::Resume(token)).await,
+        ToClient::Refused(Refusal::WrongLogin)
+    );
     let login = || ToServer::LogIn(login("bob", PASSWORD));
-    assert_eq!(bob.ask(login()).await, ToClient::Refused(Refusal::WrongSignUpPassword));
+    assert_eq!(
+        bob.ask(login()).await,
+        ToClient::Refused(Refusal::WrongSignUpPassword)
+    );
     let other = register("bob", "another password");
     assert_eq!(bob.ask(other).await, ToClient::Refused(Refusal::NameTaken));
-    let ToClient::Welcome { you, people, token, .. } = bob.ask(register("bob", PASSWORD)).await else {
+    let ToClient::Welcome {
+        you, people, token, ..
+    } = bob.ask(register("bob", PASSWORD)).await
+    else {
         panic!("not welcome")
     };
     assert_eq!(you, bob_is);
     assert_eq!(people.len(), 3);
     // Those who are banned can't at all...
-    zoe.tell(ToServer::Ban { user: bob_is.id, banned: true }).await;
-    assert!(bob.end().await.contains("You were banned from this server."));
-    let bans = zoe.wait_for(|heard| if let ToClient::Bans(bans) = heard { Some(bans) } else { None });
+    zoe.tell(ToServer::Ban {
+        user: bob_is.id,
+        banned: true,
+    })
+    .await;
+    assert!(
+        bob.end()
+            .await
+            .contains("You were banned from this server.")
+    );
+    let bans = zoe.wait_for(|heard| {
+        if let ToClient::Bans(bans) = heard {
+            Some(bans)
+        } else {
+            None
+        }
+    });
     assert_eq!(bans.await, std::slice::from_ref(&bob_is));
     let mut bob = Client::connect(addr).await;
-    assert_eq!(bob.ask(ToServer::Resume(token)).await, ToClient::Refused(Refusal::WrongLogin));
-    assert_eq!(bob.ask(login()).await, ToClient::Refused(Refusal::NotAllowed));
-    assert_eq!(bob.ask(register("bob", PASSWORD)).await, ToClient::Refused(Refusal::NotAllowed));
+    assert_eq!(
+        bob.ask(ToServer::Resume(token)).await,
+        ToClient::Refused(Refusal::WrongLogin)
+    );
+    assert_eq!(
+        bob.ask(login()).await,
+        ToClient::Refused(Refusal::NotAllowed)
+    );
+    assert_eq!(
+        bob.ask(register("bob", PASSWORD)).await,
+        ToClient::Refused(Refusal::NotAllowed)
+    );
     // ...until they aren't banned anymore. (That kicks nobody.)
-    zoe.tell(ToServer::Ban { user: bob_is.id, banned: false }).await;
-    let bans = zoe.wait_for(|heard| if let ToClient::Bans(bans) = heard { Some(bans) } else { None });
+    zoe.tell(ToServer::Ban {
+        user: bob_is.id,
+        banned: false,
+    })
+    .await;
+    let bans = zoe.wait_for(|heard| {
+        if let ToClient::Bans(bans) = heard {
+            Some(bans)
+        } else {
+            None
+        }
+    });
     assert_eq!(bans.await, []);
-    assert_eq!(zoe.refused(ToServer::Ban { user: ada_is.id, banned: false }).await, Refusal::NotAllowed);
-    assert!(matches!(bob.ask(register("bob", PASSWORD)).await, ToClient::Welcome { .. }));
+    assert_eq!(
+        zoe.refused(ToServer::Ban {
+            user: ada_is.id,
+            banned: false
+        })
+        .await,
+        Refusal::NotAllowed
+    );
+    assert!(matches!(
+        bob.ask(register("bob", PASSWORD)).await,
+        ToClient::Welcome { .. }
+    ));
 }
 
 #[sqlx::test]
@@ -1542,13 +1911,34 @@ async fn admins_set_up_the_bot(pool: PgPool) {
     let addr = serve(pool, options).await;
     let (mut zoe, _, channels) = newer(addr, "zoe").await;
     let nothing = MusicSetup::default();
-    assert_eq!(zoe.hear().await, ToClient::MusicSetup { has: nothing, wanted: false });
+    assert_eq!(
+        zoe.hear().await,
+        ToClient::MusicSetup {
+            has: nothing,
+            wanted: false
+        }
+    );
     let (mut ada, ..) = newer(addr, "ada").await;
-    assert_eq!(ada.hear().await, ToClient::MusicSetup { has: nothing, wanted: false });
-    let of = |kind| channels.iter().find(|channel| channel.kind == kind).unwrap().id;
+    assert_eq!(
+        ada.hear().await,
+        ToClient::MusicSetup {
+            has: nothing,
+            wanted: false
+        }
+    );
+    let of = |kind| {
+        channels
+            .iter()
+            .find(|channel| channel.kind == kind)
+            .unwrap()
+            .id
+    };
     let (text, voice) = (of(ChannelKind::Text), of(ChannelKind::Voice));
     // Whoever asks for a song is told what's missing; an admin is asked for it.
-    let state = VoiceState { muted: false, deafened: false };
+    let state = VoiceState {
+        muted: false,
+        deafened: false,
+    };
     for (client, asked) in [(&mut ada, false), (&mut zoe, true)] {
         client.enter(voice, state).await;
         client.tell(post(text, "/play something")).await;
@@ -1567,14 +1957,28 @@ async fn admins_set_up_the_bot(pool: PgPool) {
     let begin = || ToServer::SetUpMusic(SetUpMusic::Begin);
     assert_eq!(ada.refused(begin()).await, Refusal::NotAllowed);
     zoe.tell(begin()).await;
-    let page = zoe.wait_for(|heard| if let ToClient::SpotifyPage(page) = heard { Some(page) } else { None });
+    let page = zoe.wait_for(|heard| {
+        if let ToClient::SpotifyPage(page) = heard {
+            Some(page)
+        } else {
+            None
+        }
+    });
     assert!(page.await.starts_with(SPOTIFY_PAGES));
     // Not an app's, and no login that was begun.
-    zoe.tell(ToServer::SetUpMusic(SetUpMusic::App { id: "?".into(), secret: "?".into() })).await;
+    zoe.tell(ToServer::SetUpMusic(SetUpMusic::App {
+        id: "?".into(),
+        secret: "?".into(),
+    }))
+    .await;
     assert!(matches!(zoe.hear().await, ToClient::MusicSetUp(Err(_))));
     let mut other = Client::connect(addr).await;
     other.ask(ToServer::LogIn(login("zoe", PASSWORD))).await;
-    other.tell(ToServer::SetUpMusic(SetUpMusic::Finish { code: "x".into() })).await;
+    other
+        .tell(ToServer::SetUpMusic(SetUpMusic::Finish {
+            code: "x".into(),
+        }))
+        .await;
     assert!(matches!(other.hear().await, ToClient::MusicSetUp(Err(_))));
     let _ = std::fs::remove_dir_all(folder);
 }

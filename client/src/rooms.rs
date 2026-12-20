@@ -175,7 +175,10 @@ impl Rooms {
 
     fn row(&self, member: &Member) -> MemberRow {
         let (initial, color) = log::looks(&member.user);
-        let picture = self.pictures.borrow_mut().image(member.user.picture, MEMBER);
+        let picture = self
+            .pictures
+            .borrow_mut()
+            .image(member.user.picture, MEMBER);
         // The bot hears nothing, and needs no reminder of it.
         let bot = member.user.bot;
         MemberRow {
@@ -275,7 +278,10 @@ mod tests {
         rooms.entered(member(2, 4));
         rooms.left(SessionId(1));
         assert_eq!(lounge.row_count(), 0);
-        assert_eq!(games.iter().map(|m| m.name.to_string()).collect::<Vec<_>>(), ["user 3", "user 2"]);
+        assert_eq!(
+            games.iter().map(|m| m.name.to_string()).collect::<Vec<_>>(),
+            ["user 3", "user 2"]
+        );
         assert!(!rooms.has_people(ChannelId(3)));
     }
 
@@ -289,7 +295,11 @@ mod tests {
             },
             ..member(5, 3)
         };
-        let rooms = Rooms::new(SessionId(1), vec![member(2, 3), bot, member(1, 3)], pictures);
+        let rooms = Rooms::new(
+            SessionId(1),
+            vec![member(2, 3), bot, member(1, 3)],
+            pictures,
+        );
         assert_eq!(shown(&rooms, 3), ["user 2", "user 1", "user 5"]);
     }
 }

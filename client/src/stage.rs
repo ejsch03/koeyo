@@ -2,7 +2,8 @@
 //! network for it is up to [`crate::screens`].)
 
 use crate::{
-    AppWindow, Lending, SourceRow, ViewerRow, net::Command, rooms::Rooms, screens::Wanted, settings::ScreenSettings,
+    AppWindow, Lending, SourceRow, ViewerRow, net::Command, rooms::Rooms, screens::Wanted,
+    settings::ScreenSettings,
 };
 use anyhow::{Context, Result, bail};
 use koeyo_common::proto::*;

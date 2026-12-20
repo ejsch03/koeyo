@@ -51,7 +51,9 @@ pub struct Got {
 
 impl Gifs {
     pub fn new(key: String) -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
         Ok(Self {
             key,
             http,
@@ -104,7 +106,11 @@ impl Gifs {
         };
         let content = self.fetch(&url).await?;
         let mut kept = self.kept.lock().unwrap();
-        if kept.previews.insert(id.to_owned(), content.clone()).is_none() {
+        if kept
+            .previews
+            .insert(id.to_owned(), content.clone())
+            .is_none()
+        {
             kept.preview_order.push_back(id.to_owned());
         }
         while kept.preview_order.len() > PREVIEWS {
@@ -118,9 +124,21 @@ impl Gifs {
     pub async fn get(&self, id: &str) -> Option<Got> {
         let links = self.kept.lock().unwrap().shown.get(id)?.clone();
         let content = self.fetch(&links.full).await?;
-        let title: String = links.title.chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect();
-        let title = title.split_whitespace().take(6).collect::<Vec<_>>().join("-");
-        let name = if title.is_empty() { "gif".into() } else { title.to_lowercase() };
+        let title: String = links
+            .title
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == ' ')
+            .collect();
+        let title = title
+            .split_whitespace()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join("-");
+        let name = if title.is_empty() {
+            "gif".into()
+        } else {
+            title.to_lowercase()
+        };
         Some(Got {
             name: format!("{name}.gif"),
             content,
@@ -128,7 +146,14 @@ impl Gifs {
     }
 
     async fn fetch(&self, url: &str) -> Option<Vec<u8>> {
-        let mut answer = self.http.get(url).send().await.ok()?.error_for_status().ok()?;
+        let mut answer = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
         let mut content = Vec::new();
         while let Some(chunk) = answer.chunk().await.ok()? {
             content.extend_from_slice(&chunk);
@@ -145,13 +170,24 @@ fn parse(answer: &Value) -> Vec<(Gif, Links)> {
     let results = answer["results"].as_array().into_iter().flatten();
     let gif = |result: &Value| {
         let formats = &result["media_formats"];
-        let preview = ["tinygif", "nanogif", "gif"].iter().map(|f| &formats[*f]).find(|f| f["url"].is_string())?;
-        let full = ["gif", "mediumgif", "tinygif"].iter().map(|f| &formats[*f]).find(|f| f["url"].is_string())?;
-        let id = result["id"].as_str().map(str::to_owned).or_else(|| result["id"].as_u64().map(|id| id.to_string()))?;
+        let preview = ["tinygif", "nanogif", "gif"]
+            .iter()
+            .map(|f| &formats[*f])
+            .find(|f| f["url"].is_string())?;
+        let full = ["gif", "mediumgif", "tinygif"]
+            .iter()
+            .map(|f| &formats[*f])
+            .find(|f| f["url"].is_string())?;
+        let id = result["id"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| result["id"].as_u64().map(|id| id.to_string()))?;
         let dims = |format: &Value, at: usize| format["dims"][at].as_u64().unwrap_or(100) as u32;
         // KLIPY leaves the description empty, and names it in the title.
         let said = |key: &str| result[key].as_str().filter(|s| !s.trim().is_empty());
-        let title = said("content_description").or(said("title")).unwrap_or_default();
+        let title = said("content_description")
+            .or(said("title"))
+            .unwrap_or_default();
         let gif = Gif {
             id: id.clone(),
             title: title.to_owned(),

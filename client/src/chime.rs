@@ -35,13 +35,11 @@ const RATE: u32 = 48_000;
 
 /// Plays it on these speakers (or the system's), on a thread of its own.
 pub fn play(chime: Chime, speakers: Option<String>) {
-    let spawned = thread::Builder::new()
-        .name("chime".into())
-        .spawn(move || {
-            if let Err(e) = play_now(chime, speakers.as_deref()) {
-                debug!("no chime: {e:#}");
-            }
-        });
+    let spawned = thread::Builder::new().name("chime".into()).spawn(move || {
+        if let Err(e) = play_now(chime, speakers.as_deref()) {
+            debug!("no chime: {e:#}");
+        }
+    });
     if let Err(e) = spawned {
         debug!("no chime: {e}");
     }
@@ -100,7 +98,8 @@ fn sound(chime: Chime) -> Vec<f32> {
             // Soft at the start, so it doesn't click, then fading away.
             let attack = (s / 0.006).min(1.0);
             let fade = (-s * 9.0).exp();
-            let tone = (TAU * pitch * s).sin() + 0.25 * (TAU * pitch * 2.0 * s).sin() * (-s * 14.0).exp();
+            let tone =
+                (TAU * pitch * s).sin() + 0.25 * (TAU * pitch * 2.0 * s).sin() * (-s * 14.0).exp();
             out[i * gap + t] += tone * attack * fade * loudness;
         }
     }
@@ -113,7 +112,13 @@ mod tests {
 
     #[test]
     fn chimes_are_soft_and_short() {
-        for chime in [Chime::Joined, Chime::Left, Chime::Came, Chime::Went, Chime::Shares] {
+        for chime in [
+            Chime::Joined,
+            Chime::Left,
+            Chime::Came,
+            Chime::Went,
+            Chime::Shares,
+        ] {
             let sound = sound(chime);
             let loudest = sound.iter().fold(0.0f32, |a, s| a.max(s.abs()));
             assert!(loudest < 0.3, "{chime:?} peaks at {loudest}");
@@ -130,7 +135,9 @@ mod tests {
             let sound = sound(chime);
             // Zero crossings in the first note, before the second starts.
             let part = &sound[..(RATE as f32 * 0.08) as usize];
-            part.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count()
+            part.windows(2)
+                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                .count()
         };
         assert!(first_half(Chime::Joined) < first_half(Chime::Left));
     }

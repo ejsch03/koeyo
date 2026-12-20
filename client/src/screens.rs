@@ -1,10 +1,7 @@
 //! What the user shares, and what they watch: the part that goes over the network. (How it looks
 //! in the window is up to [`crate::stage`].)
 
-use crate::{
-    net::Event,
-    voice::stream::Player,
-};
+use crate::{net::Event, voice::stream::Player};
 use anyhow::Result;
 use bytes::Bytes;
 use koeyo_common::{

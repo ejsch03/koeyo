@@ -14,8 +14,8 @@ use db::{Extra, Status};
 use anyhow::Result;
 use auth::Auth;
 use bytes::Bytes;
-use koeyo_common::{proto::*, wire};
 use gifs::Gifs;
+use koeyo_common::{proto::*, wire};
 use music::{Covers, Library, Music, Said};
 use quinn::{Endpoint, VarInt};
 use std::{sync::Arc, time::Duration};
@@ -81,12 +81,18 @@ struct News {
 impl Shared {
     fn tell_everyone(&self, message: &ToClient) {
         // It's fine if nobody's there.
-        let _ = self.live.send(News { encoded: wire::encode(message), newer: false });
+        let _ = self.live.send(News {
+            encoded: wire::encode(message),
+            newer: false,
+        });
     }
 
     /// Tells everyone who understands it: what the protocol has from [`ToClient::Lent`] on.
     fn tell_newer(&self, message: &ToClient) {
-        let _ = self.live.send(News { encoded: wire::encode(message), newer: true });
+        let _ = self.live.send(News {
+            encoded: wire::encode(message),
+            newer: true,
+        });
     }
 
     /// Keeps a message, with files that were sent for it, and tells everyone.
@@ -107,7 +113,10 @@ impl Shared {
         if files.len() > MAX_FILES {
             return Err(Refusal::NotSent);
         }
-        let posted = self.db.post(author, channel, &body, reply, files, Extra::default()).await;
+        let posted = self
+            .db
+            .post(author, channel, &body, reply, files, Extra::default())
+            .await;
         let message = posted.map_err(|e| {
             error!("a message wasn't kept: {e:#}");
             Refusal::ServerError
@@ -117,7 +126,12 @@ impl Shared {
     }
 
     /// Posts what the bot says.
-    async fn post_as_bot(&self, me: &User, channel: ChannelId, said: Said) -> Result<Message, Refusal> {
+    async fn post_as_bot(
+        &self,
+        me: &User,
+        channel: ChannelId,
+        said: Said,
+    ) -> Result<Message, Refusal> {
         let body = match said.files.is_empty() {
             true => clean_body(&said.text)?,
             false => clean_body_or_none(&said.text),
@@ -126,7 +140,10 @@ impl Shared {
         for (name, content) in &said.files {
             files.push(self.keep_file(me, name, content).await?.id);
         }
-        let extra = Extra { card: said.card, asked: said.asked };
+        let extra = Extra {
+            card: said.card,
+            asked: said.asked,
+        };
         let posted = self.db.post(me, channel, &body, None, &files, extra).await;
         let message = posted.map_err(failed)??;
         self.tell_everyone(&ToClient::Posted(message.clone()));
@@ -139,8 +156,17 @@ impl Shared {
         if body.chars().count() > MAX_BODY {
             return Err(Refusal::BadBody);
         }
-        let (channel, shows) = self.db.edit(message, by.id, &body).await.map_err(failed)??;
-        self.tell_newer(&ToClient::Edited { channel, message, body, shows });
+        let (channel, shows) = self
+            .db
+            .edit(message, by.id, &body)
+            .await
+            .map_err(failed)??;
+        self.tell_newer(&ToClient::Edited {
+            channel,
+            message,
+            body,
+            shows,
+        });
         Ok(())
     }
 
@@ -151,22 +177,41 @@ impl Shared {
         Ok(())
     }
 
-    async fn react(&self, by: &User, message: MessageId, emoji: &str, on: bool) -> Result<(), Refusal> {
+    async fn react(
+        &self,
+        by: &User,
+        message: MessageId,
+        emoji: &str,
+        on: bool,
+    ) -> Result<(), Refusal> {
         if !check_emoji(emoji) {
             return Err(Refusal::NotAllowed);
         }
-        let reacted = self.db.react(message, by.id, emoji, on).await.map_err(failed)??;
+        let reacted = self
+            .db
+            .react(message, by.id, emoji, on)
+            .await
+            .map_err(failed)??;
         let (channel, reactions) = reacted;
-        self.tell_everyone(&ToClient::Reacted { channel, message, reactions });
+        self.tell_everyone(&ToClient::Reacted {
+            channel,
+            message,
+            reactions,
+        });
         Ok(())
     }
 
     /// Keeps a file that was sent, to post.
     async fn keep_file(&self, by: &User, name: &str, content: &[u8]) -> Result<File, Refusal> {
-        let image = imagesize::blob_size(content).ok().filter(|_| is_image(content));
+        let image = imagesize::blob_size(content)
+            .ok()
+            .filter(|_| is_image(content));
         let image = image.map(|size| (size.width as u32, size.height as u32));
         let name = clean_file_name(name);
-        self.db.keep_file(by.id, &name, content, image).await.map_err(failed)
+        self.db
+            .keep_file(by.id, &name, content, image)
+            .await
+            .map_err(failed)
     }
 
     /// Posts a GIF that was found.
@@ -217,12 +262,24 @@ impl Shared {
         allow(by, Role::Admin)?;
         let db = &self.db;
         let done = match change {
-            Arrange::AddCategory(name) => db.add_category(&clean_channel_name(&name)?).await.map(|()| true),
-            Arrange::AddChannel { name, voice, category } => {
-                db.add_channel(&clean_channel_name(&name)?, voice, category).await
+            Arrange::AddCategory(name) => db
+                .add_category(&clean_channel_name(&name)?)
+                .await
+                .map(|()| true),
+            Arrange::AddChannel {
+                name,
+                voice,
+                category,
+            } => {
+                db.add_channel(&clean_channel_name(&name)?, voice, category)
+                    .await
             }
-            Arrange::RenameCategory(id, name) => db.rename_category(id, &clean_channel_name(&name)?).await,
-            Arrange::RenameChannel(id, name) => db.rename_channel(id, &clean_channel_name(&name)?).await,
+            Arrange::RenameCategory(id, name) => {
+                db.rename_category(id, &clean_channel_name(&name)?).await
+            }
+            Arrange::RenameChannel(id, name) => {
+                db.rename_channel(id, &clean_channel_name(&name)?).await
+            }
             Arrange::RemoveCategory(id) => db.remove_category(id).await,
             Arrange::RemoveChannel(id) => match db.remove_channel(id).await {
                 Ok(Some(voice)) => {
@@ -241,7 +298,10 @@ impl Shared {
             return Err(Refusal::NoSuchChannel);
         }
         let (categories, channels) = self.layout().await.map_err(failed)?;
-        self.tell_everyone(&ToClient::Channels { categories, channels });
+        self.tell_everyone(&ToClient::Channels {
+            categories,
+            channels,
+        });
         Ok(())
     }
 
@@ -318,10 +378,14 @@ impl Shared {
             return Err(Refusal::NotAllowed);
         }
         if was_member {
-            self.voice.remove(self, user, match status {
-                Status::Banned => "You were banned from this server.",
-                _ => "You were removed from this server.",
-            });
+            self.voice.remove(
+                self,
+                user,
+                match status {
+                    Status::Banned => "You were banned from this server.",
+                    _ => "You were removed from this server.",
+                },
+            );
             self.tell_newer(&ToClient::Gone(user));
         }
         Ok(())
@@ -375,7 +439,10 @@ fn failed(e: anyhow::Error) -> Refusal {
 
 impl Server {
     pub async fn new(endpoint: Endpoint, db: Db, options: Options) -> Result<Self> {
-        match (&options.owner, db.set_owner(options.owner.as_deref()).await?) {
+        match (
+            &options.owner,
+            db.set_owner(options.owner.as_deref()).await?,
+        ) {
             (None, _) => warn!("nobody owns the server: nobody can change it, nor make admins"),
             (Some(name), None) => info!("the server's owner is {name}, once they have an account"),
             (Some(name), Some(_)) => info!("the server's owner is {name}"),

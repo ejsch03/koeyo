@@ -178,7 +178,10 @@ impl Pictures {
             };
             self.decode(id, &content);
         }
-        self.recent.last().filter(|(recent, _)| *recent == id).map(|(_, picture)| picture)
+        self.recent
+            .last()
+            .filter(|(recent, _)| *recent == id)
+            .map(|(_, picture)| picture)
     }
 
     /// Whether it can be shown.
@@ -219,7 +222,10 @@ impl Pictures {
         let mut kept = false;
         if let Some(folder) = &self.folder {
             // Written whole, or not at all, for another of these to read meanwhile.
-            let (path, part) = (folder.join(id.to_string()), folder.join(format!("{id}.part")));
+            let (path, part) = (
+                folder.join(id.to_string()),
+                folder.join(format!("{id}.part")),
+            );
             let written = fs::create_dir_all(folder)
                 .and_then(|()| fs::write(&part, &content))
                 .and_then(|()| fs::rename(&part, &path));
@@ -272,7 +278,11 @@ fn shaped(picture: &RgbaImage, px: u32, corner: u32) -> SharedPixelBuffer<Rgba8P
     let mut shaped = SharedPixelBuffer::<Rgba8Pixel>::new(px, px);
     // (Rounded, a circle's corner may be more than half of an odd size.)
     let (size, corner) = (px as f32, (corner as f32).min(px as f32 / 2.0));
-    for (out, (x, y, pixel)) in shaped.make_mut_slice().iter_mut().zip(scaled.enumerate_pixels()) {
+    for (out, (x, y, pixel)) in shaped
+        .make_mut_slice()
+        .iter_mut()
+        .zip(scaled.enumerate_pixels())
+    {
         let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
         // How far it is outside the circle of its corner, if it's in one.
         let dx = x - x.clamp(corner, size - corner);
@@ -324,8 +334,13 @@ fn encode(picture: &RgbaImage) -> Result<Vec<u8>> {
     let rgb = RgbImage::from_fn(picture.width(), picture.height(), |x, y| {
         let [r, g, b, a] = picture.get_pixel(x, y).0;
         let a = f32::from(a) / 255.0;
-        let over = |c: u8, under: u8| (f32::from(c) * a + f32::from(under) * (1.0 - a)).round() as u8;
-        image::Rgb([over(r, BACKGROUND[0]), over(g, BACKGROUND[1]), over(b, BACKGROUND[2])])
+        let over =
+            |c: u8, under: u8| (f32::from(c) * a + f32::from(under) * (1.0 - a)).round() as u8;
+        image::Rgb([
+            over(r, BACKGROUND[0]),
+            over(g, BACKGROUND[1]),
+            over(b, BACKGROUND[2]),
+        ])
     });
     let rgb = DynamicImage::ImageRgb8(rgb);
     for quality in [90, 80, 70, 55, 40] {
@@ -352,7 +367,9 @@ mod tests {
         });
         let mut png = Vec::new();
         let picture = DynamicImage::ImageRgba8(picture);
-        picture.write_to(&mut Cursor::new(&mut png), ImageFormat::Png).unwrap();
+        picture
+            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .unwrap();
         png
     }
 
@@ -389,7 +406,15 @@ mod tests {
         assert_eq!(at(0, 0).a, 0, "the corner is cut off");
         assert_eq!(at(47, 47).a, 0);
         assert_eq!(at(24, 0).a, 255, "the edges aren't");
-        assert_eq!(at(24, 24), Rgba8Pixel { r: 10, g: 20, b: 30, a: 255 });
+        assert_eq!(
+            at(24, 24),
+            Rgba8Pixel {
+                r: 10,
+                g: 20,
+                b: 30,
+                a: 255
+            }
+        );
         // Somewhere between, the curve is smooth.
         let curve = (0..16).map(|x| at(x, 4).a).collect::<Vec<_>>();
         assert!(curve.iter().any(|a| *a > 0 && *a < 255), "{curve:?}");
@@ -421,14 +446,25 @@ mod tests {
 
         // Without a folder too, also once others were decoded since.
         let mut pictures = Pictures::new(None);
-        let many: Vec<_> = (0..RECENT as u32 + 2).map(|i| from_file(&stripes(30 + i, 30, 255)).unwrap()).collect();
+        let many: Vec<_> = (0..RECENT as u32 + 2)
+            .map(|i| from_file(&stripes(30 + i, 30, 255)).unwrap())
+            .collect();
         for content in &many {
             assert!(pictures.arrived(PictureId::of(content), Some(content.clone())));
         }
         assert_eq!(pictures.recent.len(), RECENT);
         for content in &many {
-            assert_eq!(pictures.image(Some(PictureId::of(content)), BADGE).size().width, 30);
+            assert_eq!(
+                pictures
+                    .image(Some(PictureId::of(content)), BADGE)
+                    .size()
+                    .width,
+                30
+            );
         }
-        assert_eq!((pictures.recent.len(), pictures.wanted().len()), (RECENT, 0));
+        assert_eq!(
+            (pictures.recent.len(), pictures.wanted().len()),
+            (RECENT, 0)
+        );
     }
 }

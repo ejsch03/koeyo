@@ -126,7 +126,12 @@ fn cover(handle: HWND, covered: bool) {
     let covered = i32::from(covered);
     // SAFETY: it points at what lives through the call, of the size given.
     let done = unsafe {
-        DwmSetWindowAttribute(handle, DWMWA_CLOAK, (&raw const covered).cast(), size_of::<i32>() as u32)
+        DwmSetWindowAttribute(
+            handle,
+            DWMWA_CLOAK,
+            (&raw const covered).cast(),
+            size_of::<i32>() as u32,
+        )
     };
     if let Err(e) = done {
         warn!("can't cover the window: {e}");
@@ -170,7 +175,9 @@ fn bring_up(window: &AppWindow) {
 /// koeyo's logo, this many pixels wide.
 fn logo(size: u32) -> Image {
     let bytes: Vec<u8> = crate::logo::draw(size).into_iter().flatten().collect();
-    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&bytes, size, size))
+    Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        &bytes, size, size,
+    ))
 }
 
 #[cfg(test)]
@@ -189,7 +196,11 @@ mod tests {
             };
             assert_eq!(at(0.1, 0.1).3, 0, "outside of the corner");
             let (r, g, b, a) = at(16.0, 2.0);
-            assert!(a == 255 && b > 240 && r < 160 && g < 170, "the square: {:?}", (r, g, b, a));
+            assert!(
+                a == 255 && b > 240 && r < 160 && g < 170,
+                "the square: {:?}",
+                (r, g, b, a)
+            );
             assert_eq!(at(16.0, 9.5), (255, 255, 255, 255), "the bubble");
             assert_eq!(at(10.6, 23.0).0, 255, "its tail");
             assert!(at(12.4, 14.2).0 < 60, "an eye");

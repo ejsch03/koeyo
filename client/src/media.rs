@@ -16,7 +16,9 @@ use image::{
     codecs::{gif::GifDecoder, webp::WebPDecoder},
 };
 use koeyo_common::proto::{Fetch, FileId};
-use slint::{Image, Model, ModelNotify, ModelRc, ModelTracker, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
+use slint::{
+    Image, Model, ModelNotify, ModelRc, ModelTracker, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer,
+};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -139,7 +141,10 @@ impl Model for Shelf {
 
     fn row_data(&self, row: usize) -> Option<Image> {
         let image = self.images.borrow().get(row)?.clone();
-        let marks = self.marks.borrow()[row].replace(Marks { seen: true, awaited: false });
+        let marks = self.marks.borrow()[row].replace(Marks {
+            seen: true,
+            awaited: false,
+        });
         if marks.awaited {
             let first = self.called.borrow().is_empty();
             self.called.borrow_mut().push(row);
@@ -173,7 +178,10 @@ impl Shelf {
     /// If it's on the screen, it's read again.
     fn unsee(&self, row: usize) {
         let marks = self.marks.borrow()[row].get();
-        self.marks.borrow()[row].set(Marks { seen: false, ..marks });
+        self.marks.borrow()[row].set(Marks {
+            seen: false,
+            ..marks
+        });
         self.notify.row_changed(row);
     }
 
@@ -183,7 +191,10 @@ impl Shelf {
 
     /// Whoever reads it next is to say so.
     fn wait_for(&self, row: usize) {
-        self.marks.borrow()[row].set(Marks { seen: false, awaited: true });
+        self.marks.borrow()[row].set(Marks {
+            seen: false,
+            awaited: true,
+        });
     }
 }
 
@@ -355,8 +366,12 @@ impl Media {
 
     /// The server sent what was asked for, if it could. Whether it was.
     pub fn arrived(&mut self, fetch: &Fetch, content: Option<Vec<u8>>) -> bool {
-        let slots = Key::waiting(fetch).into_iter().filter_map(|key| self.slots.get(&key).copied());
-        let waiting: Vec<usize> = slots.filter(|&slot| self.state[slot].asked && !self.state[slot].done).collect();
+        let slots = Key::waiting(fetch)
+            .into_iter()
+            .filter_map(|key| self.slots.get(&key).copied());
+        let waiting: Vec<usize> = slots
+            .filter(|&slot| self.state[slot].asked && !self.state[slot].done)
+            .collect();
         for &slot in &waiting {
             self.state[slot].asked = false;
             match &content {
@@ -379,17 +394,31 @@ impl Media {
                 until: Instant::now(),
                 bytes: content.len(),
             });
-            let _ = self.movies.send(Movie::Open { slot, round, content: content.into(), size });
+            let _ = self.movies.send(Movie::Open {
+                slot,
+                round,
+                content: content.into(),
+                size,
+            });
             let _ = self.movies.send(Movie::Next(slot));
         } else {
-            self.stills.add(Still { slot, round, content, size });
+            self.stills.add(Still {
+                slot,
+                round,
+                content,
+                size,
+            });
         }
     }
 
     /// What was decoded shows, or will.
     pub fn decoded(&mut self, decoded: Decoded) {
         let Decoded { slot, round, what } = decoded;
-        let Some(state) = self.state.get_mut(slot).filter(|state| state.round == round) else {
+        let Some(state) = self
+            .state
+            .get_mut(slot)
+            .filter(|state| state.round == round)
+        else {
             return;
         };
         match what {
@@ -398,7 +427,9 @@ impl Media {
                 self.shelf.set(slot, pixels.image());
             }
             What::Next(pixels, delay) => {
-                let Some(moves) = &mut state.moves else { return };
+                let Some(moves) = &mut state.moves else {
+                    return;
+                };
                 if state.shows.is_some() {
                     moves.next = Some((pixels, delay));
                     return;
@@ -484,7 +515,9 @@ impl Media {
     /// Whether enough of a picture is on the screen for it to move. Whether something may move
     /// now that didn't.
     pub fn show_enough(&mut self, slot: usize, enough: bool) -> bool {
-        let Some(state) = self.state.get_mut(slot) else { return false };
+        let Some(state) = self.state.get_mut(slot) else {
+            return false;
+        };
         state.rests = !enough;
         enough && state.moves.is_some()
     }
@@ -499,7 +532,9 @@ impl Media {
     pub fn tick(&mut self, now: Instant) -> bool {
         let mut awake = false;
         for (slot, state) in self.state.iter_mut().enumerate() {
-            let Some(moves) = &mut state.moves else { continue };
+            let Some(moves) = &mut state.moves else {
+                continue;
+            };
             // (Until then, its first picture shows.)
             if state.rests && state.shows.is_some() {
                 continue;
@@ -514,7 +549,9 @@ impl Media {
             }
             awake = true;
             // (If it isn't ready, what shows stays a little longer.)
-            let Some((pixels, delay)) = moves.next.take() else { continue };
+            let Some((pixels, delay)) = moves.next.take() else {
+                continue;
+            };
             // Behind (as after it wasn't on the screen), it goes on from now.
             let until = moves.until + delay;
             moves.until = if until > now { until } else { now + delay };
@@ -527,7 +564,9 @@ impl Media {
     /// Whether it was decoded.
     #[cfg(test)]
     pub fn is_loaded(&self, key: &Key) -> bool {
-        self.slots.get(key).is_some_and(|&slot| self.state[slot].shows.is_some())
+        self.slots
+            .get(key)
+            .is_some_and(|&slot| self.state[slot].shows.is_some())
     }
 }
 
@@ -570,7 +609,12 @@ impl Stills {
 
     fn work(&self, decoded: &UnboundedSender<Decoded>) {
         loop {
-            let Still { slot, round, content, size } = self.next();
+            let Still {
+                slot,
+                round,
+                content,
+                size,
+            } = self.next();
             match still(&content, size) {
                 Ok(pixels) => {
                     let what = What::Still(pixels);
@@ -586,7 +630,12 @@ impl Stills {
 
 /// What's done with something that moves.
 enum Movie {
-    Open { slot: usize, round: u32, content: Arc<[u8]>, size: (u32, u32) },
+    Open {
+        slot: usize,
+        round: u32,
+        content: Arc<[u8]>,
+        size: (u32, u32),
+    },
     /// Its next picture is wanted.
     Next(usize),
     Close(usize),
@@ -606,15 +655,28 @@ fn play(orders: &mpsc::Receiver<Movie>, decoded: &UnboundedSender<Decoded>) {
     let mut players: HashMap<usize, Player> = HashMap::new();
     while let Ok(order) = orders.recv() {
         match order {
-            Movie::Open { slot, round, content, size } => {
-                let player = Player { round, content, size, frames: None, read: 0 };
+            Movie::Open {
+                slot,
+                round,
+                content,
+                size,
+            } => {
+                let player = Player {
+                    round,
+                    content,
+                    size,
+                    frames: None,
+                    read: 0,
+                };
                 players.insert(slot, player);
             }
             Movie::Close(slot) => {
                 players.remove(&slot);
             }
             Movie::Next(slot) => {
-                let Some(player) = players.get_mut(&slot) else { continue };
+                let Some(player) = players.get_mut(&slot) else {
+                    continue;
+                };
                 let round = player.round;
                 let what = match player.next() {
                     Ok(Some((pixels, delay))) => What::Next(pixels, delay),
@@ -649,7 +711,11 @@ impl Player {
                 self.read += 1;
                 let (numerator, denominator) = frame.delay().numer_denom_ms();
                 let delay = Duration::from_millis(u64::from(numerator / denominator.max(1)));
-                let delay = if delay < SHORTEST_DELAY { USUAL_DELAY } else { delay };
+                let delay = if delay < SHORTEST_DELAY {
+                    USUAL_DELAY
+                } else {
+                    delay
+                };
                 let picture = frame.into_buffer();
                 let pixels = clear(picture.as_raw(), picture.dimensions(), self.size)?;
                 return Ok(Some((pixels, delay)));
@@ -700,7 +766,9 @@ fn still(content: &[u8], size: (u32, u32)) -> Result<Pixels> {
         picture if picture.color().has_alpha() => {
             let made = clear(picture.into_rgba8().as_raw(), from, size)?;
             // (Many could be see-through, but aren't.)
-            let Pixels::Clear(pixels) = &made else { return Ok(made) };
+            let Pixels::Clear(pixels) = &made else {
+                return Ok(made);
+            };
             if pixels.as_slice().iter().any(|p| p.a < 255) {
                 return Ok(made);
             }
@@ -770,17 +838,28 @@ fn clear(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Result<Pixels> {
 }
 
 /// Makes a picture as large as it shows, cut to fill all of it.
-fn cover(pixels: &[u8], from: (u32, u32), made: &mut [u8], to: (u32, u32), kind: PixelType) -> Result<()> {
+fn cover(
+    pixels: &[u8],
+    from: (u32, u32),
+    made: &mut [u8],
+    to: (u32, u32),
+    kind: PixelType,
+) -> Result<()> {
     if from == to {
         made.copy_from_slice(pixels);
         return Ok(());
     }
     let grows = from.0 < to.0 || from.1 < to.1;
-    let filter = if grows { FilterType::CatmullRom } else { FilterType::Bilinear };
+    let filter = if grows {
+        FilterType::CatmullRom
+    } else {
+        FilterType::Bilinear
+    };
     let how = ResizeOptions::new()
         .resize_alg(ResizeAlg::Convolution(filter))
         .fit_into_destination(Some((0.5, 0.5)));
-    let picture = ImageRef::new(from.0, from.1, pixels, kind).context("a picture without its pixels")?;
+    let picture =
+        ImageRef::new(from.0, from.1, pixels, kind).context("a picture without its pixels")?;
     let mut made = Plane::from_slice_u8(to.0, to.1, made, kind)?;
     Resizer::new().resize(&picture, &mut made, &how)?;
     Ok(())
@@ -799,7 +878,9 @@ mod tests {
             let shade = (i * 60) as u8;
             let buffer = RgbaImage::from_pixel(40, 20, image::Rgba([shade, 0, 0, 255]));
             let delay = Delay::from_numer_denom_ms(50, 1);
-            encoder.encode_frame(Frame::from_parts(buffer, 0, 0, delay)).unwrap();
+            encoder
+                .encode_frame(Frame::from_parts(buffer, 0, 0, delay))
+                .unwrap();
         }
         drop(encoder);
         out
@@ -816,7 +897,11 @@ mod tests {
         let (sender, receiver) = unbounded_channel();
         let calls = Rc::new(Cell::new(0));
         let counts = calls.clone();
-        (Media::new(sender, move || counts.set(counts.get() + 1)), receiver, calls)
+        (
+            Media::new(sender, move || counts.set(counts.get() + 1)),
+            receiver,
+            calls,
+        )
     }
 
     fn file(id: i64) -> Key {
@@ -827,19 +912,32 @@ mod tests {
     fn looks(media: &Media, slot: usize) -> (u8, u32, u32) {
         let image = media.images().row_data(slot).unwrap();
         let size = image.size();
-        let red = image.to_rgba8().map_or(0, |pixels| pixels.as_slice().first().map_or(0, |p| p.r));
+        let red = image
+            .to_rgba8()
+            .map_or(0, |pixels| pixels.as_slice().first().map_or(0, |p| p.r));
         (red, size.width, size.height)
     }
 
     #[test]
     fn gifs_start_again_after_their_end() {
-        let player = |frames| Player { round: 0, content: gif(frames).into(), size: (20, 10), frames: None, read: 0 };
+        let player = |frames| Player {
+            round: 0,
+            content: gif(frames).into(),
+            size: (20, 10),
+            frames: None,
+            read: 0,
+        };
         let mut three = player(3);
         let mut reds = Vec::new();
         for _ in 0..7 {
             let (pixels, delay) = three.next().unwrap().unwrap();
-            let Pixels::Clear(pixels) = pixels else { panic!("they may be see-through") };
-            assert_eq!((pixels.width(), pixels.height(), delay), (20, 10, Duration::from_millis(50)));
+            let Pixels::Clear(pixels) = pixels else {
+                panic!("they may be see-through")
+            };
+            assert_eq!(
+                (pixels.width(), pixels.height(), delay),
+                (20, 10, Duration::from_millis(50))
+            );
             reds.push(pixels.as_slice()[0].r);
         }
         assert_eq!(reds, [0, 60, 120, 0, 60, 120, 0]);
@@ -850,8 +948,14 @@ mod tests {
 
     #[test]
     fn only_those_that_are_see_through_have_an_alpha() {
-        assert!(matches!(still(&png([9, 9, 9, 255], (8, 8)), (4, 4)).unwrap(), Pixels::Opaque(_)));
-        assert!(matches!(still(&png([9, 9, 9, 128], (8, 8)), (4, 4)).unwrap(), Pixels::Clear(_)));
+        assert!(matches!(
+            still(&png([9, 9, 9, 255], (8, 8)), (4, 4)).unwrap(),
+            Pixels::Opaque(_)
+        ));
+        assert!(matches!(
+            still(&png([9, 9, 9, 128], (8, 8)), (4, 4)).unwrap(),
+            Pixels::Clear(_)
+        ));
         assert!(still(b"nothing", (4, 4)).is_err());
     }
 

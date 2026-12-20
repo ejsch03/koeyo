@@ -2,18 +2,16 @@
 
 use super::{
     Covers, Finding, Found, Library, Looking, Song, Sorry,
-    web::Web,
     links::{Query, parse_query},
     musiclink::MusicLink,
     setup::{self, Account},
     tape::{Sample, Tape},
+    web::Web,
 };
 use anyhow::{Context, Result, bail};
 use futures_util::{StreamExt, stream};
 use koeyo_common::proto::{Music, MusicSetup, PictureId};
-use librespot_core::{
-    FileId, Session, SessionConfig, SpotifyId, SpotifyUri, cache::Cache,
-};
+use librespot_core::{FileId, Session, SessionConfig, SpotifyId, SpotifyUri, cache::Cache};
 use librespot_metadata::{Album, Metadata, Playlist, Track};
 use librespot_playback::{
     audio_backend::{Sink, SinkResult},
@@ -53,7 +51,8 @@ const MOST_DRY: u32 = 2;
 const NO_ANSWER: &str = "Spotify doesn't answer. Try again in a minute.";
 
 /// And as long as there's no account to play it with.
-const NO_ACCOUNT: &str = "I'm not connected to Spotify. An admin of this server can do that: click on me.";
+const NO_ACCOUNT: &str =
+    "I'm not connected to Spotify. An admin of this server can do that: click on me.";
 
 #[derive(Clone)]
 pub struct Spotify(pub(super) Arc<Inner>);
@@ -83,7 +82,11 @@ impl Spotify {
     /// services are converted with a MusicLink key, if there's one. The music channel searches with
     /// a Spotify app's id and secret, from `app.json` there.
     /// Accounts are tried by `program`, which is the server (see [`super::setup::TRY`]).
-    pub fn new(folder: &Path, musiclink_key: Option<String>, program: Option<PathBuf>) -> Result<Self> {
+    pub fn new(
+        folder: &Path,
+        musiclink_key: Option<String>,
+        program: Option<PathBuf>,
+    ) -> Result<Self> {
         choose_cryptography();
         let cache = Cache::new(Some(folder), None, None, None)?;
         let account = match cache.credentials() {
@@ -93,7 +96,9 @@ impl Spotify {
         let musiclink = musiclink_key.map(MusicLink::new).transpose()?;
         let app = folder.join("app.json");
         let web = match app.exists() {
-            true => Some(Web::from_file(&app).with_context(|| format!("can't read {}", app.display()))?),
+            true => Some(
+                Web::from_file(&app).with_context(|| format!("can't read {}", app.display()))?,
+            ),
             false => None,
         };
         let spotify = Self(Arc::new(Inner {
@@ -142,7 +147,11 @@ impl Spotify {
             Account::Missing | Account::Refused => bail!("there's no account"),
         }
         // Those it gave last time, which are good for longer than those it started with.
-        let credentials = self.0.cache.credentials().context("the credentials are gone")?;
+        let credentials = self
+            .0
+            .cache
+            .credentials()
+            .context("the credentials are gone")?;
         let new = Session::new(SessionConfig::default(), Some(self.0.cache.clone()));
         let connected = timeout(CONNECT_FOR, new.connect(credentials, true)).await;
         connected.context("connecting took too long")??;
@@ -208,7 +217,10 @@ impl Spotify {
             SpotifyUri::Episode { .. } | SpotifyUri::Show { .. } => {
                 Err(Sorry("Podcasts can't be queued.".into()))
             }
-            other => Err(Sorry(format!("{} links can't be queued.", other.item_type()))),
+            other => Err(Sorry(format!(
+                "{} links can't be queued.",
+                other.item_type()
+            ))),
         }
     }
 
@@ -226,10 +238,15 @@ impl Spotify {
     /// The songs of an album or a playlist.
     async fn collection(&self, title: String, uris: Vec<SpotifyUri>) -> Result<Found, Sorry> {
         let all = uris.len();
-        let uris = uris.into_iter().filter(|uri| matches!(uri, SpotifyUri::Track { .. }));
+        let uris = uris
+            .into_iter()
+            .filter(|uri| matches!(uri, SpotifyUri::Track { .. }));
         let songs = self.songs(uris.take(MOST_SONGS).collect()).await?;
         if songs.is_empty() {
-            return Err(Sorry(format!("There's nothing to play in {}.", super::plain(&title))));
+            return Err(Sorry(format!(
+                "There's nothing to play in {}.",
+                super::plain(&title)
+            )));
         }
         let title = match all > MOST_SONGS {
             true => format!("{title} (the first {MOST_SONGS} of {all})"),
@@ -261,7 +278,9 @@ impl Spotify {
             Sorry(NO_ANSWER.into())
         })?;
         let tracks = context.pages.iter().flat_map(|page| &page.tracks);
-        let first = tracks.filter_map(|track| SpotifyUri::from_uri(track.uri()).ok()).next();
+        let first = tracks
+            .filter_map(|track| SpotifyUri::from_uri(track.uri()).ok())
+            .next();
         let Some(uri) = first.filter(|uri| matches!(uri, SpotifyUri::Track { .. })) else {
             return Err(Sorry("I found nothing like that.".into()));
         };
@@ -281,9 +300,15 @@ impl Spotify {
             ..Default::default()
         };
         let sink = TapeSink(tape.clone());
-        let player = Player::new(config, session, Box::new(NoOpVolume), move || Box::new(sink));
+        let player = Player::new(config, session, Box::new(NoOpVolume), move || {
+            Box::new(sink)
+        });
         let mut events = player.get_player_event_channel();
-        player.load(uri.clone(), true, from.as_millis().try_into().unwrap_or(u32::MAX));
+        player.load(
+            uri.clone(),
+            true,
+            from.as_millis().try_into().unwrap_or(u32::MAX),
+        );
         loop {
             tokio::select! {
                 event = events.recv() => match event {
@@ -334,7 +359,10 @@ impl Library for Spotify {
                 None => {
                     // Songs only, as the bot finds them.
                     let found = self.search(words).await?;
-                    let songs = found.songs.into_iter().map(|song| super::listed(&song, None));
+                    let songs = found
+                        .songs
+                        .into_iter()
+                        .map(|song| super::listed(&song, None));
                     Ok(songs.collect())
                 }
             }
@@ -343,7 +371,9 @@ impl Library for Spotify {
 
     fn browse<'a>(&'a self, uri: &'a str, covers: &'a Covers) -> Looking<'a, (Music, Vec<Music>)> {
         Box::pin(async move {
-            let web = self.web().ok_or_else(|| Sorry("I can only find songs here.".into()))?;
+            let web = self
+                .web()
+                .ok_or_else(|| Sorry("I can only find songs here.".into()))?;
             web.browse(uri, covers).await
         })
     }
@@ -357,7 +387,11 @@ impl Library for Spotify {
             }
             let file = FileId::from_raw(&hex(id).ok_or_else(none)?);
             let session = self.working().await?;
-            let content = session.spclient().get_image(&file).await.map_err(|_| none())?;
+            let content = session
+                .spclient()
+                .get_image(&file)
+                .await
+                .map_err(|_| none())?;
             covers.keep_from(id, content.to_vec()).ok_or_else(none)
         })
     }
@@ -385,7 +419,12 @@ fn song(track: &Track) -> Option<Song> {
         artist: track.artists.first().map(|artist| artist.name.clone()),
         length: Duration::from_millis(track.duration.max(0) as u64),
         link: Some(format!("https://open.spotify.com/track/{id}")),
-        cover: track.album.covers.iter().min_by_key(|cover| cover.width).and_then(|cover| cover.id.to_base16().ok()),
+        cover: track
+            .album
+            .covers
+            .iter()
+            .min_by_key(|cover| cover.width)
+            .and_then(|cover| cover.id.to_base16().ok()),
     })
 }
 
@@ -425,7 +464,10 @@ mod tests {
 
     #[test]
     fn searches_are_written_as_spotify_does() {
-        assert_eq!(search_uri(" never gonna give "), "spotify:search:never+gonna+give");
+        assert_eq!(
+            search_uri(" never gonna give "),
+            "spotify:search:never+gonna+give"
+        );
         assert_eq!(search_uri("AC/DC & ü"), "spotify:search:AC%2FDC+%26+%C3%BC");
     }
 
@@ -443,9 +485,17 @@ mod tests {
         ] {
             let found = spotify.find(what).await.map_err(|s| s.0).unwrap();
             let first = &found.songs[0];
-            println!("{what}: {} songs of {:?}: {first:?}", found.songs.len(), found.title);
+            println!(
+                "{what}: {} songs of {:?}: {first:?}",
+                found.songs.len(),
+                found.title
+            );
         }
-        let found = spotify.find("never gonna give you up").await.map_err(|s| s.0).unwrap();
+        let found = spotify
+            .find("never gonna give you up")
+            .await
+            .map_err(|s| s.0)
+            .unwrap();
         let tape = spotify.load(&found.songs[0], Duration::ZERO);
         let started = std::time::Instant::now();
         while tape.ready() < 44_100 * 5 {

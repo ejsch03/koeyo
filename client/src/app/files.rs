@@ -3,8 +3,7 @@
 
 use super::{App, Attachment, is_typing};
 use crate::{
-    AppWindow, Emoji, GifRow, Hub, Pending, Talk, Viewer,
-    log,
+    AppWindow, Emoji, GifRow, Hub, Pending, Talk, Viewer, log,
     media::{self, Key},
     net::Command,
     pictures,
@@ -141,7 +140,9 @@ type Read = Vec<(String, Result<Vec<u8>, String>)>;
 
 fn read_files(paths: &[PathBuf]) -> Read {
     let read = |path: &PathBuf| {
-        let name = path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+        let name = path
+            .file_name()
+            .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
         let content = match fs::metadata(path) {
             Ok(about) if about.is_dir() => Err(format!("{name} is a folder: those aren't sent.")),
             Ok(about) if about.len() > MAX_FILE => Err(too_large(&name)),
@@ -154,13 +155,13 @@ fn read_files(paths: &[PathBuf]) -> Read {
 }
 
 fn too_large(name: &str) -> String {
-    format!("{name} is too large: files go up to {}.", log::size(MAX_FILE))
+    format!(
+        "{name} is too large: files go up to {}.",
+        log::size(MAX_FILE)
+    )
 }
 
-fn attach_when_read(
-    app: Rc<RefCell<App>>,
-    told: oneshot::Receiver<Read>,
-) {
+fn attach_when_read(app: Rc<RefCell<App>>, told: oneshot::Receiver<Read>) {
     slint::spawn_local(async move {
         let Ok(read) = told.await else { return };
         let mut app = app.borrow_mut();
@@ -248,14 +249,29 @@ fn picture_extension(content: &[u8]) -> Option<&'static str> {
         [0x89, b'P', b'N', b'G', ..] => Some("png"),
         [0xff, 0xd8, 0xff, ..] => Some("jpg"),
         [b'G', b'I', b'F', b'8', ..] => Some("gif"),
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => Some("webp"),
         _ => None,
     }
 }
 
 /// Opens a picture with whatever shows pictures.
 fn open_picture(id: FileId, content: &[u8]) -> Result<(), String> {
-    let extension = picture_extension(content).ok_or("Only pictures open here: save it instead.")?;
+    let extension =
+        picture_extension(content).ok_or("Only pictures open here: save it instead.")?;
     let folder = std::env::temp_dir().join("koeyo");
     let path = folder.join(format!("{}.{extension}", id.0));
     let written = fs::create_dir_all(&folder).and_then(|()| fs::write(&path, content));
@@ -285,7 +301,9 @@ impl App {
         }
         // It shows as soon as the server says it's set.
         let id = PictureId::of(&picture);
-        self.pictures.borrow_mut().arrived(id, Some(picture.clone()));
+        self.pictures
+            .borrow_mut()
+            .arrived(id, Some(picture.clone()));
         self.tell(match whose {
             Whose::Mine => ToServer::SetPicture(Some(picture)),
             Whose::Server => ToServer::SetServerIcon(Some(picture)),
@@ -339,7 +357,9 @@ impl App {
         let window = self.window();
         let Some(chat) = &self.chat else { return };
         let found = chat.current.and_then(|c| chat.logs.get(&c)?.get(message));
-        let Some(found) = found else { return self.end_edit() };
+        let Some(found) = found else {
+            return self.end_edit();
+        };
         let empty = typed.trim().is_empty();
         let body = match empty && !found.files.is_empty() {
             true => Ok(String::new()),
@@ -393,16 +413,25 @@ impl App {
 
     /// Those that the user reacts with most are offered first.
     pub(super) fn show_favorites(&self) {
-        let favorites = self.settings.favorites().into_iter().map(SharedString::from);
+        let favorites = self
+            .settings
+            .favorites()
+            .into_iter()
+            .map(SharedString::from);
         let window = self.window();
-        window.global::<Emoji>().set_favorites(ModelRc::new(favorites.collect::<VecModel<_>>()));
+        window
+            .global::<Emoji>()
+            .set_favorites(ModelRc::new(favorites.collect::<VecModel<_>>()));
     }
 
     /// Whether the user reacts with that now, if the message is there.
     fn toggle_reaction(&self, message: MessageId, emoji: &str) -> Option<bool> {
         let chat = self.chat.as_ref()?;
         let found = chat.current.and_then(|c| chat.logs.get(&c)?.get(message))?;
-        let mine = found.reactions.iter().any(|r| r.emoji == emoji && r.by.contains(&chat.me.id));
+        let mine = found
+            .reactions
+            .iter()
+            .any(|r| r.emoji == emoji && r.by.contains(&chat.me.id));
         self.tell(ToServer::React {
             message,
             emoji: emoji.into(),
@@ -418,7 +447,11 @@ impl App {
             return;
         };
         let text = match &found.card {
-            Some(card) => [card.title.clone()].into_iter().chain(card.lines.iter().cloned()).collect::<Vec<_>>().join("\n"),
+            Some(card) => [card.title.clone()]
+                .into_iter()
+                .chain(card.lines.iter().cloned())
+                .collect::<Vec<_>>()
+                .join("\n"),
             None => found.body.clone(),
         };
         let copied = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
@@ -430,16 +463,23 @@ impl App {
 
     /// A picture shows large, in the middle of the window; other files open as they did.
     fn view_file(&mut self, id: FileId) {
-        let Some((w, h, name)) = self.file(id).and_then(|file| Some((file.image?.0, file.image?.1, file.name.clone()))) else {
+        let Some((w, h, name)) = self
+            .file(id)
+            .and_then(|file| Some((file.image?.0, file.image?.1, file.name.clone())))
+        else {
             return self.open_file(id);
         };
         let window = self.window();
         let scale = window.window().scale_factor();
         let size = window.window().size().to_logical(scale);
         let room = (size.width * 0.85, size.height * 0.85 - 44.0);
-        let physical = |(w, h): (f32, f32)| ((w * scale).round() as u32, (h * scale).round() as u32);
+        let physical =
+            |(w, h): (f32, f32)| ((w * scale).round() as u32, (h * scale).round() as u32);
         let (large_w, large_h) = media::viewed_size(w, h, room);
-        let small = self.media.slot(Key::File(id), physical(media::shown_size(w, h, media::MOST_SHOWN)));
+        let small = self.media.slot(
+            Key::File(id),
+            physical(media::shown_size(w, h, media::MOST_SHOWN)),
+        );
         let large = self.media.large(id, physical((large_w, large_h)));
         let viewer = window.global::<Viewer>();
         viewer.set_file(id.0 as i32);
@@ -481,7 +521,8 @@ impl App {
                         self.toast(&format!("Saved {}.", name.unwrap_or_default()));
                     }
                     Err(why) => {
-                        self.window().set_notice(format!("The file wasn't saved: {why}.").into());
+                        self.window()
+                            .set_notice(format!("The file wasn't saved: {why}.").into());
                     }
                 }
             }
@@ -554,7 +595,8 @@ impl App {
                 window.set_notice(notice.into());
             }
         }
-        chat.attachment_rows.set_row_data(i, pending_row(attachment));
+        chat.attachment_rows
+            .set_row_data(i, pending_row(attachment));
     }
 
     fn find_gifs(&mut self, words: &str) {
@@ -589,7 +631,10 @@ impl App {
         if gifs.is_empty() && talk.get_gifs_note().is_empty() {
             talk.set_gifs_note("No GIFs were found for that.".into());
         }
-        let tile = ((GIF_TILE.0 * scale).round() as u32, (GIF_TILE.1 * scale).round() as u32);
+        let tile = (
+            (GIF_TILE.0 * scale).round() as u32,
+            (GIF_TILE.1 * scale).round() as u32,
+        );
         let row = |gif: &Gif| GifRow {
             slot: self.media.slot(Key::Gif(gif.id.clone()), tile) as i32,
             title: gif.title.as_str().into(),

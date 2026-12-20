@@ -51,7 +51,10 @@ impl Covers {
     /// What was kept from there, if it still is.
     pub fn known(&self, url: &str) -> Option<PictureId> {
         let kept = self.0.lock().unwrap();
-        kept.from.get(url).copied().filter(|id| kept.all.contains_key(id))
+        kept.from
+            .get(url)
+            .copied()
+            .filter(|id| kept.all.contains_key(id))
     }
 
     pub fn get(&self, id: PictureId) -> Option<Vec<u8>> {

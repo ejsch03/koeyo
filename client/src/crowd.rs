@@ -49,7 +49,10 @@ impl People {
 
     /// Everyone's names.
     pub fn names(&self) -> HashMap<UserId, String> {
-        self.people.iter().map(|p| (p.user.id, p.user.name.clone())).collect()
+        self.people
+            .iter()
+            .map(|p| (p.user.id, p.user.name.clone()))
+            .collect()
     }
 
     /// Whom someone may mean who has typed so much of a name, but not themselves. First those
@@ -58,13 +61,28 @@ impl People {
     pub fn named(&self, typed: &str, but: UserId) -> Vec<UserId> {
         let typed = typed.to_lowercase();
         let others = self.people.iter().map(|p| (p, p.user.name.to_lowercase()));
-        let mut found: Vec<_> = others.filter(|(p, name)| p.user.id != but && name.contains(&typed)).collect();
-        found.sort_by_cached_key(|(p, name)| (!name.starts_with(&typed), p.user.bot, !p.online, name.clone()));
+        let mut found: Vec<_> = others
+            .filter(|(p, name)| p.user.id != but && name.contains(&typed))
+            .collect();
+        found.sort_by_cached_key(|(p, name)| {
+            (
+                !name.starts_with(&typed),
+                p.user.bot,
+                !p.online,
+                name.clone(),
+            )
+        });
         found.into_iter().map(|(p, _)| p.user.id).collect()
     }
 
     /// How someone shows, without what they're up to.
-    pub fn row(&self, person: &Person, pictures: &mut Pictures, shape: Shape, light: bool) -> CrowdRow {
+    pub fn row(
+        &self,
+        person: &Person,
+        pictures: &mut Pictures,
+        shape: Shape,
+        light: bool,
+    ) -> CrowdRow {
         let (initial, color) = looks(&person.user);
         CrowdRow {
             heading: "".into(),
@@ -152,7 +170,10 @@ impl People {
                 };
                 rows.push(CrowdRow {
                     doing: doing.into(),
-                    nickname: nicknames.get(&person.user.id).map_or("", String::as_str).into(),
+                    nickname: nicknames
+                        .get(&person.user.id)
+                        .map_or("", String::as_str)
+                        .into(),
                     ..self.row(person, pictures, CROWD, light)
                 });
             }
@@ -215,10 +236,29 @@ mod tests {
             .collect();
         assert_eq!(
             shown,
-            ["OWNER", "Robin", "ADMINS — 1/1", "max", "MEMBERS — 2/3", "amy", "new", "zed", "BOTS — 1/1", "kun-bot"]
+            [
+                "OWNER",
+                "Robin",
+                "ADMINS — 1/1",
+                "max",
+                "MEMBERS — 2/3",
+                "amy",
+                "new",
+                "zed",
+                "BOTS — 1/1",
+                "kun-bot"
+            ]
         );
-        assert_eq!(crowd.names().get(&UserId(4)).map(String::as_str), Some("max"));
-        let called: Vec<_> = crowd.rows.iter().filter(|row| !row.nickname.is_empty()).map(|row| row.user).collect();
+        assert_eq!(
+            crowd.names().get(&UserId(4)).map(String::as_str),
+            Some("max")
+        );
+        let called: Vec<_> = crowd
+            .rows
+            .iter()
+            .filter(|row| !row.nickname.is_empty())
+            .map(|row| row.user)
+            .collect();
         assert_eq!(called, [2]);
         crowd.gone(UserId(1));
         assert!(crowd.get(UserId(1)).is_none());
@@ -236,7 +276,13 @@ mod tests {
             person(4, "max", Role::Admin, true),
             person(5, "Zoë", Role::Owner, true),
         ]);
-        let named = |typed| crowd.named(typed, UserId(1)).iter().map(|id| id.0).collect::<Vec<_>>();
+        let named = |typed| {
+            crowd
+                .named(typed, UserId(1))
+                .iter()
+                .map(|id| id.0)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(named("MAX"), [4, 2, 6, 3]);
         assert_eq!(named("zoË"), [5]);
         assert_eq!(named("z"), [5], "not the user");

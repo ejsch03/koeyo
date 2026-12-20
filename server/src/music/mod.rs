@@ -22,7 +22,10 @@ use crate::Shared;
 use commands::Verb;
 use deck::{Deck, Event};
 use koeyo_common::{
-    proto::{self, Asked, Card, ChannelId, Control, MusicKind, PictureId, Queue, Role, SessionId, ToClient, Tone, User},
+    proto::{
+        self, Asked, Card, ChannelId, Control, MusicKind, PictureId, Queue, Role, SessionId,
+        ToClient, Tone, User,
+    },
     sound,
 };
 use std::{
@@ -95,7 +98,11 @@ pub trait Library: Send + Sync + 'static {
     fn load(&self, song: &Song, from: Duration) -> Tape;
 
     /// Songs, albums, playlists and artists for some words, with their covers kept there.
-    fn search<'a>(&'a self, _words: &'a str, _covers: &'a Covers) -> Looking<'a, Vec<proto::Music>> {
+    fn search<'a>(
+        &'a self,
+        _words: &'a str,
+        _covers: &'a Covers,
+    ) -> Looking<'a, Vec<proto::Music>> {
         Box::pin(async { Err(Sorry("I can't search here.".into())) })
     }
 
@@ -176,7 +183,12 @@ impl Music {
         covers: Arc<Covers>,
         channel: ChannelId,
     ) -> Self {
-        let crate::Bot { library, spotify, pictures, .. } = bot;
+        let crate::Bot {
+            library,
+            spotify,
+            pictures,
+            ..
+        } = bot;
         let me = Arc::new(Mutex::new(me));
         let queue = Arc::new(Mutex::new(Queue::default()));
         let (orders, inbox) = mpsc::unbounded_channel();
@@ -193,15 +205,26 @@ impl Music {
                 let slow = || Err(Sorry("Spotify takes too long to answer.".into()));
                 let found = found.unwrap_or_else(|_| slow());
                 // An admin who wanted that may do something about it.
-                let has = missing.as_ref().map(Spotify::has).filter(|has| found.is_err() && !has.account);
-                let admin = order.asked.as_ref().is_some_and(|by| by.role >= Role::Admin);
+                let has = missing
+                    .as_ref()
+                    .map(Spotify::has)
+                    .filter(|has| found.is_err() && !has.account);
+                let admin = order
+                    .asked
+                    .as_ref()
+                    .is_some_and(|by| by.role >= Role::Admin);
                 if let (Some(has), true, Some(shared)) = (has, admin, tells.upgrade()) {
-                    shared.voice.tell_newer(order.from, ToClient::MusicSetup { has, wanted: true });
+                    shared
+                        .voice
+                        .tell_newer(order.from, ToClient::MusicSetup { has, wanted: true });
                 }
                 // The first one's cover shows.
                 let first = found.as_ref().ok().and_then(|found| found.songs.first());
                 let cover = match first {
-                    Some(song) => timeout(COVER_FOR, finding.cover(song, &covering)).await.ok().and_then(Result::ok),
+                    Some(song) => timeout(COVER_FOR, finding.cover(song, &covering))
+                        .await
+                        .ok()
+                        .and_then(Result::ok),
                     None => None,
                 };
                 if found_tx.send((order, found, cover)).is_err() {
@@ -214,7 +237,9 @@ impl Music {
             let (mut has, tells) = (spotify.0.has.subscribe(), shared.clone());
             tokio::spawn(async move {
                 while has.changed().await.is_ok() {
-                    let Some(shared) = tells.upgrade() else { return };
+                    let Some(shared) = tells.upgrade() else {
+                        return;
+                    };
                     let has = *has.borrow_and_update();
                     shared.tell_newer(&ToClient::MusicSetup { has, wanted: false });
                 }
@@ -258,7 +283,10 @@ impl Music {
     }
 
     /// Looks for music.
-    pub fn search(&self, words: String) -> impl Future<Output = Result<Vec<proto::Music>, String>> + Send + 'static {
+    pub fn search(
+        &self,
+        words: String,
+    ) -> impl Future<Output = Result<Vec<proto::Music>, String>> + Send + 'static {
         let (library, covers) = (self.library.clone(), self.covers.clone());
         async move { answer(timeout(SEARCH_FOR, library.search(&words, &covers)).await) }
     }
@@ -267,7 +295,8 @@ impl Music {
     pub fn browse(
         &self,
         uri: String,
-    ) -> impl Future<Output = Result<(proto::Music, Vec<proto::Music>), String>> + Send + 'static {
+    ) -> impl Future<Output = Result<(proto::Music, Vec<proto::Music>), String>> + Send + 'static
+    {
         let (library, covers) = (self.library.clone(), self.covers.clone());
         async move { answer(timeout(SEARCH_FOR, library.browse(&uri, &covers)).await) }
     }
@@ -456,19 +485,31 @@ impl Bot {
     fn say(&self, channel: ChannelId, text: impl Into<String>) {
         let text = text.into();
         let lines = text.lines().map(str::to_owned).collect();
-        let card = Card { lines, ..Card::default() };
+        let card = Card {
+            lines,
+            ..Card::default()
+        };
         self.say_card(channel, text, card);
     }
 
     /// Says that something can't be done.
     fn sorry(&self, channel: ChannelId, text: impl Into<String>) {
         let text = text.into();
-        let card = Card { tone: Tone::Bad, lines: vec![text.clone()], ..Card::default() };
+        let card = Card {
+            tone: Tone::Bad,
+            lines: vec![text.clone()],
+            ..Card::default()
+        };
         self.say_card(channel, text, card);
     }
 
     fn say_card(&self, channel: ChannelId, text: String, card: Card) {
-        let said = Said { text, card: Some(card), asked: self.asking.clone(), files: Vec::new() };
+        let said = Said {
+            text,
+            card: Some(card),
+            asked: self.asking.clone(),
+            files: Vec::new(),
+        };
         let _ = self.says.send((channel, said));
     }
 
@@ -519,34 +560,75 @@ impl Bot {
         let say = |text: &str| self.say(told, text);
         match order.verb {
             Verb::Help => say(&commands::help()),
-            Verb::List if order.args.is_empty() => self.sorry(told, "Name a folder: `/list <folder>`."),
+            Verb::List if order.args.is_empty() => {
+                self.sorry(told, "Name a folder: `/list <folder>`.")
+            }
             Verb::List => {
-                let (library, says, asked) = (self.library.clone(), self.says.clone(), self.asking.clone());
+                let (library, says, asked) =
+                    (self.library.clone(), self.says.clone(), self.asking.clone());
                 tokio::spawn(async move {
                     let (text, card) = match library.list(&order.args).await {
                         Ok((name, songs)) => listing(&name, &songs),
-                        Err(Sorry(sorry)) => (sorry.clone(), Card { tone: Tone::Bad, lines: vec![sorry], ..Card::default() }),
+                        Err(Sorry(sorry)) => (
+                            sorry.clone(),
+                            Card {
+                                tone: Tone::Bad,
+                                lines: vec![sorry],
+                                ..Card::default()
+                            },
+                        ),
                     };
-                    let _ = says.send((told, Said { text, card: Some(card), asked, files: Vec::new() }));
+                    let _ = says.send((
+                        told,
+                        Said {
+                            text,
+                            card: Some(card),
+                            asked,
+                            files: Vec::new(),
+                        },
+                    ));
                 });
             }
             Verb::Picture => {
                 let Some(pictures) = self.pictures.clone() else {
                     return self.sorry(told, "There are no pictures here.");
                 };
-                let (says, asked, title) = (self.says.clone(), self.asking.clone(), pictures.title.clone());
+                let (says, asked, title) = (
+                    self.says.clone(),
+                    self.asking.clone(),
+                    pictures.title.clone(),
+                );
                 tokio::spawn(async move {
-                    let said = match tokio::task::spawn_blocking(move || pick_picture(&pictures)).await {
-                        Ok(Some((number, name, content))) => {
-                            let card = Card { title: title.clone(), footer: number, ..Card::default() };
-                            Said { text: title, card: Some(card), asked, files: vec![(name, content)] }
-                        }
-                        _ => {
-                            let sorry = "There are no pictures here.".to_owned();
-                            let card = Card { tone: Tone::Bad, lines: vec![sorry.clone()], ..Card::default() };
-                            Said { text: sorry, card: Some(card), asked, files: Vec::new() }
-                        }
-                    };
+                    let said =
+                        match tokio::task::spawn_blocking(move || pick_picture(&pictures)).await {
+                            Ok(Some((number, name, content))) => {
+                                let card = Card {
+                                    title: title.clone(),
+                                    footer: number,
+                                    ..Card::default()
+                                };
+                                Said {
+                                    text: title,
+                                    card: Some(card),
+                                    asked,
+                                    files: vec![(name, content)],
+                                }
+                            }
+                            _ => {
+                                let sorry = "There are no pictures here.".to_owned();
+                                let card = Card {
+                                    tone: Tone::Bad,
+                                    lines: vec![sorry.clone()],
+                                    ..Card::default()
+                                };
+                                Said {
+                                    text: sorry,
+                                    card: Some(card),
+                                    asked,
+                                    files: Vec::new(),
+                                }
+                            }
+                        };
                     let _ = says.send((told, said));
                 });
             }
@@ -555,7 +637,10 @@ impl Bot {
                 self.say_card(told, text, card);
             }
             Verb::Join => match here {
-                None => self.sorry(told, "Join a voice channel first, for me to know where to go."),
+                None => self.sorry(
+                    told,
+                    "Join a voice channel first, for me to know where to go.",
+                ),
                 Some(channel) => {
                     if let Err(sorry) = self.go(channel, told) {
                         self.sorry(told, sorry);
@@ -563,10 +648,16 @@ impl Bot {
                 }
             },
             Verb::Play | Verb::PlayNext if order.args.is_empty() => {
-                self.sorry(told, format!("What should I play? {}", commands::usage(order.verb)));
+                self.sorry(
+                    told,
+                    format!("What should I play? {}", commands::usage(order.verb)),
+                );
             }
             Verb::Play | Verb::PlayNext => match here {
-                None => self.sorry(told, "Join a voice channel first, for me to know where to play."),
+                None => self.sorry(
+                    told,
+                    "Join a voice channel first, for me to know where to play.",
+                ),
                 Some(channel) => {
                     let elsewhere = self.place.as_ref().map(|place| place.channel);
                     match elsewhere.filter(|&there| there != channel && self.is_anyone_in(there)) {
@@ -591,8 +682,16 @@ impl Bot {
                     }
                     Verb::Skip => match deck.skip() {
                         Some(song) => {
-                            let card = Card { title: "Skipped".into(), lines: vec![line(&song)], ..Card::default() };
-                            return self.say_card(told, format!("Skipped {}.", describe(&song)), card);
+                            let card = Card {
+                                title: "Skipped".into(),
+                                lines: vec![line(&song)],
+                                ..Card::default()
+                            };
+                            return self.say_card(
+                                told,
+                                format!("Skipped {}.", describe(&song)),
+                                card,
+                            );
                         }
                         None => return self.sorry(told, "Nothing is playing."),
                     },
@@ -621,10 +720,14 @@ impl Bot {
                         };
                         let by = order.asked.as_ref().map(|user| user.id);
                         if by.is_none() || deck.by() != by {
-                            return self.sorry(told, "Only whoever queued this song can move about in it.");
+                            return self.sorry(
+                                told,
+                                "Only whoever queued this song can move about in it.",
+                            );
                         }
                         if !song.length.is_zero() && to >= song.length {
-                            return self.sorry(told, format!("It's only {} long.", short(song.length)));
+                            return self
+                                .sorry(told, format!("It's only {} long.", short(song.length)));
                         }
                         deck.seek(to);
                         if order.quiet {
@@ -641,7 +744,11 @@ impl Bot {
                         },
                     },
                     Verb::Move => {
-                        let places: Vec<_> = order.args.split_whitespace().map(str::parse::<usize>).collect();
+                        let places: Vec<_> = order
+                            .args
+                            .split_whitespace()
+                            .map(str::parse::<usize>)
+                            .collect();
                         let &[Ok(from), Ok(to)] = &places[..] else {
                             return self.sorry(told, commands::usage(Verb::Move));
                         };
@@ -667,7 +774,10 @@ impl Bot {
         };
         // It may have left meanwhile.
         let Some(channel) = self.channel_of(order.from) else {
-            return self.sorry(told, "Join a voice channel first, for me to know where to play.");
+            return self.sorry(
+                told,
+                "Join a voice channel first, for me to know where to play.",
+            );
         };
         let place = match self.go(channel, told) {
             Ok(place) => place,
@@ -675,7 +785,9 @@ impl Bot {
         };
         let (count, first) = (found.songs.len(), found.songs[0].clone());
         let next = order.verb == Verb::PlayNext;
-        let added = place.deck.add(found.songs, next, order.asked.as_ref().map(|user| user.id));
+        let added = place
+            .deck
+            .add(found.songs, next, order.asked.as_ref().map(|user| user.id));
         let queued = place.deck.queue().count();
         let said = match (&found.title, added.at) {
             (None, 0) => format!("Playing {}.", describe(&first)),
@@ -684,7 +796,10 @@ impl Bot {
             (Some(title), 0) => format!("Playing {count} songs of **{}**.", plain(title)),
             (Some(title), 1) => format!("Up next: {count} songs of **{}**.", plain(title)),
             (Some(title), at) => {
-                format!("Queued {count} songs of **{}**: number {at} on.", plain(title))
+                format!(
+                    "Queued {count} songs of **{}**: number {at} on.",
+                    plain(title)
+                )
             }
         };
         let title = match (added.at, found.title.is_some()) {
@@ -695,7 +810,10 @@ impl Bot {
         };
         let mut lines = vec![line(&first)];
         if let Some(collection) = &found.title {
-            lines = vec![format!("**{count} songs** from **{}**", plain(collection)), format!("Starting with {}", line(&first))];
+            lines = vec![
+                format!("**{count} songs** from **{}**", plain(collection)),
+                format!("Starting with {}", line(&first)),
+            ];
         }
         let card = Card {
             tone: Tone::Good,
@@ -709,7 +827,15 @@ impl Bot {
 
     /// What `queue` says, and shows.
     fn queue(&self) -> (String, Card) {
-        let nothing = || ("Nothing is queued.".to_owned(), Card { title: "Nothing is queued.".into(), ..Card::default() });
+        let nothing = || {
+            (
+                "Nothing is queued.".to_owned(),
+                Card {
+                    title: "Nothing is queued.".into(),
+                    ..Card::default()
+                },
+            )
+        };
         let Some(place) = &self.place else {
             return nothing();
         };
@@ -717,9 +843,17 @@ impl Bot {
         let Some(now) = songs.next() else {
             return nothing();
         };
-        let paused = if place.deck.is_paused() { " (paused)" } else { "" };
+        let paused = if place.deck.is_paused() {
+            " (paused)"
+        } else {
+            ""
+        };
         let mut card = Card {
-            title: if paused.is_empty() { "Now Playing".into() } else { "Paused".into() },
+            title: if paused.is_empty() {
+                "Now Playing".into()
+            } else {
+                "Paused".into()
+            },
             picture: self.known.get(&now.id).copied().flatten(),
             lines: vec![line(now)],
             ..Card::default()
@@ -745,12 +879,14 @@ impl Bot {
         if !next.is_empty() {
             card.lines.push(String::new());
             let numbered = next.iter().take(shown).enumerate();
-            card.lines.extend(numbered.map(|(at, song)| format!("{}. {}", at + 1, line(song))));
+            card.lines
+                .extend(numbered.map(|(at, song)| format!("{}. {}", at + 1, line(song))));
         }
         let total: Duration = next.iter().map(|song| song.length).sum::<Duration>() + now.length;
         card.footer = format!("Queue Length: {} · {}", next.len() + 1, long(total));
         if next.len() > shown {
-            card.footer.push_str(&format!(" · {} more not shown", next.len() - shown));
+            card.footer
+                .push_str(&format!(" · {} more not shown", next.len() - shown));
         }
         (text.trim_end().to_owned(), card)
     }
@@ -771,7 +907,9 @@ impl Bot {
         let told = place.told;
         for event in events {
             match event {
-                Event::Failed(song) => self.sorry(told, format!("I couldn't play {}.", describe(&song))),
+                Event::Failed(song) => {
+                    self.sorry(told, format!("I couldn't play {}.", describe(&song)))
+                }
                 Event::GaveUp => self.sorry(
                     told,
                     "Spotify doesn't give me anything to play right now. `/resume` tries again.",
@@ -824,10 +962,15 @@ impl Bot {
         for song in songs.iter() {
             if !self.known.contains_key(&song.id) {
                 self.known.insert(song.id.clone(), None);
-                let (library, covers, covered) = (self.library.clone(), self.covers.clone(), self.covered.clone());
+                let (library, covers, covered) = (
+                    self.library.clone(),
+                    self.covers.clone(),
+                    self.covered.clone(),
+                );
                 let song = (*song).clone();
                 tokio::spawn(async move {
-                    if let Ok(Ok(cover)) = timeout(SEARCH_FOR, library.cover(&song, &covers)).await {
+                    if let Ok(Ok(cover)) = timeout(SEARCH_FOR, library.cover(&song, &covers)).await
+                    {
                         let _ = covered.send((song.id, Some(cover)));
                     }
                 });
@@ -849,8 +992,15 @@ impl Bot {
         let mut queue = self.queue.lock().unwrap();
         // (How far it played changes all the time: clients go on counting. Not while it loads,
         // though: then it changes only as it's moved about in.)
-        let played_ms = if now.loading { now.played_ms } else { queue.played_ms };
-        let same = Queue { played_ms, ..now.clone() } == *queue;
+        let played_ms = if now.loading {
+            now.played_ms
+        } else {
+            queue.played_ms
+        };
+        let same = Queue {
+            played_ms,
+            ..now.clone()
+        } == *queue;
         if same {
             return;
         }
@@ -888,7 +1038,11 @@ fn listing(name: &str, songs: &[String]) -> (String, Card) {
     let mut lines = Vec::new();
     let mut length = 0;
     for (at, song) in songs.iter().enumerate() {
-        let line = if song.contains('`') { format!("`` {song} ``") } else { format!("`{song}`") };
+        let line = if song.contains('`') {
+            format!("`` {song} ``")
+        } else {
+            format!("`{song}`")
+        };
         length += line.len() + 1;
         if length > 3500 {
             lines.push(format!("…and {} more.", songs.len() - at));
@@ -900,16 +1054,33 @@ fn listing(name: &str, songs: &[String]) -> (String, Card) {
         lines.push("It's empty.".into());
     }
     let text = format!("**{}**\n{}", plain(name), lines.join("\n"));
-    (text, Card { title: name.to_owned(), lines, footer: format!("Songs: {}", songs.len()), ..Card::default() })
+    (
+        text,
+        Card {
+            title: name.to_owned(),
+            lines,
+            footer: format!("Songs: {}", songs.len()),
+            ..Card::default()
+        },
+    )
 }
 
 /// One of the pictures, at random: its number, name and content.
 fn pick_picture(pictures: &Pictures) -> Option<(String, String, Vec<u8>)> {
     let is_picture = |path: &std::path::Path| {
-        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
         path.is_file() && ["jpg", "jpeg", "png", "gif", "webp"].contains(&extension.as_str())
     };
-    let mut all: Vec<_> = std::fs::read_dir(&pictures.folder).ok()?.flatten().map(|e| e.path()).filter(|p| is_picture(p)).collect();
+    let mut all: Vec<_> = std::fs::read_dir(&pictures.folder)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| is_picture(p))
+        .collect();
     all.sort();
     let at = rand::random_range(0..all.len().max(1));
     let path = all.get(at)?;
@@ -921,7 +1092,10 @@ fn pick_picture(pictures: &Pictures) -> Option<(String, String, Vec<u8>)> {
 /// Who asked for what an order is.
 fn asked(order: &Order) -> Option<Asked> {
     let by = order.asked.clone()?;
-    Some(Asked { by, command: commands::name(order.verb).into() })
+    Some(Asked {
+        by,
+        command: commands::name(order.verb).into(),
+    })
 }
 
 /// A song, as a card shows it: "[Afterlife ◦ Alex G · 3m 30s](link)", all of it a link like

@@ -161,7 +161,9 @@ pub fn parse(body: &str) -> Option<(Verb, &str)> {
         Some(rest) => rest,
         None => {
             let start = body.get(..PREFIX.len())?;
-            start.eq_ignore_ascii_case(PREFIX).then(|| &body[PREFIX.len()..])?
+            start
+                .eq_ignore_ascii_case(PREFIX)
+                .then(|| &body[PREFIX.len()..])?
         }
     };
     let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
@@ -187,7 +189,11 @@ pub fn list() -> Vec<proto::Command> {
 /// How a command is used, as the bot says it.
 /// What a command is called.
 pub fn name(verb: Verb) -> &'static str {
-    SPECS.iter().find(|spec| spec.verb == verb).expect("all are there").name
+    SPECS
+        .iter()
+        .find(|spec| spec.verb == verb)
+        .expect("all are there")
+        .name
 }
 
 /// A time into a song, as one writes it: `90`, `1:30` or `1:02:03`, maybe with tenths.
@@ -199,7 +205,9 @@ pub fn time(text: &str) -> Option<std::time::Duration> {
     }
     for (i, part) in parts.iter().enumerate() {
         let last = i + 1 == parts.len();
-        let plain = part.bytes().all(|b| b.is_ascii_digit() || last && b == b'.');
+        let plain = part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || last && b == b'.');
         let value: f64 = part.parse().ok().filter(|_| plain && !part.is_empty())?;
         // Minutes and seconds after the first part are under 60.
         if i > 0 && value >= 60.0 {
@@ -211,19 +219,31 @@ pub fn time(text: &str) -> Option<std::time::Duration> {
 }
 
 pub fn usage(verb: Verb) -> String {
-    let spec = SPECS.iter().find(|spec| spec.verb == verb).expect("all are there");
-    let takes = spec.takes.map(|takes| format!(" <{takes}>")).unwrap_or_default();
+    let spec = SPECS
+        .iter()
+        .find(|spec| spec.verb == verb)
+        .expect("all are there");
+    let takes = spec
+        .takes
+        .map(|takes| format!(" <{takes}>"))
+        .unwrap_or_default();
     format!("`/{}{takes}`: {}.", spec.name, spec.about)
 }
 
 /// What the bot says for `help`.
 pub fn help() -> String {
     let line = |spec: &Spec| {
-        let takes = spec.takes.map(|takes| format!(" <{takes}>")).unwrap_or_default();
+        let takes = spec
+            .takes
+            .map(|takes| format!(" <{takes}>"))
+            .unwrap_or_default();
         format!("- `/{}{takes}`: {}", spec.name, spec.about)
     };
     let lines: Vec<_> = SPECS.iter().map(line).collect();
-    format!("{}\n\nTyping `{PREFIX}` instead of `/` works too.", lines.join("\n"))
+    format!(
+        "{}\n\nTyping `{PREFIX}` instead of `/` works too.",
+        lines.join("\n")
+    )
 }
 
 #[cfg(test)]
@@ -232,11 +252,23 @@ mod tests {
 
     #[test]
     fn commands_start_with_a_slash_or_the_prefix() {
-        assert_eq!(parse("/play  never gonna "), Some((Verb::Play, "never gonna")));
+        assert_eq!(
+            parse("/play  never gonna "),
+            Some((Verb::Play, "never gonna"))
+        );
         assert_eq!(parse("S.Q"), Some((Verb::Queue, "")));
         assert_eq!(parse("s.hop-in"), Some((Verb::Join, "")));
         assert_eq!(parse("/remove\n3"), Some((Verb::Remove, "3")));
-        for not in ["play x", "/plays x", "s.", "/", "s.o.s", "so.play", "/home/zoe", ""] {
+        for not in [
+            "play x",
+            "/plays x",
+            "s.",
+            "/",
+            "s.o.s",
+            "so.play",
+            "/home/zoe",
+            "",
+        ] {
             assert_eq!(parse(not), None, "{not:?}");
         }
     }
@@ -250,7 +282,10 @@ mod tests {
             assert!(parse(&typed).is_some(), "{}", command.name);
             assert!(help().contains(&format!("`/{}", command.name)));
         }
-        assert_eq!(usage(Verb::Remove).split(':').next(), Some("`/remove <position>`"));
+        assert_eq!(
+            usage(Verb::Remove).split(':').next(),
+            Some("`/remove <position>`")
+        );
     }
 
     #[test]
@@ -260,7 +295,9 @@ mod tests {
         assert_eq!(ms(" 1:30 "), Some(90_000));
         assert_eq!(ms("1:02:03"), Some(3_723_000));
         assert_eq!(ms("0:07.5"), Some(7_500));
-        for not in ["", "1:", ":30", "1:60", "1.5:00", "-3", "1:2:3:4", "x", "1e3"] {
+        for not in [
+            "", "1:", ":30", "1:60", "1.5:00", "-3", "1:2:3:4", "x", "1e3",
+        ] {
             assert_eq!(ms(not), None, "{not:?}");
         }
     }

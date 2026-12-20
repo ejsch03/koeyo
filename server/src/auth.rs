@@ -1,12 +1,12 @@
 //! Accounts: making them, and logging in to them.
 
+use crate::db::Account;
 use crate::{Db, db::Status};
 use anyhow::{Result, anyhow};
 use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash},
 };
-use crate::db::Account;
 use koeyo_common::proto::*;
 use std::{
     collections::HashMap,
@@ -98,9 +98,22 @@ impl Auth {
     }
 
     /// Someone who was kicked signs up again: with the password they had, it's their account.
-    async fn come_back(&self, db: &Db, name: &str, password: String) -> Result<Result<User, Refusal>> {
-        let gone = db.account(name).await?.filter(|account| account.status != Status::Member);
-        let Some(Account { user, password: expected, status }) = gone else {
+    async fn come_back(
+        &self,
+        db: &Db,
+        name: &str,
+        password: String,
+    ) -> Result<Result<User, Refusal>> {
+        let gone = db
+            .account(name)
+            .await?
+            .filter(|account| account.status != Status::Member);
+        let Some(Account {
+            user,
+            password: expected,
+            status,
+        }) = gone
+        else {
             return Ok(Err(Refusal::NameTaken));
         };
         if !self.hash(move || verify(&password, &expected)).await?? {
@@ -147,7 +160,12 @@ impl Auth {
     }
 
     /// Logs in with a token that was given before.
-    pub async fn resume(&self, db: &Db, from: IpAddr, token: &Token) -> Result<Result<User, Refusal>> {
+    pub async fn resume(
+        &self,
+        db: &Db,
+        from: IpAddr,
+        token: &Token,
+    ) -> Result<Result<User, Refusal>> {
         if token.0.len() != 64 {
             return Ok(Err(Refusal::WrongLogin));
         }

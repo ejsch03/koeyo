@@ -134,10 +134,20 @@ impl Chat {
     fn seeking(&self) -> jukebox::Seeking {
         let by = self.jukebox.by();
         let there = self.jukebox.channel().is_some() && self.rooms.here() == self.jukebox.channel();
-        let (can, tip) = match (by == Some(self.me.id), there, by.and_then(|by| self.people.name(by))) {
+        let (can, tip) = match (
+            by == Some(self.me.id),
+            there,
+            by.and_then(|by| self.people.name(by)),
+        ) {
             (true, true, _) => (true, String::new()),
-            (true, false, _) => (false, "Join its voice channel to jump around in it".to_owned()),
-            (false, _, Some(name)) => (false, format!("Only {name}, who queued it, can jump around in it")),
+            (true, false, _) => (
+                false,
+                "Join its voice channel to jump around in it".to_owned(),
+            ),
+            (false, _, Some(name)) => (
+                false,
+                format!("Only {name}, who queued it, can jump around in it"),
+            ),
             (false, _, None) => (false, String::new()),
         };
         jukebox::Seeking { can, tip }
@@ -246,7 +256,11 @@ pub fn start(
         match event {
             WindowEvent::RedrawRequested => tray::drawing(),
             // Text takes these and tells nobody. (Once the window itself knows where that was.)
-            WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Right, .. } => {
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Right,
+                ..
+            } => {
                 let weak = weak.clone();
                 Timer::single_shot(Duration::ZERO, move || {
                     if let Some(window) = weak.upgrade() {
@@ -293,19 +307,27 @@ pub fn start(
     }));
     APP.with(|kept| *kept.borrow_mut() = Some(Rc::downgrade(&app)));
     app.borrow().show_favorites();
-    window.global::<Talk>().set_images(app.borrow().media.images());
+    window
+        .global::<Talk>()
+        .set_images(app.borrow().media.images());
     let shown = window.as_weak();
-    window.global::<Scale>().on_fit(move |picture, width, height, whole| {
-        let scale = shown.upgrade().map_or(1.0, |window| window.window().scale_factor());
-        media::fitted(&picture, (width * scale, height * scale), whole)
-    });
+    window
+        .global::<Scale>()
+        .on_fit(move |picture, width, height, whole| {
+            let scale = shown
+                .upgrade()
+                .map_or(1.0, |window| window.window().scale_factor());
+            media::fitted(&picture, (width * scale, height * scale), whole)
+        });
 
     wire_window(window, &app);
     wire_globals(window, &app);
 
     // Each second: how long voice channels are in use, the route, what plays.
     let ticks = Timer::default();
-    ticks.start(TimerMode::Repeated, Duration::from_secs(1), || with_app(App::tick));
+    ticks.start(TimerMode::Repeated, Duration::from_secs(1), || {
+        with_app(App::tick)
+    });
     std::mem::forget(ticks);
 
     // Pictures that were decoded.
@@ -340,7 +362,10 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     window.on_pick(move |channel| {
         let mut app = on.borrow_mut();
-        let music = app.chat.as_ref().and_then(|chat| chat.layout.music().map(|c| c.id));
+        let music = app
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.layout.music().map(|c| c.id));
         let channel = match channel {
             -1 => music,
             id => Some(ChannelId(id.into())),
@@ -411,7 +436,8 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let (on, save) = (app.clone(), save_soon.clone());
     window.on_set_person_volume(move |volume| {
         let volume = u32::try_from(volume).unwrap_or(0).min(LOUDEST);
-        on.borrow_mut().change_person(|person| person.volume = volume);
+        on.borrow_mut()
+            .change_person(|person| person.volume = volume);
         save();
     });
     let on = app.clone();
@@ -499,11 +525,15 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     talk.on_name(move |index, typed, cursor| {
         let named = on.borrow_mut().name(index, &typed, cursor as usize);
         let (text, cursor) = named.unwrap_or((typed.into(), cursor as usize));
-        Named { text: text.into(), cursor: cursor as i32 }
+        Named {
+            text: text.into(),
+            cursor: cursor as i32,
+        }
     });
     // (The window may say so while it's being filled: after that.)
     talk.on_show_enough(|slot, enough| {
-        let _ = slint::invoke_from_event_loop(move || with_app(|app| app.show_enough(slot, enough)));
+        let _ =
+            slint::invoke_from_event_loop(move || with_app(|app| app.show_enough(slot, enough)));
     });
     let on = app.clone();
     talk.on_name_nobody(move || on.borrow_mut().name_nobody());
@@ -535,9 +565,14 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
     places.on_watch(move |session| on.borrow_mut().watch(session));
     let on = app.clone();
     places.on_person(move |session, y| {
-        let Ok(session) = u16::try_from(session) else { return };
+        let Ok(session) = u16::try_from(session) else {
+            return;
+        };
         let mut app = on.borrow_mut();
-        let user = app.chat.as_ref().and_then(|chat| chat.rooms.member(SessionId(session)));
+        let user = app
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.rooms.member(SessionId(session)));
         if let Some(user) = user.map(|m| m.user.id) {
             app.show_person(user, false, y, true);
         }
@@ -569,9 +604,15 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
 
     let crowd = window.global::<Crowd>();
     let on = app.clone();
-    crowd.on_open(move |user, y| on.borrow_mut().show_person(UserId(user.into()), true, y, false));
+    crowd.on_open(move |user, y| {
+        on.borrow_mut()
+            .show_person(UserId(user.into()), true, y, false)
+    });
     let on = app.clone();
-    crowd.on_more(move |user, y| on.borrow_mut().show_person(UserId(user.into()), true, y, true));
+    crowd.on_more(move |user, y| {
+        on.borrow_mut()
+            .show_person(UserId(user.into()), true, y, true)
+    });
 
     let tunes = window.global::<Tunes>();
     let on = app.clone();
@@ -610,7 +651,8 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     tunes.on_move(move |from, to| {
         if let (Ok(from), Ok(to)) = (u32::try_from(from), u32::try_from(to)) {
-            on.borrow().tell(ToServer::Control(Control::Move { from, to }));
+            on.borrow()
+                .tell(ToServer::Control(Control::Move { from, to }));
         }
     });
     let on = app.clone();
@@ -621,7 +663,9 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
         let _ = slint::invoke_from_event_loop(move || with_app(|app| app.update_ready(ready)));
     });
     let on = app.clone();
-    window.global::<crate::Updates>().on_install(move || on.borrow().install_update());
+    window
+        .global::<crate::Updates>()
+        .on_install(move || on.borrow().install_update());
 
     files::wire(window, app);
     manage::wire(window, app);
@@ -800,7 +844,11 @@ impl App {
     /// Logs in with what was kept, if the user didn't log out.
     fn resume(&mut self) {
         let address = self.settings.address.clone();
-        let Some(token) = self.settings.token(&address).filter(|_| !address.is_empty()) else {
+        let Some(token) = self
+            .settings
+            .token(&address)
+            .filter(|_| !address.is_empty())
+        else {
             return;
         };
         let known = match self.settings.server(&address) {
@@ -990,7 +1038,10 @@ impl App {
                 layout.set(categories, channels);
                 let now = Instant::now();
                 let since = |(channel, ms): (ChannelId, u64)| {
-                    (channel, now.checked_sub(Duration::from_millis(ms)).unwrap_or(now))
+                    (
+                        channel,
+                        now.checked_sub(Duration::from_millis(ms)).unwrap_or(now),
+                    )
                 };
                 let active = active.into_iter().map(since).collect();
                 self.welcome(Welcome {
@@ -1023,9 +1074,13 @@ impl App {
                 let rooms = self.chat.as_ref().map(|chat| &chat.rooms);
                 let name = |id: SessionId| {
                     let member = rooms.and_then(|rooms| rooms.member(id));
-                    (id, member.map_or_else(|| "Someone".into(), |m| m.user.name.clone()))
+                    (
+                        id,
+                        member.map_or_else(|| "Someone".into(), |m| m.user.name.clone()),
+                    )
                 };
-                self.stage.set_viewers(viewers.into_iter().map(name).collect());
+                self.stage
+                    .set_viewers(viewers.into_iter().map(name).collect());
             }
             Event::Watches(sharer, event) => self.stage.see(sharer, event),
             Event::Fetched(what, content) => self.fetched(what, content),
@@ -1067,9 +1122,10 @@ impl App {
         let window = self.window();
         window.set_busy(true);
         window.set_busy_text(format!("Reconnecting in {wait} s…").into());
-        self.reconnect.start(TimerMode::SingleShot, Duration::from_secs(wait), || {
-            with_app(App::resume);
-        });
+        self.reconnect
+            .start(TimerMode::SingleShot, Duration::from_secs(wait), || {
+                with_app(App::resume);
+            });
     }
 
     /// Shows the user's own picture, and the server's.
@@ -1128,11 +1184,20 @@ impl App {
         };
         let light = window.global::<crate::Theme>().get_light();
         let mut pictures = self.pictures.borrow_mut();
-        let person = |&id: &UserId| Some(chat.people.row(chat.people.get(id)?, &mut pictures, MEMBER, light));
+        let person = |&id: &UserId| {
+            Some(
+                chat.people
+                    .row(chat.people.get(id)?, &mut pictures, MEMBER, light),
+            )
+        };
         let (commands, people): (Vec<_>, Vec<_>) = match &suggested {
             Suggested::Nothing => Default::default(),
-            Suggested::Commands(_, commands) => (commands.iter().map(command).collect(), Vec::new()),
-            Suggested::People(_, people) => (Vec::new(), people.iter().filter_map(person).collect()),
+            Suggested::Commands(_, commands) => {
+                (commands.iter().map(command).collect(), Vec::new())
+            }
+            Suggested::People(_, people) => {
+                (Vec::new(), people.iter().filter_map(person).collect())
+            }
         };
         window.set_suggestions(ModelRc::new(VecModel::from(commands)));
         let talk = window.global::<Talk>();
@@ -1144,18 +1209,24 @@ impl App {
     /// What's typed, and where the cursor is, once the mention there names one of those who are
     /// suggested.
     fn name(&mut self, index: i32, typed: &str, cursor: usize) -> Option<(String, usize)> {
-        self.window().global::<Talk>().set_people(ModelRc::default());
+        self.window()
+            .global::<Talk>()
+            .set_people(ModelRc::default());
         let chat = self.chat.as_mut()?;
         let Suggested::People(at, people) = std::mem::take(&mut chat.suggested) else {
             return None;
         };
-        let name = chat.people.name(*people.get(usize::try_from(index).ok()?)?)?;
+        let name = chat
+            .people
+            .name(*people.get(usize::try_from(index).ok()?)?)?;
         log::with_name(typed, at, cursor, name)
     }
 
     /// The user wants no suggestions for the mention that they type.
     fn name_nobody(&mut self) {
-        self.window().global::<Talk>().set_people(ModelRc::default());
+        self.window()
+            .global::<Talk>()
+            .set_people(ModelRc::default());
         let Some(chat) = &mut self.chat else { return };
         if let Suggested::People(at, _) = std::mem::take(&mut chat.suggested) {
             chat.hushed = Some(at);
@@ -1196,7 +1267,8 @@ impl App {
         let server = server.map_or_else(String::new, |fingerprint| fingerprint.to_string());
         self.settings.keep_token(&entry.address, &welcome.token);
         // (The name they have now: they may have changed it elsewhere.)
-        (self.settings.address, self.settings.name) = (entry.address.clone(), welcome.you.name.clone());
+        (self.settings.address, self.settings.name) =
+            (entry.address.clone(), welcome.you.name.clone());
         window.set_name(welcome.you.name.as_str().into());
         self.save();
 
@@ -1275,7 +1347,11 @@ impl App {
     /// Bots are quieter until the user says otherwise.
     fn level_bots(&mut self) {
         let Some(chat) = &mut self.chat else { return };
-        let bots: Vec<UserId> = chat.people.bots().filter(|bot| !chat.leveled.contains(bot)).collect();
+        let bots: Vec<UserId> = chat
+            .people
+            .bots()
+            .filter(|bot| !chat.leveled.contains(bot))
+            .collect();
         for bot in bots {
             let sound = self.settings.person(&chat.server, bot, true);
             chat.leveled.insert(bot);
@@ -1356,13 +1432,21 @@ impl App {
     /// Whether what was typed is on its way.
     fn post(&mut self, typed: &str) -> bool {
         let window = self.window();
-        let Some(chat) = &mut self.chat else { return false };
-        let Some(channel) = chat.current else { return false };
+        let Some(chat) = &mut self.chat else {
+            return false;
+        };
+        let Some(channel) = chat.current else {
+            return false;
+        };
         if let Some(message) = chat.editing {
             self.finish_edit(message, typed);
             return false;
         }
-        if chat.attachments.iter().any(|a| a.file.is_none() && !a.failed) {
+        if chat
+            .attachments
+            .iter()
+            .any(|a| a.file.is_none() && !a.failed)
+        {
             window.set_notice("Just a moment: the files are still being sent.".into());
             return false;
         }
@@ -1470,7 +1554,12 @@ impl App {
         {
             let tunes = window.global::<Tunes>();
             let seeking = chat.seeking();
-            chat.jukebox.show_playing(&tunes, &mut self.pictures.borrow_mut(), Instant::now(), &seeking);
+            chat.jukebox.show_playing(
+                &tunes,
+                &mut self.pictures.borrow_mut(),
+                Instant::now(),
+                &seeking,
+            );
         }
         // GIFs don't move where nobody sees them, nor while another app is used.
         let seen = window.window().is_visible() && !window.window().is_minimized();
@@ -1534,7 +1623,8 @@ impl App {
         };
         let now = Instant::now();
         let since_entered = |longer: Duration| {
-            chat.entered.is_some_and(|entered| now.duration_since(entered) > longer)
+            chat.entered
+                .is_some_and(|entered| now.duration_since(entered) > longer)
         };
         let state = match (chat.rooms.here(), chat.joining, chat.latency) {
             (None, Some(_), _) => 1,
@@ -1572,8 +1662,17 @@ impl App {
     fn show_crowd(&self) {
         let Some(chat) = &self.chat else { return };
         let light = self.window().global::<crate::Theme>().get_light();
-        let playing = chat.jukebox.playing().map_or(String::new(), |m| m.title.clone());
-        chat.people.show(&chat.rooms, &mut self.pictures.borrow_mut(), light, &playing, &chat.nicknames);
+        let playing = chat
+            .jukebox
+            .playing()
+            .map_or(String::new(), |m| m.title.clone());
+        chat.people.show(
+            &chat.rooms,
+            &mut self.pictures.borrow_mut(),
+            light,
+            &playing,
+            &chat.nicknames,
+        );
     }
 
     /// A newer koeyo was fetched and checked.
@@ -1591,7 +1690,9 @@ impl App {
         let Some(ready) = &self.update else { return };
         match ready.install() {
             Ok(()) => drop(slint::quit_event_loop()),
-            Err(e) => self.window().set_notice(format!("The update can't be installed: {e:#}.").into()),
+            Err(e) => self
+                .window()
+                .set_notice(format!("The update can't be installed: {e:#}.").into()),
         }
     }
 
@@ -1612,7 +1713,12 @@ impl App {
         let Some(chat) = &self.chat else { return };
         let window = self.window();
         let tunes = window.global::<Tunes>();
-        chat.jukebox.show(&tunes, &mut self.pictures.borrow_mut(), Instant::now(), &chat.seeking());
+        chat.jukebox.show(
+            &tunes,
+            &mut self.pictures.borrow_mut(),
+            Instant::now(),
+            &chat.seeking(),
+        );
         let channel = chat.jukebox.channel().and_then(|c| chat.layout.channel(c));
         tunes.set_channel(channel.map_or("", |c| c.name.as_str()).into());
         let words = chat.jukebox.words();
@@ -1636,7 +1742,12 @@ impl App {
         let window = self.window();
         let theme = window.global::<crate::Theme>();
         let (light, accent) = (theme.get_light(), theme.get_accent());
-        let accent = format!("#{:02x}{:02x}{:02x}", accent.red(), accent.green(), accent.blue());
+        let accent = format!(
+            "#{:02x}{:02x}{:02x}",
+            accent.red(),
+            accent.green(),
+            accent.blue()
+        );
         let chat = self.chat.as_mut()?;
         let channel = chat.current?;
         let names = chat.people.names();
@@ -1663,7 +1774,9 @@ impl App {
 
     /// Shows the channel's messages anew.
     fn show_all(&mut self) {
-        let Some((rows, loaded, more)) = self.shown_rows(true) else { return };
+        let Some((rows, loaded, more)) = self.shown_rows(true) else {
+            return;
+        };
         let window = self.window();
         window.set_loaded(loaded);
         window.set_more(more);
@@ -1674,7 +1787,9 @@ impl App {
 
     /// Brings the messages that show up to date, where they changed.
     fn refresh(&mut self) {
-        let Some((rows, _, more)) = self.shown_rows(true) else { return };
+        let Some((rows, _, more)) = self.shown_rows(true) else {
+            return;
+        };
         self.window().set_more(more);
         let Some(chat) = &self.chat else { return };
         let shown = &chat.message_rows;
@@ -1692,7 +1807,9 @@ impl App {
 
     /// Shows that many messages before the others, which stay where they are.
     fn show_older(&mut self, added: usize) {
-        let Some((rows, _, more)) = self.shown_rows(true) else { return };
+        let Some((rows, _, more)) = self.shown_rows(true) else {
+            return;
+        };
         let window = self.window();
         let Some(chat) = &self.chat else { return };
         let shown = &chat.message_rows;
@@ -1850,7 +1967,12 @@ impl App {
                 self.show_music_setup();
                 self.fill_person();
             }
-            ToClient::Edited { channel, message, body, shows } => {
+            ToClient::Edited {
+                channel,
+                message,
+                body,
+                shows,
+            } => {
                 let log = chat.logs.entry(channel).or_default();
                 if log.edited(message, &body, shows) && chat.current == Some(channel) {
                     self.refresh();
@@ -1894,7 +2016,10 @@ impl App {
                 self.show_places();
             }
             ToClient::Disconnected { by } => {
-                self.toast(&format!("{} disconnected you from the voice channel.", by.name));
+                self.toast(&format!(
+                    "{} disconnected you from the voice channel.",
+                    by.name
+                ));
             }
             ToClient::NotDone(why) => {
                 if why == Refusal::CannotControl {
@@ -1915,7 +2040,9 @@ impl App {
                 channels,
             } => {
                 chat.layout.set(categories, channels);
-                let gone = chat.current.is_none_or(|c| chat.layout.channel(c).is_none());
+                let gone = chat
+                    .current
+                    .is_none_or(|c| chat.layout.channel(c).is_none());
                 let first = chat.layout.first_text();
                 if gone && let Some(first) = first {
                     self.pick(first);
@@ -1954,7 +2081,10 @@ impl App {
             ToClient::Deleted { channel, message } => {
                 let log = chat.logs.entry(channel).or_default();
                 if log.deleted(message) && chat.current == Some(channel) {
-                    let row = chat.message_rows.iter().position(|row| row.id == message.0 as i32);
+                    let row = chat
+                        .message_rows
+                        .iter()
+                        .position(|row| row.id == message.0 as i32);
                     if let Some(row) = row {
                         chat.message_rows.remove(row);
                     }
@@ -2069,7 +2199,12 @@ mod tests {
             takes: None,
             about: String::new(),
         };
-        let commands = [command("play"), command("playnext"), command("pause"), command("skip")];
+        let commands = [
+            command("play"),
+            command("playnext"),
+            command("pause"),
+            command("skip"),
+        ];
         let suggested = |typed| suggestions(&commands, typed);
         assert_eq!(suggested("/"), ("/".into(), vec![0, 1, 2, 3]));
         assert_eq!(suggested("/PL"), ("/".into(), vec![0, 1]));

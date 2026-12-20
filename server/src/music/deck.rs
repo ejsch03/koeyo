@@ -129,7 +129,11 @@ impl Deck {
     /// Adds songs at the end, or after the one that plays, as queued by someone.
     pub fn add(&mut self, songs: Vec<Song>, next: bool, by: Option<UserId>) -> Added {
         // (What's to be skipped plays no more.)
-        let at = if next { (1 + self.skips).min(self.queue.len()) } else { self.queue.len() };
+        let at = if next {
+            (1 + self.skips).min(self.queue.len())
+        } else {
+            self.queue.len()
+        };
         let count = songs.len();
         let entries = songs.into_iter().map(|song| Entry {
             song,
@@ -306,10 +310,15 @@ impl Deck {
     /// The next 10 ms: what to send, and what happened. `heard` is whether anyone is there.
     pub fn frame(&mut self, library: &dyn Library, heard: bool) -> (Option<Packet>, Vec<Event>) {
         let mut events = Vec::new();
-        let quiet = self.paused || self.skips > 0 || self.leaving || !heard || self.seeking.is_some();
+        let quiet =
+            self.paused || self.skips > 0 || self.leaving || !heard || self.seeking.is_some();
         let before = self.level;
         if quiet {
-            let fade = if self.seeking.is_some() { SEEK_FADE } else { FADE };
+            let fade = if self.seeking.is_some() {
+                SEEK_FADE
+            } else {
+                FADE
+            };
             self.level = (self.level - 1.0 / fade).max(0.0);
         }
         if quiet && before == 0.0 {
@@ -357,7 +366,12 @@ impl Deck {
     }
 
     /// Reads what's next of what plays. Returns how much.
-    fn read(&mut self, input: &mut [Sample; IN], library: &dyn Library, events: &mut Vec<Event>) -> usize {
+    fn read(
+        &mut self,
+        input: &mut [Sample; IN],
+        library: &dyn Library,
+        events: &mut Vec<Event>,
+    ) -> usize {
         if self.gap > 0 {
             self.gap -= 1;
             self.load(1, library);
@@ -395,7 +409,11 @@ impl Deck {
                 }
             }
             self.start();
-            self.gap = if entry.heard && !self.queue.is_empty() { GAP } else { 0 };
+            self.gap = if entry.heard && !self.queue.is_empty() {
+                GAP
+            } else {
+                0
+            };
             return read;
         }
         // It ran dry, or it's still loading.
@@ -489,7 +507,10 @@ mod tests {
         let (mut deck, tones) = (Deck::new(), Tones::default());
         let added = deck.add(vec![song("2"), song("1")], false, None);
         assert_eq!(added, Added { at: 0, after: 0 });
-        assert_eq!(deck.add(vec![song("3")], true, None), Added { at: 1, after: 1 });
+        assert_eq!(
+            deck.add(vec![song("3")], true, None),
+            Added { at: 1, after: 1 }
+        );
         assert_eq!(titles(&deck), ["2", "3", "1"]);
         let (loud, events) = play(&mut deck, &tones, 1000);
         assert!(events.is_empty() && titles(&deck).is_empty(), "{events:?}");
@@ -535,7 +556,15 @@ mod tests {
         deck.add(broken, false, None);
         let (_, events) = play(&mut deck, &tones, (LOAD_FOR as usize + 10) * 3);
         let failed = Event::Failed(song("broken"));
-        assert_eq!(events, [failed, Event::Failed(song("broken")), Event::Failed(song("broken")), Event::GaveUp]);
+        assert_eq!(
+            events,
+            [
+                failed,
+                Event::Failed(song("broken")),
+                Event::Failed(song("broken")),
+                Event::GaveUp
+            ]
+        );
         assert!(deck.is_paused() && deck.queue.len() == 1);
     }
 
@@ -617,10 +646,16 @@ mod tests {
         // (These load at once.)
         let (loud, _) = play(&mut deck, &tones, 6);
         assert_eq!(loud, 0);
-        assert_eq!(tones.from.lock().unwrap().last(), Some(&Duration::from_secs(3)));
+        assert_eq!(
+            tones.from.lock().unwrap().last(),
+            Some(&Duration::from_secs(3))
+        );
         // Two seconds were left of it.
         let (loud, _) = play(&mut deck, &tones, 190);
-        assert!(!deck.is_loading() && loud > 150 && deck.played() > Duration::from_millis(4500), "{loud}");
+        assert!(
+            !deck.is_loading() && loud > 150 && deck.played() > Duration::from_millis(4500),
+            "{loud}"
+        );
         play(&mut deck, &tones, 20);
         assert_eq!((titles(&deck), deck.by()), (vec!["1"], Some(UserId(8))));
     }
@@ -635,7 +670,10 @@ mod tests {
         assert_eq!(deck.seek(Duration::from_secs(2)).unwrap().title, "4");
         assert_eq!(deck.played(), Duration::from_secs(2));
         play(&mut deck, &tones, 300);
-        assert_eq!(tones.from.lock().unwrap().last(), Some(&Duration::from_secs(2)));
+        assert_eq!(
+            tones.from.lock().unwrap().last(),
+            Some(&Duration::from_secs(2))
+        );
         assert!(titles(&deck).is_empty());
         // Nothing to move about in.
         assert!(deck.seek(Duration::from_secs(1)).is_none());

@@ -136,7 +136,9 @@ impl MusicLink {
                     return Err(Sorry("The link converter doesn't take my key.".into()));
                 }
                 // A definite answer about this link.
-                StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY => {
+                StatusCode::BAD_REQUEST
+                | StatusCode::NOT_FOUND
+                | StatusCode::UNPROCESSABLE_ENTITY => {
                     let why = error.unwrap_or_else(|| "That link isn't on Spotify.".into());
                     return Ok(Err(why));
                 }
@@ -200,7 +202,10 @@ mod tests {
             assert_eq!(musiclink.to_spotify(APPLE).await.unwrap(), SPOTIFY);
         }
         for _ in 0..2 {
-            let sorry = musiclink.to_spotify("https://tidal.com/x").await.unwrap_err();
+            let sorry = musiclink
+                .to_spotify("https://tidal.com/x")
+                .await
+                .unwrap_err();
             assert_eq!(sorry.0, "Not there.");
         }
         assert_eq!(hits.load(Ordering::SeqCst), 2);

@@ -131,8 +131,8 @@ fn parse_path(path: &str) -> Result<SpotifyUri, Sorry> {
         return Err(Sorry(format!("`{path}` doesn't name anything playable.")));
     };
 
-    let spotify_id = SpotifyId::from_base62(id)
-        .map_err(|_| Sorry(format!("`{id}` isn't a Spotify id.")))?;
+    let spotify_id =
+        SpotifyId::from_base62(id).map_err(|_| Sorry(format!("`{id}` isn't a Spotify id.")))?;
 
     Ok(match *kind {
         "track" => SpotifyUri::Track { id: spotify_id },

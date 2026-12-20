@@ -122,7 +122,9 @@ pub struct User {
 }
 
 /// What a user may do besides talking. Each may do what those before it may.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub enum Role {
     #[default]
     Member,
@@ -228,7 +230,10 @@ pub enum Control {
     /// Plays what plays from so far into it, in milliseconds: only for whoever queued it.
     Seek(u32),
     /// Moves a song in the queue from one place to another: 1 is the next one.
-    Move { from: u32, to: u32 },
+    Move {
+        from: u32,
+        to: u32,
+    },
 }
 
 /// Someone in a voice channel.
@@ -504,7 +509,10 @@ pub enum ToServer {
     /// For the owner: changes the bot's picture, or removes it.
     SetBotPicture(Option<Vec<u8>>),
     /// For the owner: makes someone an admin, or not anymore.
-    SetAdmin { user: UserId, admin: bool },
+    SetAdmin {
+        user: UserId,
+        admin: bool,
+    },
     /// For admins: takes someone out of their voice channel, the bot too. Not the owner.
     Disconnect(SessionId),
     /// For admins: makes a category, last of them all.
@@ -531,7 +539,10 @@ pub enum ToServer {
     /// Asks what's in an album or a playlist, or an artist's albums.
     Browse(String),
     /// Has the bot play something, after what's queued or next.
-    Enqueue { uri: String, next: bool },
+    Enqueue {
+        uri: String,
+        next: bool,
+    },
     Control(Control),
     /// Puts an emoji under a message, or takes it away.
     React {
@@ -550,7 +561,10 @@ pub enum ToServer {
         reply: Option<MessageId>,
     },
     /// For the owner: renames a bot.
-    RenameBot { bot: UserId, name: String },
+    RenameBot {
+        bot: UserId,
+        name: String,
+    },
     /// This client can control what others share, and understands what [`ToClient`] has from
     /// [`ToClient::Lent`] on. (Older ones don't say so, and aren't told any of it.)
     CanControl,
@@ -559,14 +573,20 @@ pub enum ToServer {
     /// with their watching, and when something else is shared.
     Lend(Option<(SessionId, Loan)>),
     /// Changes what one of the user's own messages says.
-    Edit { message: MessageId, body: String },
+    Edit {
+        message: MessageId,
+        body: String,
+    },
     /// Gives the user another name.
     Rename(String),
     /// For the owner: takes someone off the server. They have to sign up again to come back, with
     /// the name and password they had.
     Kick(UserId),
     /// For the owner: takes someone off the server for good. Or lets them sign up again.
-    Ban { user: UserId, banned: bool },
+    Ban {
+        user: UserId,
+        banned: bool,
+    },
     /// For the owner: asks who's banned.
     GetBans,
     /// For admins: sets up what the bot plays music with.
@@ -669,7 +689,10 @@ pub enum ToClient {
     /// Someone connected, or isn't connected anymore: their first or last client.
     Online { user: UserId, online: bool },
     /// People are in a voice channel since this many milliseconds, or none are anymore.
-    Active { channel: ChannelId, for_ms: Option<u64> },
+    Active {
+        channel: ChannelId,
+        for_ms: Option<u64>,
+    },
     /// Someone took this client out of its voice channel.
     Disconnected { by: User },
     /// What this client asked for wasn't done.
@@ -861,7 +884,9 @@ pub fn check_emoji(emoji: &str) -> bool {
     let wordy = |c: char| c.is_alphanumeric() && !matches!(c, '©' | '®');
     !emoji.is_empty()
         && emoji.len() <= MAX_EMOJI
-        && !emoji.chars().any(|c| c.is_whitespace() || c.is_control() || (c.is_ascii() && wordy(c)))
+        && !emoji
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || (c.is_ascii() && wordy(c)))
 }
 
 /// The title to show for what's shared: one short line.
@@ -905,23 +930,33 @@ mod tests {
         assert_eq!(clean_server_name("  The\n Den "), Some("The Den".into()));
         assert_eq!(clean_server_name(" \t\0"), None);
         let long = format!("{} b", "a".repeat(MAX_SERVER_NAME - 1));
-        assert_eq!(clean_server_name(&long), Some("a".repeat(MAX_SERVER_NAME - 1)));
+        assert_eq!(
+            clean_server_name(&long),
+            Some("a".repeat(MAX_SERVER_NAME - 1))
+        );
     }
 
     #[test]
     fn file_names_stay_names() {
-        assert_eq!(clean_file_name("C:\\Users\\zoe\\Desktop\\cat.png"), "cat.png");
+        assert_eq!(
+            clean_file_name("C:\\Users\\zoe\\Desktop\\cat.png"),
+            "cat.png"
+        );
         assert_eq!(clean_file_name("../../etc/passwd"), "passwd");
         assert_eq!(clean_file_name("  .hidden. "), "hidden");
         assert_eq!(clean_file_name("a<b>:c?.txt"), "abc.txt");
         assert_eq!(clean_file_name(""), "file");
         assert_eq!(clean_file_name("..."), "file");
-        assert_eq!(clean_file_name(&"x".repeat(500)).chars().count(), MAX_FILE_NAME);
+        assert_eq!(
+            clean_file_name(&"x".repeat(500)).chars().count(),
+            MAX_FILE_NAME
+        );
     }
 
     #[test]
     fn emoji_are_not_words() {
-        for emoji in ["👍", "❤️", "😂", "🏳️‍🌈", "👍🏽", "©", "#️⃣", "🇫🇷"] {
+        for emoji in ["👍", "❤️", "😂", "🏳️‍🌈", "👍🏽", "©", "#️⃣", "🇫🇷"]
+        {
             assert!(check_emoji(emoji), "{emoji}");
         }
         for not in ["", "lol", "a", "1", "👍 👍", "\n", &"😂".repeat(11)] {
@@ -944,7 +979,11 @@ mod tests {
 
     #[test]
     fn pictures() {
-        for start in [&b"\xff\xd8\xff\xe0"[..], b"\x89PNG\r\n\x1a\n", b"RIFF\0\0\0\0WEBPVP8 "] {
+        for start in [
+            &b"\xff\xd8\xff\xe0"[..],
+            b"\x89PNG\r\n\x1a\n",
+            b"RIFF\0\0\0\0WEBPVP8 ",
+        ] {
             let mut picture = start.to_vec();
             assert_eq!(check_picture(&picture), Ok(()));
             picture.resize(MAX_PICTURE + 1, 0);

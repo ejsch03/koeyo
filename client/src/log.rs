@@ -113,7 +113,12 @@ impl Log {
             message.body = body.to_owned();
             here = true;
         }
-        for reply in self.messages.values_mut().filter_map(|m| m.reply.as_mut()).filter(|r| r.id == id) {
+        for reply in self
+            .messages
+            .values_mut()
+            .filter_map(|m| m.reply.as_mut())
+            .filter(|r| r.id == id)
+        {
             reply.snippet = snippet(body);
             here = true;
         }
@@ -155,13 +160,18 @@ impl Log {
 
     /// One of the files that came with the messages.
     pub fn file(&self, id: koeyo_common::proto::FileId) -> Option<&koeyo_common::proto::File> {
-        self.messages.values().flat_map(|m| &m.files).find(|f| f.id == id)
+        self.messages
+            .values()
+            .flat_map(|m| &m.files)
+            .find(|f| f.id == id)
     }
 
     pub fn rows(&self, shown: &mut Shown) -> Vec<MessageRow> {
         let before = [None].into_iter().chain(self.messages.values().map(Some));
         let messages = self.messages.values().zip(before);
-        messages.map(|(m, before)| self.row(m, before, shown)).collect()
+        messages
+            .map(|(m, before)| self.row(m, before, shown))
+            .collect()
     }
 
     /// The last of [`Log::rows`].
@@ -229,7 +239,11 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
         edited: false,
         can_edit: mine && card.is_none(),
         mentions: spans(&message.body, &named),
-        bare: if named.is_empty() { StyledText::default() } else { markdown(&message.body) },
+        bare: if named.is_empty() {
+            StyledText::default()
+        } else {
+            markdown(&message.body)
+        },
         id: message.id.0 as i32,
         author: message.author.name.as_str().into(),
         initial,
@@ -245,7 +259,8 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
         has_text: !message.body.is_empty() && message.card.is_none(),
         can_delete: mine || shown.admin,
         for_me: !mine
-            && (replied.is_some_and(|r| r.id == shown.me.id) || mentions(&message.body, &shown.me.name)),
+            && (replied.is_some_and(|r| r.id == shown.me.id)
+                || mentions(&message.body, &shown.me.name)),
         reply: reply.is_some(),
         reply_author: replied.map_or("", |r| r.name.as_str()).into(),
         reply_initial,
@@ -256,7 +271,9 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
         asked_command: asked.map_or("", |a| a.command.as_str()).into(),
         asked_initial,
         asked_color: readable(asked_color, shown.light),
-        asked_picture: shown.pictures.image(asked.and_then(|a| a.by.picture), SMALL),
+        asked_picture: shown
+            .pictures
+            .image(asked.and_then(|a| a.by.picture), SMALL),
         card: card.is_some(),
         card_tone: card.map_or(0, |c| match c.tone {
             Tone::Plain => 0,
@@ -277,7 +294,13 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
             true => Vec::new(),
             false => message.files.iter().map(|f| file_row(f, shown)).collect(),
         }),
-        reactions: model(message.reactions.iter().map(|r| reaction_row(r, shown)).collect()),
+        reactions: model(
+            message
+                .reactions
+                .iter()
+                .map(|r| reaction_row(r, shown))
+                .collect(),
+        ),
     }
 }
 
@@ -298,13 +321,16 @@ fn markdown(text: &str) -> StyledText {
 fn styled(body: &str, named: &[Range<usize>], shown: &Shown) -> StyledText {
     match named {
         [] => markdown(body),
-        _ => StyledText::from_markdown(&marked(body, named, &shown.accent)).unwrap_or_else(|_| markdown(body)),
+        _ => StyledText::from_markdown(&marked(body, named, &shown.accent))
+            .unwrap_or_else(|_| markdown(body)),
     }
 }
 
 /// The body with each mention in this color.
 fn marked(body: &str, named: &[Range<usize>], color: &str) -> String {
-    with_each(body, named, |name| format!("<font color=\"{color}\">{name}</font>"))
+    with_each(body, named, |name| {
+        format!("<font color=\"{color}\">{name}</font>")
+    })
 }
 
 /// The body with something else for each mention.
@@ -329,17 +355,28 @@ fn spans(body: &str, named: &[Range<usize>]) -> ModelRc<Span> {
     let told = with_each(body, named, |name| format!("@{HERE}{}", &name[1..]));
     let told = markdown(&told);
     let told = i_slint_core::styled_text::get_raw_text(&told);
-    let here = told.match_indices(['@', HERE]).filter(|(_, c)| c.starts_with(HERE)).map(|(at, _)| at);
+    let here = told
+        .match_indices(['@', HERE])
+        .filter(|(_, c)| c.starts_with(HERE))
+        .map(|(at, _)| at);
     let span = |(i, (at, name)): (usize, (usize, &Range<usize>))| {
         let from = at - '@'.len_utf8() - i * HERE.len_utf8();
-        Span { from: from as i32, to: (from + name.len()) as i32 }
+        Span {
+            from: from as i32,
+            to: (from + name.len()) as i32,
+        }
     };
-    ModelRc::new(VecModel::from(here.zip(named).enumerate().map(span).collect::<Vec<_>>()))
+    ModelRc::new(VecModel::from(
+        here.zip(named).enumerate().map(span).collect::<Vec<_>>(),
+    ))
 }
 
 /// Where mentions are in what's being typed.
 pub fn typed_spans(typed: &str, names: &HashMap<UserId, String>) -> Vec<Span> {
-    let span = |at: Range<usize>| Span { from: at.start as i32, to: at.end as i32 };
+    let span = |at: Range<usize>| Span {
+        from: at.start as i32,
+        to: at.end as i32,
+    };
     mentioned(typed, names).into_iter().map(span).collect()
 }
 
@@ -363,8 +400,13 @@ fn mentioned(body: &str, names: &HashMap<UserId, String>) -> Vec<Range<usize>> {
             '@' if !code && depth <= 0 && may_mention(before) => {
                 let after = &body[at + 1..];
                 let named = names.iter().find(|name| {
-                    let same = after.get(..name.len()).is_some_and(|it| it.eq_ignore_ascii_case(name));
-                    same && after[name.len()..].chars().next().is_none_or(|n| !n.is_alphanumeric() && n != '_')
+                    let same = after
+                        .get(..name.len())
+                        .is_some_and(|it| it.eq_ignore_ascii_case(name));
+                    same && after[name.len()..]
+                        .chars()
+                        .next()
+                        .is_none_or(|n| !n.is_alphanumeric() && n != '_')
                 });
                 if let Some(name) = named {
                     let end = at + 1 + name.len();
@@ -391,10 +433,16 @@ fn may_mention(before: Option<char>) -> bool {
 pub fn naming(typed: &str, cursor: usize) -> Option<(usize, &str)> {
     let (before, after) = typed.split_at_checked(cursor)?;
     // (In the middle of a word, it isn't known what's meant.)
-    if after.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_') {
+    if after
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    {
         return None;
     }
-    let name = before.rsplit(|c: char| !c.is_alphanumeric() && !"._-".contains(c)).next()?;
+    let name = before
+        .rsplit(|c: char| !c.is_alphanumeric() && !"._-".contains(c))
+        .next()?;
     let start = before[..before.len() - name.len()].strip_suffix('@')?;
     let code = start.matches('`').count() % 2 == 1;
     (!code && may_mention(start.chars().next_back())).then_some((start.len(), name))
@@ -427,7 +475,10 @@ fn file_row(file: &koeyo_common::proto::File, shown: &mut Shown) -> FileRow {
     let (image, slot, width, height) = match file.image {
         Some((w, h)) => {
             let (lw, lh) = media::shown_size(w, h, media::MOST_SHOWN);
-            let physical = ((lw * shown.scale).round() as u32, (lh * shown.scale).round() as u32);
+            let physical = (
+                (lw * shown.scale).round() as u32,
+                (lh * shown.scale).round() as u32,
+            );
             let slot = shown.media.slot(Key::File(file.id), physical);
             (true, slot as i32, lw, lh)
         }
@@ -448,7 +499,11 @@ fn reaction_row(reaction: &Reaction, shown: &Shown) -> ReactionRow {
     let mine = reaction.by.contains(&shown.me.id);
     let name = |id: &UserId| match *id == shown.me.id {
         true => "You".to_owned(),
-        false => shown.names.get(id).cloned().unwrap_or_else(|| "Someone".into()),
+        false => shown
+            .names
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| "Someone".into()),
     };
     let names: Vec<String> = reaction.by.iter().take(3).map(name).collect();
     let others = reaction.by.len().saturating_sub(names.len());
@@ -456,7 +511,11 @@ fn reaction_row(reaction: &Reaction, shown: &Shown) -> ReactionRow {
         ([], _) => "Nobody".to_owned(),
         ([one], 0) => one.clone(),
         ([one, two], 0) => format!("{one} and {two}"),
-        (some, 0) => format!("{} and {}", some[..some.len() - 1].join(", "), some[some.len() - 1]),
+        (some, 0) => format!(
+            "{} and {}",
+            some[..some.len() - 1].join(", "),
+            some[some.len() - 1]
+        ),
         (some, 1) => format!("{} and 1 other", some.join(", ")),
         (some, n) => format!("{} and {n} others", some.join(", ")),
     };
@@ -494,7 +553,11 @@ fn quote(reply: &koeyo_common::proto::Reply) -> String {
     if reply.author.is_none() {
         return "The message was deleted.".into();
     }
-    let text: String = reply.snippet.chars().filter(|c| !matches!(c, '*' | '`' | '~')).collect();
+    let text: String = reply
+        .snippet
+        .chars()
+        .filter(|c| !matches!(c, '*' | '`' | '~'))
+        .collect();
     let words: Vec<_> = text.split_whitespace().collect();
     match words.is_empty() {
         true => "A file".into(),
@@ -530,10 +593,16 @@ fn when(ms: i64, today: Date) -> When {
     let date = here.date();
     let said = match date {
         _ if date == today => format!("Today at {clock}"),
-        _ if today.yesterday().is_ok_and(|yesterday| yesterday == date) => format!("Yesterday at {clock}"),
+        _ if today.yesterday().is_ok_and(|yesterday| yesterday == date) => {
+            format!("Yesterday at {clock}")
+        }
         _ => format!("{} {clock}", here.strftime("%m/%d/%Y")),
     };
-    When { day: here.strftime("%B %-d, %Y").to_string(), said, clock }
+    When {
+        day: here.strftime("%B %-d, %Y").to_string(),
+        said,
+        clock,
+    }
 }
 
 #[cfg(test)]
@@ -636,10 +705,15 @@ mod tests {
         assert_eq!(first, [true, false, true, true, true]);
         let days: Vec<_> = rows.iter().map(|r| !r.day.is_empty()).collect();
         assert_eq!(days, [true, false, false, false, true]);
-        let said: Vec<_> = [0, 4].map(|at| (rows[at].time.to_string(), rows[at].clock.to_string())).into();
+        let said: Vec<_> = [0, 4]
+            .map(|at| (rows[at].time.to_string(), rows[at].clock.to_string()))
+            .into();
         assert_eq!(said[0], ("Today at 12:00 PM".into(), "12:00 PM".into()));
         assert_eq!(said[1].0, "12/17/2026 12:00 PM");
-        assert_eq!((rows[0].initial.as_str(), rows[0].day.as_str()), ("Z", "December 15, 2026"));
+        assert_eq!(
+            (rows[0].initial.as_str(), rows[0].day.as_str()),
+            ("Z", "December 15, 2026")
+        );
         let deletable: Vec<_> = rows.iter().map(|r| r.can_delete).collect();
         assert_eq!(deletable, [true, true, false, false, false]);
     }
@@ -664,7 +738,10 @@ mod tests {
         let rows = rows(&log, &me);
         let row = &rows[1];
         assert!(row.reply && row.first && row.for_me);
-        assert_eq!((row.reply_author.as_str(), row.reply_text.as_str()), ("zoë", "1"));
+        assert_eq!(
+            (row.reply_author.as_str(), row.reply_text.as_str()),
+            ("zoë", "1")
+        );
         let reaction = slint::Model::row_data(&row.reactions, 0).unwrap();
         assert_eq!((reaction.count, reaction.mine), (2, true));
         assert_eq!(reaction.who, "You and max reacted with 👍");
@@ -675,9 +752,15 @@ mod tests {
         let mut log = Log::default();
         let me = user(1, "zoë");
         let mut answer = message(1, 2, 0);
-        answer.author = User { bot: true, ..user(2, "kun-bot") };
+        answer.author = User {
+            bot: true,
+            ..user(2, "kun-bot")
+        };
         answer.body = "Paused.".into();
-        answer.card = Some(Card { lines: vec!["Paused.".into()], ..Card::default() });
+        answer.card = Some(Card {
+            lines: vec!["Paused.".into()],
+            ..Card::default()
+        });
         log.posted(answer);
         let row = &rows(&log, &me)[0];
         // (Its words stay in the message, for replies to it.)
@@ -696,10 +779,25 @@ mod tests {
 
     #[test]
     fn names_are_completed_where_the_cursor_is() {
-        for (typed, at, name) in [("@", 0, ""), ("hi @Zo", 3, "Zo"), ("(@a.b-", 1, "a.b-"), ("é\n@ë", 3, "ë"), ("`x` @z", 4, "z")] {
+        for (typed, at, name) in [
+            ("@", 0, ""),
+            ("hi @Zo", 3, "Zo"),
+            ("(@a.b-", 1, "a.b-"),
+            ("é\n@ë", 3, "ë"),
+            ("`x` @z", 4, "z"),
+        ] {
             assert_eq!(naming(typed, typed.len()), Some((at, name)), "{typed}");
         }
-        for nobody in ["", "hi", "me@zoe", "@zoe ", "@zoe,", "`@zoe", "```\n@zoe", "https://x.y/@zoe"] {
+        for nobody in [
+            "",
+            "hi",
+            "me@zoe",
+            "@zoe ",
+            "@zoe,",
+            "`@zoe",
+            "```\n@zoe",
+            "https://x.y/@zoe",
+        ] {
             assert_eq!(naming(nobody, nobody.len()), None, "{nobody}");
         }
         // With more after the cursor; not within a word, nor within a character.
@@ -717,20 +815,40 @@ mod tests {
 
     #[test]
     fn mentioned_names_stand_out() {
-        let names = HashMap::from([(UserId(1), "Zoe".to_owned()), (UserId(2), "Zoe.b".to_owned())]);
+        let names = HashMap::from([
+            (UserId(1), "Zoe".to_owned()),
+            (UserId(2), "Zoe.b".to_owned()),
+        ]);
         let mark = |body| {
             let named = mentioned(body, &names);
             (!named.is_empty()).then(|| marked(body, &named, "#123456"))
         };
         let zoe = |name: &str| format!("<font color=\"#123456\">@{name}</font>");
         assert_eq!(mark("hi @zoe!"), Some(format!("hi {}!", zoe("zoe"))));
-        assert_eq!(mark("@Zoe.b and @Zoe."), Some(format!("{} and {}.", zoe("Zoe.b"), zoe("Zoe"))));
-        for nobody in ["mail me@zoe.com", "`@Zoe`", "[@Zoe](https://x.y/@Zoe)", "@Zoey", "@max", "no one"] {
+        assert_eq!(
+            mark("@Zoe.b and @Zoe."),
+            Some(format!("{} and {}.", zoe("Zoe.b"), zoe("Zoe")))
+        );
+        for nobody in [
+            "mail me@zoe.com",
+            "`@Zoe`",
+            "[@Zoe](https://x.y/@Zoe)",
+            "@Zoey",
+            "@max",
+            "no one",
+        ] {
             assert_eq!(mark(nobody), None, "{nobody}");
         }
         // What's marked is still Markdown that shows, also when it was bold already.
-        for body in ["hi @Zoe", "**@Zoe**", "*hey @Zoe*, `code` and [a link](https://x.y)"] {
-            assert!(StyledText::from_markdown(&mark(body).unwrap()).is_ok(), "{body}");
+        for body in [
+            "hi @Zoe",
+            "**@Zoe**",
+            "*hey @Zoe*, `code` and [a link](https://x.y)",
+        ] {
+            assert!(
+                StyledText::from_markdown(&mark(body).unwrap()).is_ok(),
+                "{body}"
+            );
         }
         // Where they are once it shows.
         let shown = |body: &str| {
@@ -740,7 +858,10 @@ mod tests {
             let span = |span: Span| text[span.from as usize..span.to as usize].to_owned();
             slint::Model::iter(&spans).map(span).collect::<Vec<_>>()
         };
-        assert_eq!(shown("**hé** *@Zoe*, `code` and\n\n@zoe.b: @ZOE."), ["@Zoe", "@zoe.b", "@ZOE"]);
+        assert_eq!(
+            shown("**hé** *@Zoe*, `code` and\n\n@zoe.b: @ZOE."),
+            ["@Zoe", "@zoe.b", "@ZOE"]
+        );
         assert_eq!(shown("no @one"), [""; 0]);
     }
 
@@ -751,7 +872,11 @@ mod tests {
         log.posted(message(1, 1, 0));
         let mut answer = message(2, 2, 1000);
         answer.author = user(2, "max");
-        answer.reply = Some(Reply { id: MessageId(1), author: Some(me.clone()), snippet: "1".into() });
+        answer.reply = Some(Reply {
+            id: MessageId(1),
+            author: Some(me.clone()),
+            snippet: "1".into(),
+        });
         log.posted(answer);
         assert!(log.edited(MessageId(1), "one", false));
         let shown = rows(&log, &me);

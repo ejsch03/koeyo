@@ -1,19 +1,20 @@
 [package]
 name = "koeyo-client"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 # Updates: what the website signs, and the installer it names, over HTTPS.
 aws-lc-rs = "1.20.0"
 bytes = { workspace = true }
 cpal = "0.18.2"
 dirs = "7.0.0"
 fast_image_resize = "6.2.0"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 # Where mentions are in a message, which slint itself doesn't tell. (Of the version that slint has.)
 i-slint-core = { version = "=1.19.1", default-features = false }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 jiff = "1.1.1"
 koeyo-common = { workspace = true }
 koeyo-screen = { workspace = true }
@@ -39,7 +40,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 webpki-roots = "1.0.12"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
-arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
 
 [build-dependencies]
 # The icon that Windows shows for the program.

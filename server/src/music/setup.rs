@@ -9,7 +9,9 @@ use super::{
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use koeyo_common::proto::{MusicSetup, SPOTIFY_PAGES, SPOTIFY_RETURNS};
-use librespot_core::{Session, SessionConfig, authentication::Credentials, cache::Cache, error::ErrorKind};
+use librespot_core::{
+    Session, SessionConfig, authentication::Credentials, cache::Cache, error::ErrorKind,
+};
 use sha2::{Digest, Sha256};
 use std::{
     fs, io,
@@ -97,12 +99,17 @@ impl LogIn {
             ("state", &state),
         ];
         let asked = asked.map(|(name, value)| format!("{name}={}", super::web::url_encode(value)));
-        (Self { verifier }, format!("{SPOTIFY_PAGES}{}", asked.join("&")))
+        (
+            Self { verifier },
+            format!("{SPOTIFY_PAGES}{}", asked.join("&")),
+        )
     }
 
     /// What librespot logs in with, for the code that the page gave.
     async fn token(self, code: &str) -> Result<String> {
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()?;
         let client = SessionConfig::default().client_id;
         let asked = [
             ("grant_type", "authorization_code"),
@@ -111,9 +118,16 @@ impl LogIn {
             ("code", code),
             ("code_verifier", &self.verifier),
         ];
-        let answer = http.post("https://accounts.spotify.com/api/token").form(&asked).send().await?;
+        let answer = http
+            .post("https://accounts.spotify.com/api/token")
+            .form(&asked)
+            .send()
+            .await?;
         let answer = json(answer.error_for_status()?).await?;
-        Ok(answer["access_token"].as_str().context("there's no token")?.to_owned())
+        Ok(answer["access_token"]
+            .as_str()
+            .context("there's no token")?
+            .to_owned())
     }
 }
 
@@ -121,7 +135,10 @@ impl Spotify {
     /// What there is to play music with.
     pub fn has(&self) -> MusicSetup {
         MusicSetup {
-            account: matches!(*self.0.account.read().unwrap(), Account::Untried | Account::Works),
+            account: matches!(
+                *self.0.account.read().unwrap(),
+                Account::Untried | Account::Works
+            ),
             app: self.0.web.read().unwrap().is_some(),
         }
     }
@@ -129,7 +146,9 @@ impl Spotify {
     /// Tells those who want to know if that changed.
     pub(super) fn look(&self) {
         let has = self.has();
-        self.0.has.send_if_modified(|told| std::mem::replace(told, has) != has);
+        self.0
+            .has
+            .send_if_modified(|told| std::mem::replace(told, has) != has);
     }
 
     pub(super) fn set_account(&self, account: Account) {
@@ -148,16 +167,25 @@ impl Spotify {
         let new = self.0.folder.join("new");
         let failed = |e: io::Error| {
             tracing::error!("can't keep the bot's Spotify account: {e}");
-            String::from("The server can't keep the account: there's something wrong with its data folder.")
+            String::from(
+                "The server can't keep the account: there's something wrong with its data folder.",
+            )
         };
         let _ = fs::remove_dir_all(&new);
-        fs::create_dir(&new).and_then(|()| keep_private(&new, 0o700)).map_err(failed)?;
-        let tried = self.try_account(&new, Some(&token)).await.map_err(Failed::why);
+        fs::create_dir(&new)
+            .and_then(|()| keep_private(&new, 0o700))
+            .map_err(failed)?;
+        let tried = self
+            .try_account(&new, Some(&token))
+            .await
+            .map_err(Failed::why);
         let kept = match tried {
             Ok(()) => {
                 let mut session = self.0.session.lock().await;
                 let (from, to) = (new.join(CREDENTIALS), self.0.folder.join(CREDENTIALS));
-                let kept = keep_private(&from, 0o600).and_then(|()| fs::rename(from, to)).map_err(failed);
+                let kept = keep_private(&from, 0o600)
+                    .and_then(|()| fs::rename(from, to))
+                    .map_err(failed);
                 if kept.is_ok() {
                     if let Some(old) = session.take() {
                         old.shutdown();
@@ -177,21 +205,28 @@ impl Spotify {
     pub async fn set_app(&self, id: &str, secret: &str) -> Result<(), String> {
         let _turn = self.0.changing.lock().await;
         let (id, secret) = (id.trim(), secret.trim());
-        let fine = |key: &str| (1..=MAX_KEY).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric());
+        let fine = |key: &str| {
+            (1..=MAX_KEY).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_alphanumeric())
+        };
         if !fine(id) || !fine(secret) {
             return Err("That isn't an app's ID and secret: they're letters and digits.".into());
         }
-        let app = App { client_id: id.into(), client_secret: secret.into() };
+        let app = App {
+            client_id: id.into(),
+            client_secret: secret.into(),
+        };
         let web = Web::new(app).map_err(|e| e.to_string())?;
         web.check().await.map_err(|sorry| sorry.0)?;
         let path = self.0.folder.join(APP);
-        let kept = serde_json::to_vec(web.app()).map_err(io::Error::from).and_then(|app| {
-            let new = path.with_extension("new");
-            fs::write(&new, "")?;
-            keep_private(&new, 0o600)?;
-            fs::write(&new, app)?;
-            fs::rename(new, &path)
-        });
+        let kept = serde_json::to_vec(web.app())
+            .map_err(io::Error::from)
+            .and_then(|app| {
+                let new = path.with_extension("new");
+                fs::write(&new, "")?;
+                keep_private(&new, 0o600)?;
+                fs::write(&new, app)?;
+                fs::rename(new, &path)
+            });
         kept.map_err(|e| {
             tracing::error!("can't keep the bot's Spotify app: {e}");
             "The server can't keep the app: there's something wrong with its data folder."
@@ -224,14 +259,19 @@ impl Spotify {
     /// Whether the account in a folder works, or the one that a token is for, which is kept there
     /// then. That's found out by another process: librespot ends its own if the account isn't
     /// Premium, and everyone would be thrown out.
-    pub(super) async fn try_account(&self, folder: &Path, token: Option<&str>) -> Result<(), Failed> {
+    pub(super) async fn try_account(
+        &self,
+        folder: &Path,
+        token: Option<&str>,
+    ) -> Result<(), Failed> {
         let Some(program) = &self.0.program else {
             return match try_here(folder, token).await {
                 WORKS => Ok(()),
                 code => Err(failure(Some(code))),
             };
         };
-        let unknown = |e: io::Error| Failed::Unknown(format!("The server can't try the account: {e}."));
+        let unknown =
+            |e: io::Error| Failed::Unknown(format!("The server can't try the account: {e}."));
         let mut trying = Command::new(program)
             .arg(TRY)
             .arg(folder)
@@ -240,7 +280,10 @@ impl Spotify {
             .spawn()
             .map_err(unknown)?;
         let mut stdin = trying.stdin.take().expect("it's piped");
-        stdin.write_all(token.unwrap_or_default().as_bytes()).await.map_err(unknown)?;
+        stdin
+            .write_all(token.unwrap_or_default().as_bytes())
+            .await
+            .map_err(unknown)?;
         drop(stdin);
         match timeout(TRY_FOR, trying.wait()).await {
             Ok(ended) => match ended.map_err(unknown)?.code() {
@@ -254,8 +297,12 @@ impl Spotify {
 
 fn failure(code: Option<i32>) -> Failed {
     match code {
-        Some(NOT_PREMIUM) => Failed::Refused("That account has no Spotify Premium, which the bot needs.".into()),
-        Some(NOT_LET_IN) => Failed::Refused("Spotify didn't let the bot in with that account.".into()),
+        Some(NOT_PREMIUM) => {
+            Failed::Refused("That account has no Spotify Premium, which the bot needs.".into())
+        }
+        Some(NOT_LET_IN) => {
+            Failed::Refused("Spotify didn't let the bot in with that account.".into())
+        }
         _ => Failed::Unknown("Spotify doesn't answer. Try again in a minute.".into()),
     }
 }
@@ -269,7 +316,11 @@ pub async fn try_spotify(folder: PathBuf) -> i32 {
         return UNKNOWN;
     }
     super::spotify::choose_cryptography();
-    try_here(&folder, Some(token.trim()).filter(|token| !token.is_empty())).await
+    try_here(
+        &folder,
+        Some(token.trim()).filter(|token| !token.is_empty()),
+    )
+    .await
 }
 
 async fn try_here(folder: &Path, token: Option<&str>) -> i32 {
@@ -295,10 +346,12 @@ async fn try_here(folder: &Path, token: Option<&str>) -> i32 {
             let _ = timeout(KIND_FOR, told).await;
             WORKS
         }
-        Ok(Err(e)) if e.kind == ErrorKind::PermissionDenied => match e.to_string().contains("Premium") {
-            true => NOT_PREMIUM,
-            false => NOT_LET_IN,
-        },
+        Ok(Err(e)) if e.kind == ErrorKind::PermissionDenied => {
+            match e.to_string().contains("Premium") {
+                true => NOT_PREMIUM,
+                false => NOT_LET_IN,
+            }
+        }
         Ok(Err(e)) => {
             tracing::warn!("can't try the Spotify account: {e}");
             UNKNOWN
@@ -326,7 +379,10 @@ mod tests {
         let (login, page) = LogIn::begin();
         assert!(page.starts_with("https://accounts.spotify.com/authorize?client_id="));
         assert!(page.contains("&redirect_uri=http%3A%2F%2F127.0.0.1%3A8898%2Flogin&"));
-        assert!(!page.contains(&login.verifier), "only what it's checked with goes there");
+        assert!(
+            !page.contains(&login.verifier),
+            "only what it's checked with goes there"
+        );
         assert!((43..=128).contains(&login.verifier.len()));
         assert_ne!(page, LogIn::begin().1);
     }
@@ -340,10 +396,24 @@ mod tests {
         // (Nothing is asked of Spotify for these.)
         assert!(spotify.set_app("", "x").await.is_err());
         assert!(spotify.set_app("an id", "../secret").await.is_err());
-        fs::write(folder.join(APP), r#"{"client_id": "a", "client_secret": "b"}"#).unwrap();
-        fs::write(folder.join(CREDENTIALS), r#"{"username": "u", "auth_type": 1, "auth_data": "cw=="}"#).unwrap();
+        fs::write(
+            folder.join(APP),
+            r#"{"client_id": "a", "client_secret": "b"}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join(CREDENTIALS),
+            r#"{"username": "u", "auth_type": 1, "auth_data": "cw=="}"#,
+        )
+        .unwrap();
         let spotify = Spotify::new(&folder, None, None).unwrap();
-        assert_eq!(spotify.has(), MusicSetup { account: true, app: true });
+        assert_eq!(
+            spotify.has(),
+            MusicSetup {
+                account: true,
+                app: true
+            }
+        );
         let mut told = spotify.0.has.subscribe();
         spotify.forget().await.unwrap();
         assert!(told.has_changed().unwrap());

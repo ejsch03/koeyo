@@ -52,7 +52,11 @@ pub enum Command {
     Trust,
     Tell(ToServer),
     /// Sends a file, which the server answers with [`ToClient::Uploaded`].
-    Upload { tag: u32, name: String, content: Vec<u8> },
+    Upload {
+        tag: u32,
+        name: String,
+        content: Vec<u8>,
+    },
     /// Gets a file, which comes in [`Event::Fetched`].
     Fetch(Fetch),
     /// Uses other devices.
@@ -425,7 +429,9 @@ async fn stay(
 async fn upload(connection: &Connection, tag: u32, name: String, content: Vec<u8>) -> Result<()> {
     let mut stream = connection.open_uni().await?;
     let size = content.len() as u64;
-    stream.write_chunk(wire::encode(&Upload { tag, name, size })).await?;
+    stream
+        .write_chunk(wire::encode(&Upload { tag, name, size }))
+        .await?;
     stream.write_chunk(content.into()).await?;
     stream.finish()?;
     stream.stopped().await?;

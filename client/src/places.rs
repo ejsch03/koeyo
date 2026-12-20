@@ -60,7 +60,8 @@ impl Layout {
 
     /// The server arranged them anew.
     pub fn set(&mut self, categories: Vec<Category>, channels: Vec<Channel>) {
-        self.collapsed.retain(|id| categories.iter().any(|c| c.id == *id));
+        self.collapsed
+            .retain(|id| categories.iter().any(|c| c.id == *id));
         (self.categories, self.channels) = (categories, channels);
     }
 
@@ -152,7 +153,9 @@ impl Layout {
                 if collapsed {
                     // What's going on still shows.
                     let busy = channels.into_iter().filter(|c| {
-                        around.current == Some(c.id) || around.rooms.has_people(c.id) || unread(c.id)
+                        around.current == Some(c.id)
+                            || around.rooms.has_people(c.id)
+                            || unread(c.id)
                     });
                     rows.extend(busy.map(channel_row));
                     continue;
@@ -175,7 +178,10 @@ impl Layout {
     /// The channels' ids, by category.
     fn id_groups(&self) -> Groups {
         let ids = |(category, channels): (Option<&Category>, Vec<&Channel>)| {
-            (category.map(|c| c.id), channels.iter().map(|c| c.id).collect())
+            (
+                category.map(|c| c.id),
+                channels.iter().map(|c| c.id).collect(),
+            )
         };
         self.groups().into_iter().map(ids).collect()
     }
@@ -195,7 +201,9 @@ impl Layout {
                     // First of those without a category, right below it.
                     MUSIC => (0, 0, (index, true)),
                     CATEGORY => {
-                        let group = groups.iter().position(|(c, _)| *c == Some(row_category()))?;
+                        let group = groups
+                            .iter()
+                            .position(|(c, _)| *c == Some(row_category()))?;
                         match upper {
                             // Last of those above the heading.
                             true => (group - 1, groups[group - 1].1.len(), (index, false)),
@@ -212,11 +220,18 @@ impl Layout {
                 let from = groups.iter().position(|(_, ids)| ids.contains(&id))?;
                 let was = groups[from].1.iter().position(|c| *c == id)?;
                 // (Those after it move up once it's out.)
-                let at = if from == group && was < at { at - 1 } else { at };
+                let at = if from == group && was < at {
+                    at - 1
+                } else {
+                    at
+                };
                 groups[from].1.remove(was);
                 groups[group].1.insert(at, id);
                 let order = flatten(groups);
-                (order != flatten(self.id_groups())).then_some(Aim { order: ToServer::ArrangeChannels(order), line })
+                (order != flatten(self.id_groups())).then_some(Aim {
+                    order: ToServer::ArrangeChannels(order),
+                    line,
+                })
             }
             CATEGORY => {
                 let id = CategoryId(dragged.id);
@@ -231,13 +246,16 @@ impl Layout {
                 let next = match of {
                     None => before.first().copied(),
                     Some(of) if row.kind == CATEGORY && upper => Some(of),
-                    Some(of) => before.get(before.iter().position(|c| *c == of)? + 1).copied(),
+                    Some(of) => before
+                        .get(before.iter().position(|c| *c == of)? + 1)
+                        .copied(),
                 };
                 if next == Some(id) {
                     return None;
                 }
                 let heading = |category: CategoryId| {
-                    rows.iter().position(|r| r.kind == CATEGORY && CategoryId(r.id.into()) == category)
+                    rows.iter()
+                        .position(|r| r.kind == CATEGORY && CategoryId(r.id.into()) == category)
                 };
                 let line = match next {
                     Some(next) => (heading(next)?, false),
@@ -245,14 +263,18 @@ impl Layout {
                 };
                 let mut order = before.clone();
                 order.retain(|c| *c != id);
-                let at = next.and_then(|next| order.iter().position(|c| *c == next)).unwrap_or(order.len());
+                let at = next
+                    .and_then(|next| order.iter().position(|c| *c == next))
+                    .unwrap_or(order.len());
                 order.insert(at, id);
-                (order != before).then_some(Aim { order: ToServer::ArrangeCategories(order), line })
+                (order != before).then_some(Aim {
+                    order: ToServer::ArrangeCategories(order),
+                    line,
+                })
             }
             _ => None,
         }
     }
-
 }
 
 fn flatten(groups: Groups) -> Vec<(ChannelId, Option<CategoryId>)> {
@@ -268,7 +290,8 @@ fn same(a: &PlaceRow, b: &PlaceRow) -> bool {
         members: ModelRc::default(),
         ..row.clone()
     };
-    plain(a) == plain(b) && (a.members.row_count() > 0) == (b.members.row_count() > 0)
+    plain(a) == plain(b)
+        && (a.members.row_count() > 0) == (b.members.row_count() > 0)
         && a.members == b.members
 }
 
@@ -299,8 +322,14 @@ mod tests {
         let mut layout = Layout::default();
         layout.set(
             vec![
-                Category { id: CategoryId(10), name: "Text".into() },
-                Category { id: CategoryId(11), name: "Voice".into() },
+                Category {
+                    id: CategoryId(10),
+                    name: "Text".into(),
+                },
+                Category {
+                    id: CategoryId(11),
+                    name: "Voice".into(),
+                },
             ],
             vec![
                 channel(9, ChannelKind::Music, None),
@@ -314,7 +343,11 @@ mod tests {
     }
 
     fn shown(layout: &Layout) -> Vec<(i32, i32)> {
-        let rooms = Rooms::new(SessionId(1), Vec::new(), Rc::new(RefCell::new(Pictures::new(None))));
+        let rooms = Rooms::new(
+            SessionId(1),
+            Vec::new(),
+            Rc::new(RefCell::new(Pictures::new(None))),
+        );
         let (logs, active) = (HashMap::new(), HashMap::new());
         layout.show(&Around {
             rooms: &rooms,
@@ -332,13 +365,28 @@ mod tests {
         let mut layout = layout();
         assert_eq!(
             shown(&layout),
-            [(MUSIC, 9), (TEXT, 1), (CATEGORY, 10), (TEXT, 2), (TEXT, 3), (CATEGORY, 11), (VOICE, 4)]
+            [
+                (MUSIC, 9),
+                (TEXT, 1),
+                (CATEGORY, 10),
+                (TEXT, 2),
+                (TEXT, 3),
+                (CATEGORY, 11),
+                (VOICE, 4)
+            ]
         );
         // What shows still shows when its category is collapsed.
         layout.toggle(CategoryId(10));
         assert_eq!(
             shown(&layout),
-            [(MUSIC, 9), (TEXT, 1), (CATEGORY, 10), (TEXT, 2), (CATEGORY, 11), (VOICE, 4)]
+            [
+                (MUSIC, 9),
+                (TEXT, 1),
+                (CATEGORY, 10),
+                (TEXT, 2),
+                (CATEGORY, 11),
+                (VOICE, 4)
+            ]
         );
         assert_eq!(layout.first_text(), Some(ChannelId(1)));
     }
@@ -351,7 +399,11 @@ mod tests {
         let logs = HashMap::from([(ChannelId(1), unread)]);
         let muted = HashSet::from([ChannelId(1), ChannelId(3)]);
         let look = |layout: &Layout, muted: &HashSet<ChannelId>| {
-            let rooms = Rooms::new(SessionId(0), Vec::new(), Rc::new(RefCell::new(Pictures::new(None))));
+            let rooms = Rooms::new(
+                SessionId(0),
+                Vec::new(),
+                Rc::new(RefCell::new(Pictures::new(None))),
+            );
             layout.show(&Around {
                 rooms: &rooms,
                 logs: &logs,
@@ -361,14 +413,29 @@ mod tests {
                 now: Instant::now(),
             });
             let rows = layout.rows.iter().filter(|row| row.kind == TEXT);
-            rows.map(|row| (row.id, row.unread, row.muted)).collect::<Vec<_>>()
+            rows.map(|row| (row.id, row.unread, row.muted))
+                .collect::<Vec<_>>()
         };
-        assert_eq!(look(&layout, &HashSet::new()), [(1, true, false), (2, false, false), (3, false, false)]);
-        assert_eq!(look(&layout, &muted), [(1, false, true), (2, false, false), (3, false, true)]);
+        assert_eq!(
+            look(&layout, &HashSet::new()),
+            [(1, true, false), (2, false, false), (3, false, false)]
+        );
+        assert_eq!(
+            look(&layout, &muted),
+            [(1, false, true), (2, false, false), (3, false, true)]
+        );
         // Nor do they show in a category that's collapsed.
         layout.set(
-            vec![Category { id: CategoryId(10), name: "Text".into() }],
-            vec![Channel { id: ChannelId(1), name: "c1".into(), kind: ChannelKind::Text, category: Some(CategoryId(10)) }],
+            vec![Category {
+                id: CategoryId(10),
+                name: "Text".into(),
+            }],
+            vec![Channel {
+                id: ChannelId(1),
+                name: "c1".into(),
+                kind: ChannelKind::Text,
+                category: Some(CategoryId(10)),
+            }],
         );
         layout.toggle(CategoryId(10));
         assert_eq!(look(&layout, &HashSet::new()), [(1, true, false)]);
@@ -382,29 +449,45 @@ mod tests {
         shown(&layout);
         let channel = |id| Dragged { kind: TEXT, id };
         let channels = |aim: Option<Aim>| match aim.map(|aim| (aim.order, aim.line)) {
-            Some((ToServer::ArrangeChannels(order), line)) => {
-                (order.into_iter().map(|(id, c)| (id.0, c.map(|c| c.0))).collect::<Vec<_>>(), line)
-            }
+            Some((ToServer::ArrangeChannels(order), line)) => (
+                order
+                    .into_iter()
+                    .map(|(id, c)| (id.0, c.map(|c| c.0)))
+                    .collect::<Vec<_>>(),
+                line,
+            ),
             other => panic!("{other:?}"),
         };
         // Below 3: after it, in Text.
         assert_eq!(
             channels(layout.aim(channel(2), 4, false)),
-            (vec![(1, None), (3, Some(10)), (2, Some(10)), (4, Some(11))], (4, true))
+            (
+                vec![(1, None), (3, Some(10)), (2, Some(10)), (4, Some(11))],
+                (4, true)
+            )
         );
         // Over Voice's heading, low: first in Voice; high: last in Text.
         assert_eq!(
             channels(layout.aim(channel(1), 5, false)),
-            (vec![(2, Some(10)), (3, Some(10)), (1, Some(11)), (4, Some(11))], (5, true))
+            (
+                vec![(2, Some(10)), (3, Some(10)), (1, Some(11)), (4, Some(11))],
+                (5, true)
+            )
         );
         assert_eq!(
             channels(layout.aim(channel(1), 5, true)),
-            (vec![(2, Some(10)), (3, Some(10)), (1, Some(10)), (4, Some(11))], (5, false))
+            (
+                vec![(2, Some(10)), (3, Some(10)), (1, Some(10)), (4, Some(11))],
+                (5, false)
+            )
         );
         // Below the music channel: first of all.
         assert_eq!(
             channels(layout.aim(Dragged { kind: VOICE, id: 4 }, 0, false)),
-            (vec![(4, None), (1, None), (2, Some(10)), (3, Some(10))], (0, true))
+            (
+                vec![(4, None), (1, None), (2, Some(10)), (3, Some(10))],
+                (0, true)
+            )
         );
         // Where it is already: nothing to do.
         assert_eq!(layout.aim(channel(2), 3, true), None);
@@ -418,14 +501,25 @@ mod tests {
         shown(&layout);
         let category = |id| Dragged { kind: CATEGORY, id };
         let categories = |aim: Option<Aim>| match aim.map(|aim| (aim.order, aim.line)) {
-            Some((ToServer::ArrangeCategories(order), line)) => (order.into_iter().map(|c| c.0).collect::<Vec<_>>(), line),
+            Some((ToServer::ArrangeCategories(order), line)) => {
+                (order.into_iter().map(|c| c.0).collect::<Vec<_>>(), line)
+            }
             other => panic!("{other:?}"),
         };
         // Voice above Text, from Text's heading or anything above it.
-        assert_eq!(categories(layout.aim(category(11), 2, true)), (vec![11, 10], (2, false)));
-        assert_eq!(categories(layout.aim(category(11), 1, false)), (vec![11, 10], (2, false)));
+        assert_eq!(
+            categories(layout.aim(category(11), 2, true)),
+            (vec![11, 10], (2, false))
+        );
+        assert_eq!(
+            categories(layout.aim(category(11), 1, false)),
+            (vec![11, 10], (2, false))
+        );
         // Text after Voice: over a channel of Voice; the line is below the last row.
-        assert_eq!(categories(layout.aim(category(10), 6, true)), (vec![11, 10], (6, true)));
+        assert_eq!(
+            categories(layout.aim(category(10), 6, true)),
+            (vec![11, 10], (6, true))
+        );
         // Over its own channels, or right before the one after it: where it is.
         assert_eq!(layout.aim(category(10), 3, false), None);
         assert_eq!(layout.aim(category(10), 5, true), None);

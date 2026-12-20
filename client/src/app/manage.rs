@@ -6,8 +6,7 @@ use super::{
     files::{self, Whose},
 };
 use crate::{
-    About, AppWindow, Ask, BanRow, Hub, PersonRow, Places, Theme,
-    log,
+    About, AppWindow, Ask, BanRow, Hub, PersonRow, Places, Theme, log,
     net::Command,
     pictures::PERSON,
     places,
@@ -49,7 +48,9 @@ struct Question<'a> {
 
 pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
-    window.global::<Ask>().on_done(move |text| on.borrow_mut().answered(&text));
+    window
+        .global::<Ask>()
+        .on_done(move |text| on.borrow_mut().answered(&text));
 
     let hub = window.global::<Hub>();
     let on = app.clone();
@@ -75,13 +76,20 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     hub.on_opened(move || {
         let app = on.borrow();
-        if app.chat.as_ref().is_some_and(|chat| chat.me.role == Role::Owner) {
+        if app
+            .chat
+            .as_ref()
+            .is_some_and(|chat| chat.me.role == Role::Owner)
+        {
             app.tell(ToServer::GetBans);
         }
     });
     let on = app.clone();
     hub.on_unban(move |user| {
-        on.borrow().tell(ToServer::Ban { user: UserId(user.into()), banned: false });
+        on.borrow().tell(ToServer::Ban {
+            user: UserId(user.into()),
+            banned: false,
+        });
     });
 
     let about = window.global::<About>();
@@ -146,7 +154,10 @@ impl App {
             Asked::Delete(id) => Ok(ToServer::Delete(id)),
             Asked::RenameBot(bot) => {
                 let name = text.trim();
-                check_name(name).map(|()| ToServer::RenameBot { bot, name: name.to_owned() })
+                check_name(name).map(|()| ToServer::RenameBot {
+                    bot,
+                    name: name.to_owned(),
+                })
             }
         };
         match message {
@@ -198,13 +209,21 @@ impl App {
                 let Some(category) = chat.layout.categories.iter().find(|c| c.id == id) else {
                     return;
                 };
-                (Asked::RenameCategory(id), "Rename the category", category.name.clone())
+                (
+                    Asked::RenameCategory(id),
+                    "Rename the category",
+                    category.name.clone(),
+                )
             }
             _ => {
                 let Some(channel) = chat.layout.channel(ChannelId(id)) else {
                     return;
                 };
-                (Asked::RenameChannel(channel.id), "Rename the channel", channel.name.clone())
+                (
+                    Asked::RenameChannel(channel.id),
+                    "Rename the channel",
+                    channel.name.clone(),
+                )
             }
         };
         let question = Question {
@@ -226,7 +245,11 @@ impl App {
                     return;
                 };
                 let title = format!("Remove {}?", category.name);
-                (Asked::RemoveCategory(id), title, "Its channels stay, without a category.")
+                (
+                    Asked::RemoveCategory(id),
+                    title,
+                    "Its channels stay, without a category.",
+                )
             }
             _ => {
                 let Some(channel) = chat.layout.channel(ChannelId(id)) else {
@@ -236,7 +259,11 @@ impl App {
                     ChannelKind::Voice => "Whoever is in it leaves it.",
                     _ => "Its messages go with it, for good.",
                 };
-                (Asked::RemoveChannel(channel.id), format!("Delete {}?", channel.name), about)
+                (
+                    Asked::RemoveChannel(channel.id),
+                    format!("Delete {}?", channel.name),
+                    about,
+                )
             }
         };
         let question = Question {
@@ -271,7 +298,10 @@ impl App {
     fn ask_nickname(&mut self) {
         let Some(user) = self.taken_up() else { return };
         let nicknames = self.chat.as_ref().map(|chat| &chat.nicknames);
-        let nickname = nicknames.and_then(|names| names.get(&user.id)).cloned().unwrap_or_default();
+        let nickname = nicknames
+            .and_then(|names| names.get(&user.id))
+            .cloned()
+            .unwrap_or_default();
         let title = format!("What do you call {}?", user.name);
         let question = Question {
             title: &title,
@@ -311,7 +341,13 @@ impl App {
                 "Ban",
             ),
         };
-        let question = Question { title: &title, about, field: None, confirm, danger: true };
+        let question = Question {
+            title: &title,
+            about,
+            field: None,
+            confirm,
+            danger: true,
+        };
         self.ask(asked, &question);
     }
 
@@ -328,9 +364,14 @@ impl App {
     }
 
     pub(super) fn show_bans(&self, bans: Vec<User>) {
-        let row = |user: User| BanRow { user: user.id.0 as i32, name: user.name.into() };
+        let row = |user: User| BanRow {
+            user: user.id.0 as i32,
+            name: user.name.into(),
+        };
         let rows: Vec<_> = bans.into_iter().map(row).collect();
-        self.window().global::<Hub>().set_bans(ModelRc::new(VecModel::from(rows)));
+        self.window()
+            .global::<Hub>()
+            .set_bans(ModelRc::new(VecModel::from(rows)));
     }
 
     fn rename_me(&self, typed: &str) {
@@ -359,7 +400,9 @@ impl App {
             kind: rows.get_drag_kind(),
             id: rows.get_drag_id().into(),
         };
-        let aim = usize::try_from(index).ok().and_then(|index| chat.layout.aim(dragged, index, upper));
+        let aim = usize::try_from(index)
+            .ok()
+            .and_then(|index| chat.layout.aim(dragged, index, upper));
         rows.set_line_at(aim.as_ref().map_or(-1, |aim| aim.line.0 as i32));
         rows.set_line_below(aim.as_ref().is_some_and(|aim| aim.line.1));
         chat.aim = aim.map(|aim| aim.order);
@@ -389,7 +432,8 @@ impl App {
     /// Has the theme's colors be this strong, in percent.
     pub(super) fn set_intensity(&mut self, percent: i32) {
         let look = theme::find(&self.settings.theme);
-        self.settings.set_intensity(look.id, u32::try_from(percent).unwrap_or(0));
+        self.settings
+            .set_intensity(look.id, u32::try_from(percent).unwrap_or(0));
         theme::apply(&self.window(), look, self.settings.intensity(look.id));
     }
 
@@ -412,7 +456,11 @@ impl App {
         }
         let session = chat.rooms.session_of(user).map(|member| member.session);
         // What the bot needs comes first: it can't do anything without.
-        if !more && chat.people.get(user).is_some_and(|p| p.user.bot) && self.bot_is_mute() && self.may_set_up() {
+        if !more
+            && chat.people.get(user).is_some_and(|p| p.user.bot)
+            && self.bot_is_mute()
+            && self.may_set_up()
+        {
             return self.open_setup();
         }
         self.person = Some(Who { user, session });
@@ -457,7 +505,11 @@ impl App {
             can_promote: mine == Role::Owner && !user.bot && user.role != Role::Owner,
             can_rename: mine == Role::Owner && user.bot,
             admin: user.role == Role::Admin,
-            nickname: chat.nicknames.get(&user.id).map_or("", String::as_str).into(),
+            nickname: chat
+                .nicknames
+                .get(&user.id)
+                .map_or("", String::as_str)
+                .into(),
             can_kick: mine == Role::Owner && !user.bot && user.role != Role::Owner,
             mute_bot: user.bot && self.bot_is_mute(),
             can_connect: user.bot && self.may_set_up(),
@@ -517,7 +569,10 @@ impl App {
         let window = self.window();
         let name = typed.trim();
         match (chat.people.bot(), check_name(name)) {
-            (Some(bot), Ok(())) => self.tell(ToServer::RenameBot { bot: bot.id, name: name.to_owned() }),
+            (Some(bot), Ok(())) => self.tell(ToServer::RenameBot {
+                bot: bot.id,
+                name: name.to_owned(),
+            }),
             (_, Err(why)) => window.set_notice(why.to_string().into()),
             (None, _) => {}
         }
@@ -526,7 +581,11 @@ impl App {
     /// The owner renames the bot that the person panel is about.
     pub(super) fn ask_rename_person(&mut self) {
         let Some(chat) = &self.chat else { return };
-        let Some(bot) = self.person.and_then(|who| chat.people.get(who.user)).map(|p| p.user.clone()) else {
+        let Some(bot) = self
+            .person
+            .and_then(|who| chat.people.get(who.user))
+            .map(|p| p.user.clone())
+        else {
             return;
         };
         if !bot.bot {

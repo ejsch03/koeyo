@@ -26,7 +26,9 @@ use symphonia::core::{
 const DEEPEST: usize = 8;
 
 /// Files that are songs.
-const SONGS: [&str; 10] = ["mp3", "flac", "wav", "ogg", "oga", "opus", "mka", "mkv", "webm", "m4a"];
+const SONGS: [&str; 10] = [
+    "mp3", "flac", "wav", "ogg", "oga", "opus", "mka", "mkv", "webm", "m4a",
+];
 
 /// Pictures beside them, which are their covers.
 const COVERS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
@@ -76,7 +78,9 @@ impl Library for Local {
                 Ok(name) => file(&root, &name),
                 Err(path) => folder(&root, &path),
             });
-            found.await.map_err(|_| Sorry("Something went wrong.".into()))?
+            found
+                .await
+                .map_err(|_| Sorry("Something went wrong.".into()))?
         })
     }
 
@@ -113,29 +117,51 @@ impl Library for Local {
             if let Some(known) = covers.known(cover) {
                 return Ok(known);
             }
-            let content = tokio::fs::read(self.root.join(cover)).await.map_err(|_| none())?;
+            let content = tokio::fs::read(self.root.join(cover))
+                .await
+                .map_err(|_| none())?;
             covers.keep_from(cover, content).ok_or_else(none)
         })
     }
 
     fn list<'a>(&'a self, folder: &'a str) -> Looking<'a, (String, Vec<String>)> {
-        let (root, folder) = (self.root.clone(), folder.trim().trim_matches(WRAPPERS).trim_matches('/').to_owned());
+        let (root, folder) = (
+            self.root.clone(),
+            folder
+                .trim()
+                .trim_matches(WRAPPERS)
+                .trim_matches('/')
+                .to_owned(),
+        );
         Box::pin(async move {
             let listed = tokio::task::spawn_blocking(move || {
                 let dir = within(&root, &parts(&folder)?).filter(|dir| dir.is_dir());
                 let dir = dir.ok_or_else(|| Sorry("No folder by that name.".into()))?;
-                let names = songs_in(&dir).iter().filter_map(|song| Some(song.file_name()?.to_str()?.to_owned())).collect();
+                let names = songs_in(&dir)
+                    .iter()
+                    .filter_map(|song| Some(song.file_name()?.to_str()?.to_owned()))
+                    .collect();
                 Ok((name_of(&dir), names))
             });
-            listed.await.map_err(|_| Sorry("Something went wrong.".into()))?
+            listed
+                .await
+                .map_err(|_| Sorry("Something went wrong.".into()))?
         })
     }
 }
 
 /// The parts of a name, none of which leaves the folder.
 fn parts(name: &str) -> Result<Vec<&str>, Sorry> {
-    let parts: Vec<&str> = name.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
-    let fine = |part: &&str| !matches!(*part, "." | "..") && Path::new(part).components().all(|c| matches!(c, Component::Normal(_)));
+    let parts: Vec<&str> = name
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let fine = |part: &&str| {
+        !matches!(*part, "." | "..")
+            && Path::new(part)
+                .components()
+                .all(|c| matches!(c, Component::Normal(_)))
+    };
     match parts.iter().all(fine) {
         true => Ok(parts),
         false => Err(Sorry("That isn't a name I know.".into())),
@@ -144,7 +170,9 @@ fn parts(name: &str) -> Result<Vec<&str>, Sorry> {
 
 /// What's at these parts in `root`, if anything is.
 fn within(root: &Path, parts: &[&str]) -> Option<PathBuf> {
-    let path = parts.iter().fold(root.to_path_buf(), |path, part| path.join(part));
+    let path = parts
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part));
     path.exists().then_some(path)
 }
 
@@ -155,54 +183,97 @@ fn file(root: &Path, name: &str) -> Result<Found, Sorry> {
     };
     let path = match dirs.is_empty() {
         // A name alone is looked for everywhere: all of it, then without what it ends with.
-        true => search(root, last, 0, Path::file_name).or_else(|| search(root, last, 0, Path::file_stem)),
-        false => within(root, &parts).filter(|path| is_song(path)).or_else(|| {
-            let dir = within(root, dirs)?;
-            songs_in(&dir).into_iter().find(|song| song.file_stem() == Some(OsStr::new(last)))
-        }),
+        true => search(root, last, 0, Path::file_name)
+            .or_else(|| search(root, last, 0, Path::file_stem)),
+        false => within(root, &parts)
+            .filter(|path| is_song(path))
+            .or_else(|| {
+                let dir = within(root, dirs)?;
+                songs_in(&dir)
+                    .into_iter()
+                    .find(|song| song.file_stem() == Some(OsStr::new(last)))
+            }),
     };
-    let path = path.ok_or_else(|| Sorry(format!("No file named '{}' was found.", super::plain(name))))?;
+    let path =
+        path.ok_or_else(|| Sorry(format!("No file named '{}' was found.", super::plain(name))))?;
     let cover = path.parent().and_then(cover_in);
     let song = song(root, &path, cover).ok_or_else(|| Sorry("I can't play that file.".into()))?;
-    Ok(Found { songs: vec![song], title: None })
+    Ok(Found {
+        songs: vec![song],
+        title: None,
+    })
 }
 
 fn folder(root: &Path, path: &str) -> Result<Found, Sorry> {
     let dir = within(root, &parts(path)?).filter(|dir| dir.is_dir());
-    let dir = dir.ok_or_else(|| Sorry(format!("No folder named '{}' was found.", super::plain(path))))?;
+    let dir = dir.ok_or_else(|| {
+        Sorry(format!(
+            "No folder named '{}' was found.",
+            super::plain(path)
+        ))
+    })?;
     let cover = cover_in(&dir);
     let mut songs: Vec<(Option<u32>, Song)> = songs_in(&dir)
         .iter()
         .filter_map(|file| Some((track_number(file), song(root, file, cover.clone())?)))
         .collect();
     if songs.is_empty() {
-        return Err(Sorry(format!("'{}' has no songs in it.", super::plain(&name_of(&dir)))));
+        return Err(Sorry(format!(
+            "'{}' has no songs in it.",
+            super::plain(&name_of(&dir))
+        )));
     }
     // As the album goes, if it says.
-    songs.sort_by(|(a, x), (b, y)| a.unwrap_or(u32::MAX).cmp(&b.unwrap_or(u32::MAX)).then(x.id.cmp(&y.id)));
-    Ok(Found { songs: songs.into_iter().map(|(_, song)| song).collect(), title: Some(name_of(&dir)) })
+    songs.sort_by(|(a, x), (b, y)| {
+        a.unwrap_or(u32::MAX)
+            .cmp(&b.unwrap_or(u32::MAX))
+            .then(x.id.cmp(&y.id))
+    });
+    Ok(Found {
+        songs: songs.into_iter().map(|(_, song)| song).collect(),
+        title: Some(name_of(&dir)),
+    })
 }
 
 /// A file named so, in `dir` or below it.
-fn search(dir: &Path, name: &str, depth: usize, part: fn(&Path) -> Option<&OsStr>) -> Option<PathBuf> {
+fn search(
+    dir: &Path,
+    name: &str,
+    depth: usize,
+    part: fn(&Path) -> Option<&OsStr>,
+) -> Option<PathBuf> {
     let songs = songs_in(dir);
-    let named = |song: &&PathBuf| part(song).and_then(OsStr::to_str).is_some_and(|it| it.eq_ignore_ascii_case(name));
+    let named = |song: &&PathBuf| {
+        part(song)
+            .and_then(OsStr::to_str)
+            .is_some_and(|it| it.eq_ignore_ascii_case(name))
+    };
     if let Some(song) = songs.iter().find(named) {
         return Some(song.clone());
     }
     if depth >= DEEPEST {
         return None;
     }
-    let mut dirs: Vec<PathBuf> = fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| p.is_dir())
+        .collect();
     dirs.sort();
-    dirs.iter().find_map(|dir| search(dir, name, depth + 1, part))
+    dirs.iter()
+        .find_map(|dir| search(dir, name, depth + 1, part))
 }
 
 fn songs_in(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut songs: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|p| is_song(p)).collect();
+    let mut songs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| is_song(p))
+        .collect();
     songs.sort();
     songs
 }
@@ -224,7 +295,10 @@ fn cover_in(dir: &Path) -> Option<PathBuf> {
 }
 
 fn name_of(dir: &Path) -> String {
-    dir.file_name().and_then(OsStr::to_str).unwrap_or("media").to_owned()
+    dir.file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("media")
+        .to_owned()
 }
 
 /// What a file is: what its tags say, or else its name.
@@ -248,7 +322,9 @@ fn tags(path: &Path) -> Option<(Option<String>, Option<String>, Duration)> {
     let track = probed.format.default_track()?;
     let params = &track.codec_params;
     let length = match (params.n_frames, params.sample_rate) {
-        (Some(frames), Some(rate)) if rate > 0 => Duration::from_secs_f64(frames as f64 / rate as f64),
+        (Some(frames), Some(rate)) if rate > 0 => {
+            Duration::from_secs_f64(frames as f64 / rate as f64)
+        }
         _ => Duration::ZERO,
     };
     let (mut title, mut artist) = (None, None);
@@ -275,9 +351,24 @@ fn tags(path: &Path) -> Option<(Option<String>, Option<String>, Duration)> {
 
 fn track_number(path: &Path) -> Option<u32> {
     let mut probed = probe(path)?;
-    let revision = probed.format.metadata().current().cloned().or_else(|| probed.metadata.get()?.skip_to_latest().cloned())?;
-    let number = revision.tags().iter().find(|tag| tag.std_key == Some(StandardTagKey::TrackNumber))?;
-    number.value.to_string().split('/').next()?.trim().parse().ok()
+    let revision = probed
+        .format
+        .metadata()
+        .current()
+        .cloned()
+        .or_else(|| probed.metadata.get()?.skip_to_latest().cloned())?;
+    let number = revision
+        .tags()
+        .iter()
+        .find(|tag| tag.std_key == Some(StandardTagKey::TrackNumber))?;
+    number
+        .value
+        .to_string()
+        .split('/')
+        .next()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 fn probe(path: &Path) -> Option<symphonia::core::probe::ProbeResult> {
@@ -288,20 +379,31 @@ fn probe(path: &Path) -> Option<symphonia::core::probe::ProbeResult> {
         hint.with_extension(extension);
     }
     let options = (FormatOptions::default(), MetadataOptions::default());
-    symphonia::default::get_probe().format(&hint, stream, &options.0, &options.1).ok()
+    symphonia::default::get_probe()
+        .format(&hint, stream, &options.0, &options.1)
+        .ok()
 }
 
 /// Plays a file onto the tape, at its pace, until it ends or nobody listens.
 fn decode(path: &Path, tape: &Tape, from: Duration) -> anyhow::Result<()> {
     let mut probed = probe(path).ok_or_else(|| anyhow::anyhow!("it's no song"))?;
-    let track = probed.format.default_track().ok_or_else(|| anyhow::anyhow!("it has no sound"))?;
+    let track = probed
+        .format
+        .default_track()
+        .ok_or_else(|| anyhow::anyhow!("it has no sound"))?;
     let (id, params) = (track.id, track.codec_params.clone());
     let mut decoder = symphonia::default::get_codecs().make(&params, &DecoderOptions::default())?;
     // Frames to leave out: from where it could go to, to where it was to go.
     let mut early = 0;
     if !from.is_zero() {
         let time = from.as_secs_f64().into();
-        let to = probed.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(id) })?;
+        let to = probed.format.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time,
+                track_id: Some(id),
+            },
+        )?;
         if let (Some(base), Some(rate)) = (params.time_base, params.sample_rate) {
             let off = base.calc_time(to.required_ts.saturating_sub(to.actual_ts));
             early = ((off.seconds as f64 + off.frac) * rate as f64) as usize;
@@ -326,7 +428,9 @@ fn decode(path: &Path, tape: &Tape, from: Duration) -> anyhow::Result<()> {
         };
         let spec = *decoded.spec();
         let buffer = match &mut buffer {
-            Some(buffer) if buffer.capacity() >= decoded.capacity() * spec.channels.count() => buffer,
+            Some(buffer) if buffer.capacity() >= decoded.capacity() * spec.channels.count() => {
+                buffer
+            }
             _ => buffer.insert(SampleBuffer::new(decoded.capacity() as u64, spec)),
         };
         buffer.copy_interleaved_ref(decoded);
@@ -354,7 +458,11 @@ struct Linear {
 
 impl Linear {
     fn new(rate: usize) -> Self {
-        Self { step: rate as f64 / RATE as f64, at: 0.0, last: [0.0; 2] }
+        Self {
+            step: rate as f64 / RATE as f64,
+            at: 0.0,
+            last: [0.0; 2],
+        }
     }
 
     fn run(&mut self, samples: &[Sample]) -> Vec<Sample> {
@@ -368,7 +476,10 @@ impl Linear {
             let before = if i == 0 { self.last } else { samples[i - 1] };
             let after = samples[i];
             let t = (self.at - i as f64) as f32;
-            out.push([before[0] + (after[0] - before[0]) * t, before[1] + (after[1] - before[1]) * t]);
+            out.push([
+                before[0] + (after[0] - before[0]) * t,
+                before[1] + (after[1] - before[1]) * t,
+            ]);
             self.at += self.step;
         }
         self.at -= samples.len() as f64;
@@ -385,7 +496,10 @@ mod tests {
 
     #[test]
     fn queries_name_files_or_folders() {
-        assert_eq!(query(" ./goon-fu-panda.mp3"), Some(Query::File("goon-fu-panda.mp3")));
+        assert_eq!(
+            query(" ./goon-fu-panda.mp3"),
+            Some(Query::File("goon-fu-panda.mp3"))
+        );
         assert_eq!(query("`/n2`"), Some(Query::Folder("n2")));
         assert_eq!(query("never gonna"), None);
         assert!(parts("../etc/passwd").is_err());
@@ -403,12 +517,24 @@ mod tests {
         fs::write(album.join("01-one.mp3"), b"").unwrap();
         fs::write(album.join("cover.jpg"), b"x").unwrap();
         fs::write(album.join("notes.txt"), b"").unwrap();
-        assert_eq!(search(&root, "02-TWO", 0, Path::file_stem), Some(album.join("02-two.flac")));
-        assert_eq!(search(&root, "top.mp3", 0, Path::file_name), Some(root.join("top.mp3")));
-        assert_eq!(songs_in(&album), [album.join("01-one.mp3"), album.join("02-two.flac")]);
+        assert_eq!(
+            search(&root, "02-TWO", 0, Path::file_stem),
+            Some(album.join("02-two.flac"))
+        );
+        assert_eq!(
+            search(&root, "top.mp3", 0, Path::file_name),
+            Some(root.join("top.mp3"))
+        );
+        assert_eq!(
+            songs_in(&album),
+            [album.join("01-one.mp3"), album.join("02-two.flac")]
+        );
         assert_eq!(cover_in(&album), Some(album.join("cover.jpg")));
         let song = song(&root, &album.join("01-one.mp3"), cover_in(&album)).unwrap();
-        assert_eq!((song.id.as_str(), song.title.as_str(), song.cover.as_deref()), ("file:album/01-one.mp3", "01-one", Some("album/cover.jpg")));
+        assert_eq!(
+            (song.id.as_str(), song.title.as_str(), song.cover.as_deref()),
+            ("file:album/01-one.mp3", "01-one", Some("album/cover.jpg"))
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -416,7 +542,9 @@ mod tests {
     fn files_play_at_the_tapes_rate() {
         // Half a second of a tone, at 48 kHz in mono, as a WAV file.
         let rate = 48_000u32;
-        let samples: Vec<i16> = (0..rate / 2).map(|i| ((i as f32 * 0.05).sin() * 10_000.0) as i16).collect();
+        let samples: Vec<i16> = (0..rate / 2)
+            .map(|i| ((i as f32 * 0.05).sin() * 10_000.0) as i16)
+            .collect();
         let mut wav = Vec::new();
         let data = (samples.len() * 2) as u32;
         wav.extend(b"RIFF");
@@ -438,7 +566,10 @@ mod tests {
 
         let found = file(&root, "tone").unwrap();
         let song = &found.songs[0];
-        assert_eq!((song.id.as_str(), song.title.as_str()), ("file:tone.wav", "tone"));
+        assert_eq!(
+            (song.id.as_str(), song.title.as_str()),
+            ("file:tone.wav", "tone")
+        );
         assert_eq!(song.length, Duration::from_millis(500));
         let tape = Tape::new();
         decode(&root.join("tone.wav"), &tape, Duration::ZERO).unwrap();
@@ -446,7 +577,9 @@ mod tests {
         let read = tape.read(&mut out);
         assert!((read as i64 - RATE as i64 / 2).abs() <= 2, "{read}");
         // Both sides, as loud as it was.
-        let loudest = out[..read].iter().fold(0.0f32, |m, [l, r]| m.max(l.abs()).max(r.abs()));
+        let loudest = out[..read]
+            .iter()
+            .fold(0.0f32, |m, [l, r]| m.max(l.abs()).max(r.abs()));
         assert!((loudest - 10_000.0 / 32_768.0).abs() < 0.01, "{loudest}");
         // From further in, what's left.
         let tape = Tape::new();
@@ -464,7 +597,11 @@ mod tests {
         let out = twice.run(&ramp);
         assert_eq!(out.len(), 50);
         // (One sample behind: the first step is from the one before.)
-        assert!(out[1..].windows(2).all(|w| (w[1][0] - w[0][0] - 2.0).abs() < 1e-4));
+        assert!(
+            out[1..]
+                .windows(2)
+                .all(|w| (w[1][0] - w[0][0] - 2.0).abs() < 1e-4)
+        );
         assert_eq!(Linear::new(RATE).run(&ramp), ramp);
     }
 }

@@ -101,12 +101,18 @@ fn bot(args: &Args) -> Result<Option<Bot>> {
     let library: Arc<dyn Library> = match media.is_dir() {
         true => Arc::new(Local::new(media, Arc::new(spotify.clone()))),
         false => {
-            info!("the music bot plays no files: there's no {}", media.display());
+            info!(
+                "the music bot plays no files: there's no {}",
+                media.display()
+            );
             Arc::new(spotify.clone())
         }
     };
     let folder = args.data.join("w");
-    let pictures = folder.is_dir().then(|| Pictures { title: args.pictures_title.clone(), folder });
+    let pictures = folder.is_dir().then(|| Pictures {
+        title: args.pictures_title.clone(),
+        folder,
+    });
     Ok(Some(Bot {
         name: args.bot_name.clone(),
         library,
