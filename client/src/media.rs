@@ -303,6 +303,12 @@ impl Media {
     /// shows, in physical pixels.
     pub fn slot(&mut self, key: Key, size: (u32, u32)) -> usize {
         if let Some(&slot) = self.slots.get(&key) {
+            let state = &mut self.state[slot];
+            // The window has more or fewer pixels for it now. What's there shows until it's made
+            // for those.
+            if std::mem::replace(&mut state.size, size) != size && state.done {
+                self.ask(slot);
+            }
             return slot;
         }
         let slot = self.add(Slot::new(Some(key.clone()), size));
@@ -1032,6 +1038,49 @@ mod tests {
         assert!(media.show_enough(slot, true));
         assert!(media.tick(later));
         assert_eq!(looks(&media, slot).0, 60);
+    }
+
+    #[test]
+    fn pictures_are_made_anew_for_a_window_with_other_pixels() {
+        let (mut media, mut decoded, _) = media();
+        let fetch = Fetch::File(FileId(7));
+        let mut arrive = |media: &mut Media| {
+            assert_eq!(media.wanted(), std::slice::from_ref(&fetch));
+            assert!(media.arrived(&fetch, Some(png([200, 0, 0, 255], (100, 50)))));
+            media.decoded(decoded.blocking_recv().unwrap());
+        };
+        let slot = media.slot(file(7), (20, 10));
+        // It isn't here yet: then it's made for those right away.
+        assert_eq!(media.slot(file(7), (30, 15)), slot);
+        arrive(&mut media);
+        assert_eq!(looks(&media, slot), (200, 30, 15));
+        assert_eq!(media.slot(file(7), (30, 15)), slot);
+        assert_eq!(media.wanted(), []);
+        // What's there shows until then.
+        assert_eq!(media.slot(file(7), (60, 30)), slot);
+        assert_eq!(looks(&media, slot), (200, 30, 15));
+        arrive(&mut media);
+        assert_eq!(looks(&media, slot), (200, 60, 30));
+    }
+
+    #[test]
+    fn what_moves_goes_on_in_a_window_with_other_pixels() {
+        let (mut media, mut decoded, _) = media();
+        let fetch = Fetch::File(FileId(7));
+        let slot = media.slot(file(7), (20, 10));
+        assert!(media.arrived(&fetch, Some(gif(3))));
+        media.decoded(decoded.blocking_recv().unwrap());
+        media.decoded(decoded.blocking_recv().unwrap());
+        let (_, width, _) = looks(&media, slot);
+        media.slot(file(7), (40, 20));
+        assert!(media.arrived(&fetch, Some(gif(3))));
+        let mut later = Instant::now();
+        for _ in 0..3 {
+            media.decoded(decoded.blocking_recv().unwrap());
+            later += Duration::from_secs(1);
+            assert!(media.tick(later));
+            assert_eq!(looks(&media, slot).1, 2 * width);
+        }
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! What the client remembers between runs.
 
-use crate::voice::Audio;
+use crate::{
+    voice::Audio,
+    zoom::{LARGEST, SMALLEST},
+};
 use anyhow::{Context, Result};
 use koeyo_common::{
     net::Fingerprint,
@@ -95,6 +98,8 @@ pub struct Settings {
     pub screen: ScreenSettings,
     /// How the app looks (see [`crate::theme`]).
     pub theme: String,
+    /// How large everything is, in percent, unless it's as it comes (see [`crate::zoom`]).
+    scale: Option<u32>,
     /// What logs the user in again on each server, as long as they don't log out: protected so
     /// only they can read it, on this computer.
     tokens: BTreeMap<String, String>,
@@ -263,6 +268,16 @@ impl Settings {
         };
     }
 
+    /// How large everything is, in percent.
+    pub fn scale(&self) -> u32 {
+        self.scale
+            .map_or(100, |percent| percent.clamp(SMALLEST, LARGEST))
+    }
+
+    pub fn set_scale(&mut self, percent: u32) {
+        self.scale = (percent != 100).then_some(percent);
+    }
+
     /// The user reacted with that.
     pub fn reacted(&mut self, emoji: &str) {
         let times = self.reactions.entry(emoji.to_owned()).or_default();
@@ -359,6 +374,22 @@ mod tests {
         settings.set_intensity("nord", 100);
         assert_eq!(settings.intensity("nord"), 100);
     }
+
+    #[test]
+    fn everything_stays_as_large_as_it_was_made() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.scale(), 100);
+        settings.set_scale(130);
+        let kept: Settings = toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(kept.scale(), 130);
+        settings.set_scale(100);
+        assert_eq!(settings, Settings::default());
+        // Whatever someone writes there, the window can be used.
+        for (text, percent) in [("scale = 0", SMALLEST), ("scale = 9999", LARGEST)] {
+            assert_eq!(toml::from_str::<Settings>(text).unwrap().scale(), percent);
+        }
+    }
+
     use koeyo_common::net::Identity;
 
     fn file(name: &str) -> PathBuf {

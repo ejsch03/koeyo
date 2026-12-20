@@ -20,6 +20,7 @@ use crate::{
     settings::{LOUDEST, Settings},
     stage::{Stage, is_used},
     theme, tray, voice,
+    zoom::Zoom,
 };
 use koeyo_common::{
     net::Fingerprint,
@@ -45,7 +46,7 @@ use tokio::sync::{
     mpsc::{self, UnboundedReceiver, UnboundedSender},
     oneshot,
 };
-use tracing::warn;
+use tracing::{error, warn};
 
 /// Settings are saved once they stay like this for so long, if they change step by step.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
@@ -72,6 +73,7 @@ struct App {
     entry: Option<Entry>,
     chat: Option<Chat>,
     stage: Stage,
+    zoom: Rc<Zoom>,
     pictures: Rc<RefCell<Pictures>>,
     media: Media,
     /// The fingerprint of the server that those are from.
@@ -220,7 +222,35 @@ fn with_app(act: impl FnOnce(&mut App)) {
     }
 }
 
-/// Connects the window with the network.
+/// Everything in the window is this large from now on, in percent, as far as its screen has room
+/// for that. (Once the window is done with what it's doing.)
+fn zoom_to(percent: u32) {
+    Timer::single_shot(Duration::ZERO, move || {
+        let mut zoom = None;
+        with_app(|app| zoom = Some(app.zoom.clone()));
+        // (What moves in the window may have something to say to the app, so that's free.)
+        if let Some(zoom) = zoom {
+            let percent = zoom.set(percent);
+            with_app(|app| app.zoomed(percent));
+        }
+    });
+}
+
+/// Shows the window for the first time, the way it's to be from the start.
+async fn show(window: AppWindow, zoom: Rc<Zoom>, look: theme::Look) {
+    // (Before, Windows has nothing to have a size, nor a bar that takes colors.)
+    if let Err(e) = window.window().winit_window().await {
+        warn!("the window is shown as it comes: {e}");
+    }
+    zoom.open();
+    theme::title_bar(&window, &look);
+    if let Err(e) = window.show() {
+        error!("can't show the window: {e}");
+        let _ = slint::quit_event_loop();
+    }
+}
+
+/// Shows the window, and connects it with the network.
 pub fn start(
     window: &AppWindow,
     commands: UnboundedSender<Command>,
@@ -244,16 +274,20 @@ pub fn start(
     let look = theme::find(&settings.theme);
     let intensity = settings.intensity(look.id);
     theme::apply(window, look, intensity);
-    // Windows' bar only takes colors once there's a window.
-    let weak = window.as_weak();
-    Timer::single_shot(Duration::from_millis(10), move || {
-        if let Some(window) = weak.upgrade() {
-            theme::title_bar(&window, &look.at(intensity));
-        }
-    });
-    let weak = window.as_weak();
+    let zoom = Rc::new(Zoom::new(window, settings.scale()));
+    window.global::<Hub>().set_scale(settings.scale() as f32);
+    let shown = show(window.clone_strong(), zoom.clone(), look.at(intensity));
+    slint::spawn_local(shown).expect("this is the window's thread");
+    let (weak, hears) = (window.as_weak(), zoom.clone());
     window.window().on_winit_window_event(move |_, event| {
+        if hears.hear(event, zoom_to) {
+            return EventResult::PreventDefault;
+        }
         match event {
+            // What's beside the window's own content goes along with that.
+            WindowEvent::Resized(_) => {
+                Timer::single_shot(Duration::ZERO, || with_app(|app| app.stage.place()));
+            }
             WindowEvent::RedrawRequested => tray::drawing(),
             // Text takes these and tells nobody. (Once the window itself knows where that was.)
             WindowEvent::MouseInput {
@@ -278,6 +312,7 @@ pub fn start(
     let app = Rc::new(RefCell::new(App {
         window: window.as_weak(),
         stage: Stage::new(window.as_weak(), commands.clone(), settings.screen),
+        zoom,
         pictures: Rc::new(RefCell::new(Pictures::new(pictures_folder()))),
         media: Media::new(decoded, || {
             // (The window is drawing: after that.)
@@ -322,6 +357,9 @@ pub fn start(
 
     wire_window(window, &app);
     wire_globals(window, &app);
+    window
+        .global::<Hub>()
+        .on_choose_scale(|percent| zoom_to(percent.max(0) as u32));
 
     // Each second: how long voice channels are in use, the route, what plays.
     let ticks = Timer::default();
@@ -760,6 +798,18 @@ impl App {
             && let Err(e) = self.settings.save(path)
         {
             warn!("can't save the settings: {e:#}");
+        }
+    }
+
+    /// Everything in the window is this large now, in percent.
+    fn zoomed(&mut self, percent: u32) {
+        let window = self.window();
+        window.global::<Hub>().set_scale(percent as f32);
+        self.stage.place();
+        self.toast(&format!("{percent} %"));
+        if percent != self.settings.scale() {
+            self.settings.set_scale(percent);
+            self.save();
         }
     }
 
@@ -1569,9 +1619,10 @@ impl App {
             self.start_frames();
         }
         self.media.tidy(seen, Instant::now());
-        // The window is on another screen, with more or fewer pixels to each logical one.
+        // The window is on another screen, with more or fewer pixels to each logical one, or the
+        // user wants everything larger or smaller. (Not for what makes no difference.)
         let scale = window.window().scale_factor();
-        if seen && self.pictures.borrow().scale() != scale {
+        if seen && (self.pictures.borrow().scale() - scale).abs() > 0.001 {
             self.pictures.borrow_mut().set_scale(scale);
             self.show_everything();
         }

@@ -57,6 +57,9 @@ export global Hub {
     // How strong its colors are, in percent.
     in property <int> intensity: 100;
     callback set-intensity(int);
+    // How large everything in the window is, in percent.
+    in-out property <float> scale: 100;
+    callback choose-scale(int);
     // The user goes by another name from now on.
     callback rename-me(string);
     callback connect-bot();
@@ -348,11 +351,13 @@ export component ServerPanel inherits Rectangle {
     }
 }
 
-// Where the user picks how the app looks.
+// Where the user picks how the app looks, and how large it is.
 export component LooksPanel inherits Rectangle {
+    // How high it can be.
+    in property <length> room;
     callback close;
 
-    height: content.preferred-height;
+    height: min(content.preferred-height, room);
     border-radius: 12px;
     border-width: 1px;
     border-color: Theme.line;
@@ -376,7 +381,7 @@ export component LooksPanel inherits Rectangle {
         spacing: 12px;
         HorizontalLayout {
             Text {
-                text: "Theme";
+                text: "Theme and size";
                 color: Theme.text;
                 font-size: 16px;
                 font-weight: 600;
@@ -385,12 +390,19 @@ export component LooksPanel inherits Rectangle {
             }
             SmallButton { icon: Icons.cross; tip: "Close"; clicked => { root.close(); } }
         }
-        Rectangle {
-            height: ceil(Hub.looks.length / 3) * 60px;
+        // (What's below stays in view, however little room there is.)
+        looks := Flickable {
+            vertical-stretch: 1;
+            mouse-drag-pan-enabled: false;
+            min-height: 0px;
+            preferred-height: self.content-height;
+            max-height: self.content-height;
+            content-width: self.width;
+            content-height: ceil(Hub.looks.length / 3) * 60px;
             for look[i] in Hub.looks: Rectangle {
-                x: mod(i, 3) * (parent.width / 3);
+                x: mod(i, 3) * (looks.width / 3);
                 y: floor(i / 3) * 60px;
-                width: parent.width / 3 - 8px;
+                width: looks.width / 3 - 8px;
                 height: 52px;
                 border-radius: 9px;
                 background: look.base;
@@ -427,7 +439,7 @@ export component LooksPanel inherits Rectangle {
         HorizontalLayout {
             height: 28px;
             spacing: 12px;
-            Text { text: "Intensity"; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+            intensity := Text { text: "Intensity"; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
             Slider {
                 horizontal-stretch: 1;
                 minimum: 0;
@@ -444,6 +456,43 @@ export component LooksPanel inherits Rectangle {
                 vertical-alignment: center;
                 horizontal-alignment: right;
             }
+        }
+        HorizontalLayout {
+            height: 28px;
+            spacing: 12px;
+            Text {
+                // (As wide as the one above, for both sliders to start there.)
+                width: intensity.preferred-width;
+                text: "Size";
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 50;
+                maximum: 200;
+                step: 10;
+                value <=> Hub.scale;
+                accessible-label: "How large everything is";
+                // (Not while it's pulled: it would move away from the mouse.)
+                released(value) => { Hub.choose-scale(round(value / 10) * 10); }
+            }
+            Text {
+                width: 44px;
+                text: round(Hub.scale / 10) * 10 + " %";
+                color: Theme.dim;
+                font-size: 13px;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+            }
+        }
+        Text {
+            text: "Ctrl and + or − do that too. With Ctrl and 0, it's 100 % again.";
+            color: Theme.faint;
+            font-size: 12px;
+            wrap: word-wrap;
         }
     }
 }

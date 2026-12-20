@@ -99,117 +99,125 @@ component Form inherits Rectangle {
 
     background: Theme.base;
 
-    Rectangle {
-        width: min(400px, parent.width - 32px);
-        height: card.preferred-height;
-        border-radius: 16px;
-        border-width: 1px;
-        border-color: Theme.line;
-        background: Theme.panel;
+    scroll := Flickable {
+        // (Only with the wheel: what's typed is marked with the mouse.)
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, card.preferred-height + 32px);
+        Rectangle {
+            x: (scroll.width - self.width) / 2;
+            y: (scroll.content-height - self.height) / 2;
+            width: min(400px, scroll.width - 32px);
+            height: card.preferred-height;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: Theme.panel;
 
-        card := VerticalLayout {
-            padding: 32px;
-            spacing: 18px;
+            card := VerticalLayout {
+                padding: 32px;
+                spacing: 18px;
 
-            VerticalLayout {
-                spacing: 4px;
-                HorizontalLayout {
-                    spacing: 12px;
-                    alignment: start;
-                    if root.logo.width > 0: Image { width: 40px; height: 40px; source: Scale.fit(root.logo, 40px, 40px, false); }
-                    Text { text: "koeyo"; color: Theme.text; font-size: 28px; font-weight: 700; vertical-alignment: center; }
-                }
-                Text {
-                    text: root.fingerprint != "" ? "Is this the right server?" : root.register ? "Make an account" : "Welcome back";
-                    color: Theme.dim;
-                    font-size: 15px;
-                }
-            }
-
-            if root.fingerprint != "": VerticalLayout {
-                spacing: 16px;
-                Text {
-                    text: "You haven't been at " + root.address + " before. Compare its fingerprint with the one its owner sees when the server starts:";
-                    color: Theme.dim;
-                    wrap: word-wrap;
-                }
-                Rectangle {
-                    background: Theme.base;
-                    border-radius: 8px;
-                    VerticalLayout {
-                        padding: 12px;
-                        Text {
-                            text: root.fingerprint;
-                            color: Theme.text;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                        }
+                VerticalLayout {
+                    spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        if root.logo.width > 0: Image { width: 40px; height: 40px; source: Scale.fit(root.logo, 40px, 40px, false); }
+                        Text { text: "koeyo"; color: Theme.text; font-size: 28px; font-weight: 700; vertical-alignment: center; }
+                    }
+                    Text {
+                        text: root.fingerprint != "" ? "Is this the right server?" : root.register ? "Make an account" : "Welcome back";
+                        color: Theme.dim;
+                        font-size: 15px;
                     }
                 }
-                Text {
-                    text: "Your password is only sent if you go on. You won't be asked again unless the fingerprint changes.";
-                    color: Theme.faint;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-                PrimaryButton { text: "It's the right one"; tip: "Trust this server from now on"; clicked => { root.trust(); } }
-                HorizontalLayout {
-                    alignment: center;
-                    LinkButton { text: "Cancel"; clicked => { root.leave(); } }
-                }
-            }
 
-            if root.fingerprint == "": VerticalLayout {
-                spacing: 16px;
-                address-field := Field {
-                    label: "Server";
-                    placeholder: "chat.example.com";
-                    text <=> root.address;
-                    enabled: !root.busy;
-                    accepted => { name-field.focus-text(); }
+                if root.fingerprint != "": VerticalLayout {
+                    spacing: 16px;
+                    Text {
+                        text: "You haven't been at " + root.address + " before. Compare its fingerprint with the one its owner sees when the server starts:";
+                        color: Theme.dim;
+                        wrap: word-wrap;
+                    }
+                    Rectangle {
+                        background: Theme.base;
+                        border-radius: 8px;
+                        VerticalLayout {
+                            padding: 12px;
+                            Text {
+                                text: root.fingerprint;
+                                color: Theme.text;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Your password is only sent if you go on. You won't be asked again unless the fingerprint changes.";
+                        color: Theme.faint;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    PrimaryButton { text: "It's the right one"; tip: "Trust this server from now on"; clicked => { root.trust(); } }
+                    HorizontalLayout {
+                        alignment: center;
+                        LinkButton { text: "Cancel"; clicked => { root.leave(); } }
+                    }
                 }
-                name-field := Field {
-                    label: "Name";
-                    text <=> root.name;
-                    enabled: !root.busy;
-                    accepted => { password-field.focus-text(); }
-                }
-                password-field := Field {
-                    label: "Password";
-                    text <=> root.password;
-                    secret: true;
-                    enabled: !root.busy;
-                    accepted => { root.log-in(root.register); }
-                }
-                if root.register: Field {
-                    label: "Sign-up password";
-                    placeholder: "From whoever runs the server";
-                    text <=> root.sign-up-password;
-                    secret: true;
-                    enabled: !root.busy;
-                    accepted => { root.log-in(root.register); }
-                }
-                if root.error != "": Text {
-                    text: root.error;
-                    color: Theme.danger;
-                    font-size: 13px;
-                    wrap: word-wrap;
-                }
-                PrimaryButton {
-                    text: root.busy ? (root.busy-text != "" ? root.busy-text : "Connecting…") : root.register ? "Make the account" : "Log in";
-                    tip: root.register ? "Make your account on this server" : "";
-                    enabled: !root.busy;
-                    clicked => { root.log-in(root.register); }
-                }
-                HorizontalLayout {
-                    alignment: center;
-                    LinkButton {
-                        text: root.busy ? "Cancel" : root.register ? "I have an account" : "I'm new here";
-                        clicked => {
-                            if (root.busy) {
-                                root.leave();
-                            } else {
-                                root.register = !root.register;
+
+                if root.fingerprint == "": VerticalLayout {
+                    spacing: 16px;
+                    address-field := Field {
+                        label: "Server";
+                        placeholder: "chat.example.com";
+                        text <=> root.address;
+                        enabled: !root.busy;
+                        accepted => { name-field.focus-text(); }
+                    }
+                    name-field := Field {
+                        label: "Name";
+                        text <=> root.name;
+                        enabled: !root.busy;
+                        accepted => { password-field.focus-text(); }
+                    }
+                    password-field := Field {
+                        label: "Password";
+                        text <=> root.password;
+                        secret: true;
+                        enabled: !root.busy;
+                        accepted => { root.log-in(root.register); }
+                    }
+                    if root.register: Field {
+                        label: "Sign-up password";
+                        placeholder: "From whoever runs the server";
+                        text <=> root.sign-up-password;
+                        secret: true;
+                        enabled: !root.busy;
+                        accepted => { root.log-in(root.register); }
+                    }
+                    if root.error != "": Text {
+                        text: root.error;
+                        color: Theme.danger;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    PrimaryButton {
+                        text: root.busy ? (root.busy-text != "" ? root.busy-text : "Connecting…") : root.register ? "Make the account" : "Log in";
+                        tip: root.register ? "Make your account on this server" : "";
+                        enabled: !root.busy;
+                        clicked => { root.log-in(root.register); }
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        LinkButton {
+                            text: root.busy ? "Cancel" : root.register ? "I have an account" : "I'm new here";
+                            clicked => {
+                                if (root.busy) {
+                                    root.leave();
+                                } else {
+                                    root.register = !root.register;
+                                }
                             }
                         }
                     }
@@ -711,7 +719,7 @@ component Chat inherits Rectangle {
                             alignment: center;
                             IconToggle {
                                 icon: Icons.palette;
-                                label: "Theme";
+                                label: "Theme and size";
                                 clicked => {
                                     Hub.looks-shown = !Hub.looks-shown;
                                     root.audio-shown = false;
@@ -1051,6 +1059,7 @@ component Chat inherits Rectangle {
         width: root.watching ? 236px : 420px;
         x: root.watching ? 6px : 10px;
         y: root.height - self.height - 62px;
+        room: root.height - 70px;
         close => {
             Hub.looks-shown = false;
             catcher.focus();
@@ -1076,10 +1085,21 @@ export component AppWindow inherits Window {
     in property <image> logo;
     icon: logo;
     title: (page == Page.chat && Hub.name != "" ? Hub.name + " · koeyo" : "koeyo") + " · " + Updates.number;
-    preferred-width: 1240px;
-    preferred-height: 780px;
-    min-width: 680px;
-    min-height: 620px;
+    // How large everything is, next to how the screen has it. The window doesn't become larger with
+    // that: there's less room in it, down to what's just enough.
+    in property <float> zoom: 1;
+    out property <length> tightest-width: 620px;
+    out property <length> tightest-height: 460px;
+    // How large the window is at first and at least. `zoom.rs` sees to both: slint would go by the
+    // screen's scale alone.
+    out property <length> usual-width: 1240px;
+    out property <length> usual-height: 780px;
+    out property <length> least-width: max(tightest-width, 680px / max(zoom, 1));
+    out property <length> least-height: max(tightest-height, 620px / max(zoom, 1));
+    preferred-width: usual-width;
+    preferred-height: usual-height;
+    min-width: 1px;
+    min-height: 1px;
     background: Theme.base;
     default-font-size: 14px;
     // Whether the theme is light, for what the system draws.

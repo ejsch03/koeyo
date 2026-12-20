@@ -23,6 +23,7 @@ mod theme;
 mod tray;
 mod update;
 mod voice;
+mod zoom;
 
 slint::include_modules!();
 
@@ -50,7 +51,9 @@ fn main() -> Result<()> {
         settings::path(),
     );
     let _tray = tray::start(&window)?;
-    window.run()?;
+    // (The app shows the window.)
+    slint::run_event_loop()?;
+    window.hide()?;
     network.stop();
     Ok(())
 }

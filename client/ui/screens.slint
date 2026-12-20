@@ -219,7 +219,7 @@ export component Picker inherits Rectangle {
                     }
                 }
                 HorizontalLayout {
-                    spacing: 18px;
+                    spacing: root.width < 680px ? 12px : 18px;
                     VerticalLayout {
                         spacing: 5px;
                         Text { text: "Pictures per second"; color: Theme.dim; font-size: 12px; font-weight: 600; }
