@@ -9,6 +9,9 @@ mod logo {
 /// How large Windows may show the program's icon.
 const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 
+/// How large Linux' menus may show it: the sizes that its themes of icons have.
+const LINUX_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
+
 fn main() {
     let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("ui/app.slint", config).expect("the window's design compiles");
@@ -20,14 +23,41 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo says where"));
     let icon = out.join("koeyo.ico");
     fs::write(&icon, ico()).expect("the icon is written");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        let script = out.join("koeyo.rc");
-        let path = icon.display().to_string().replace('\\', "\\\\");
-        fs::write(&script, format!("1 ICON \"{path}\"\n")).expect("the resource script is written");
-        embed_resource::compile(&script, embed_resource::NONE)
-            .manifest_optional()
-            .expect("the icon goes into the program");
+    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("windows") => {
+            let script = out.join("koeyo.rc");
+            let path = icon.display().to_string().replace('\\', "\\\\");
+            fs::write(&script, format!("1 ICON \"{path}\"\n"))
+                .expect("the resource script is written");
+            embed_resource::compile(&script, embed_resource::NONE)
+                .manifest_optional()
+                .expect("the icon goes into the program");
+        }
+        // For the AppImage and the Flatpak (`website/publish-linux.sh`).
+        Ok("linux") => {
+            for size in LINUX_SIZES {
+                fs::write(out.join(format!("koeyo-{size}.png")), png(size))
+                    .expect("the icon is written");
+            }
+        }
+        _ => {}
     }
+}
+
+/// The logo as a PNG.
+fn png(size: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = logo::draw(size).into_iter().flatten().collect();
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, size, size);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::High);
+    let mut writer = encoder.write_header().expect("a PNG's header is written");
+    writer
+        .write_image_data(&pixels)
+        .expect("a PNG's pixels are written");
+    writer.finish().expect("a PNG is written");
+    png
 }
 
 /// An icon file with the logo at each size: as bitmaps with alpha, which every Windows reads.

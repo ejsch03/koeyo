@@ -3,7 +3,7 @@
 Text channels, voice channels, screen sharing, and a bot that plays music from Spotify.
 Everything goes through one server.
 
-- `client`: the app, for Windows so far. Its window is in [Slint](https://slint.dev)
+- `client`: the app, for Windows and Linux. Its window is in [Slint](https://slint.dev)
   (`client/ui`).
 - `server`: passes messages on, and keeps them and the accounts in PostgreSQL. The music bot
   is part of it (`server/src/music`).
@@ -11,10 +11,15 @@ Everything goes through one server.
   what's said (`voice.rs`) and shared (`video.rs`, `sound.rs`), and the QUIC connections
   (`net.rs`).
 - `screen`: captures windows and screens, encodes and decodes them on the GPU, and shows them.
+  So far only on Windows: elsewhere, it says that it can't (`screen/src/elsewhere.rs`).
 - `website`: the page that tells others of koeyo, and what publishes a new version of it.
 
-The app's installer is among the [releases](https://github.com/ejsch03/koeyo/releases/latest). It
-needs a server: somebody's that one is invited to, or [one's own](#running-it).
+The app is among the [releases](https://github.com/ejsch03/koeyo/releases): an installer for
+Windows, and a Flatpak and an AppImage for Linux (on 64-bit PCs), which can't share or watch
+screens yet. It needs a server: somebody's that one is invited to, or [one's own](#running-it).
+
+On Linux, closing the window hides it if there's koeyo's icon beside the clock to bring it back
+(which GNOME only has with an extension), and quits otherwise.
 
 ## Text
 
@@ -196,6 +201,9 @@ cargo run --release -p koeyo-client   # in another terminal
 In the client, enter `localhost` as the server, and choose "I'm new here" to make an account.
 That takes the sign-up password; without one, the server takes no new accounts.
 
+On Linux, building the client takes the headers of ALSA and fontconfig (`libasound2-dev` and
+`libfontconfig1-dev` on Debian and Ubuntu, `alsa-lib-devel` and `fontconfig-devel` on Fedora).
+
 The server only takes clients from the same computer unless it's started with
 `--listen [::]:54288` (after `--`, with `cargo run`); others reach it by UDP on that port.
 
@@ -264,19 +272,29 @@ server. nginx serves it from `/var/www/koeyo`. Its DNS record may be proxied by 
 that of a server that clients connect to.
 
 To publish a new version of the client, and the page with it: raise the version in
-`client/Cargo.toml`, commit and push that, and then, from Git Bash on Windows (with Node.js,
-[GitHub's CLI](https://cli.github.com), and [NSIS](https://nsis.sourceforge.io) for the installer:
-`winget install NSIS.NSIS`):
+`client/Cargo.toml`, commit and push that, and then, for Windows, from Git Bash on Windows (with
+Node.js, [GitHub's CLI](https://cli.github.com), and [NSIS](https://nsis.sourceforge.io) for the
+installer: `winget install NSIS.NSIS`), and for Linux, from Linux on a 64-bit PC (with Node.js,
+GitHub's CLI, podman, squashfs-tools, and flatpak-builder with Flathub):
 
 ```sh
 website/publish.sh             # or with --dry-run, to only have it in target/website
+website/publish-linux.sh       # or with --dry-run, to only have it in target/website-linux
 ```
 
-That makes a release on GitHub, where all downloads come from. Clients update themselves: a few
-hours apart, they read `update.json` from the newest release, which names the installer, its size
-and its SHA-256, and is signed (`update.sig`, Ed25519). A newer one is fetched and checked, and an
-"Update" button installs it without a word, after which koeyo starts again. `publish.sh` signs with `~/.koeyo-publish/update-signing.pem`, whose public
-half is in `client/src/update.rs`; keep a copy of that key somewhere safe, for without it,
+Either makes the version's release on GitHub, where all downloads come from, or adds to it what
+it built, if the other made it of the same commit. The page links to the newest that a release
+has for each system (`website/page.sh`). Linux' koeyo is built in a container with Ubuntu 22.04
+(`website/linux`), so that it runs where glibc is 2.35 or newer, and is put in an AppImage and in
+a Flatpak that runs on Flathub's runtime.
+
+Clients update themselves: a few hours apart, they read `update.json` (Windows') or
+`update-linux.json` (the AppImage's) from the newest release that has it, which names the
+installer or the AppImage, its size and its SHA-256, and is signed (`update.sig`,
+`update-linux.sig`: Ed25519). A newer one is fetched and checked, and an "Update" button installs
+it without a word, after which koeyo starts again. A Flatpak can't replace itself: its button
+shows where the new one is. Both scripts sign with `~/.koeyo-publish/update-signing.pem`, whose
+public half is in `client/src/update.rs`; keep a copy of that key somewhere safe, for without it,
 nobody's koeyo can be updated anymore. Builds are numbered by when they were published
 (`KOEYO_BUILD`), and others, such as `cargo run`'s, aren't updated.
 

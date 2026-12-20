@@ -3,6 +3,7 @@
 
 mod reception;
 
+pub use crate::kinds::watch::{Event, Stats};
 use crate::{
     CRASHED, IfCrashed, Network,
     control::take::Controller,
@@ -36,29 +37,6 @@ const RETRY: Duration = Duration::from_millis(500);
 
 /// ...but not more often than this in a row.
 const MOST_RETRIES: u32 = 5;
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Event {
-    /// Pictures have this size now. The first one comes with it.
-    Size((u32, u32)),
-    /// How it goes, twice per second.
-    Goes(Stats),
-    /// This went wrong, and it's over.
-    Failed(String),
-    /// Whether the user's mouse and keyboard are the sharer's now.
-    Holds(bool),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Stats {
-    pub fps: f32,
-    /// What comes, in bits per second.
-    pub bitrate: u32,
-    /// How long it takes from the sharer's screen to this one, if that's known.
-    pub latency: Option<Duration>,
-    /// The share of packets that get lost.
-    pub loss: f32,
-}
 
 enum Message {
     Datagram(Kind, Bytes, Instant),

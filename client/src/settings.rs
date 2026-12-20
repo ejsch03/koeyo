@@ -126,6 +126,21 @@ pub const STRONGEST: u32 = 200;
 /// What's offered to react with, until the user has favorites.
 const USUAL_REACTIONS: [&str; 8] = ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👀"];
 
+/// Writes a file that only the user may read: outside of Windows, nothing else protects the
+/// token in it (see [`crate::secret`]).
+fn write_own(path: &Path, text: &str) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::{io::Write, os::unix::fs::PermissionsExt};
+        let mut file = fs::File::create(path)?;
+        // (Also if it was there, made otherwise.)
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(text.as_bytes())
+    }
+    #[cfg(not(unix))]
+    fs::write(path, text)
+}
+
 /// Where they're kept; `None` if the system has no place for settings.
 pub fn path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("koeyo").join("client.toml"))
@@ -153,7 +168,7 @@ impl Settings {
         }
         // So there's always a whole file.
         let new = path.with_extension("toml.new");
-        fs::write(&new, toml::to_string(self)?)?;
+        write_own(&new, &toml::to_string(self)?)?;
         fs::rename(&new, path)?;
         Ok(())
     }

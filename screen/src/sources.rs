@@ -1,5 +1,6 @@
 //! What there is to share: windows and screens, with a small picture of each.
 
+pub use crate::kinds::sources::{Source, Thumbnail};
 use crate::{
     capture::{Capture, Target, Waker},
     scale::{Scaled, Scaler, readable},
@@ -28,16 +29,6 @@ use windows::{
     },
     core::{BOOL, PWSTR},
 };
-
-/// Something to share.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Source {
-    pub target: Target,
-    /// A window's title, or which screen it is.
-    pub name: String,
-    /// The window's app, or the screen's size.
-    pub detail: String,
-}
 
 /// All there is to share: screens first, then windows, those used last first.
 pub fn list() -> Vec<Source> {
@@ -204,13 +195,6 @@ fn app(process: u32) -> Option<String> {
         let first = letters.next()?.to_uppercase();
         Some(first.chain(letters).collect())
     }
-}
-
-/// A small picture: red, green, blue and alpha for each pixel.
-#[derive(Clone, Debug)]
-pub struct Thumbnail {
-    pub pixels: Vec<u8>,
-    pub size: (u32, u32),
 }
 
 /// How long something gets to have a picture taken of it. Windows that don't change have one

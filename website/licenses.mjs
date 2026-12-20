@@ -1,17 +1,20 @@
-// Writes the licenses of everything that ends up in the client: node licenses.mjs <target>
+// Writes the licenses of everything that ends up in the client, as it's built for these systems:
+// node licenses.mjs <target>...
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-const target = process.argv[2];
+const targets = process.argv.slice(2);
 const cargo = (...args) => execFileSync("cargo", args, { encoding: "utf8", maxBuffer: 1 << 28 });
 const metadata = JSON.parse(cargo("metadata", "--format-version=1", "--locked"));
 
 // All that the client needs to run, not what's only for building or testing it.
 const tree = ["tree", "--locked", "-p=koeyo-client", "-e=normal", "--prefix=none", "-f={p}"];
 const needed = new Set();
-for (const line of cargo(...tree, `--target=${target}`).split("\n")) {
-  needed.add(line.split(" ").slice(0, 2).join(" ").replace(" v", " "));
+for (const target of targets) {
+  for (const line of cargo(...tree, `--target=${target}`).split("\n")) {
+    needed.add(line.split(" ").slice(0, 2).join(" ").replace(" v", " "));
+  }
 }
 const packages = metadata.packages.filter((p) => needed.has(`${p.name} ${p.version}`));
 
@@ -48,10 +51,13 @@ for (const p of packages.sort((a, b) => (a.name < b.name ? -1 : 1))) {
   for (const text of new Set(own)) add(text, what);
 }
 
-// What NVIDIA's header, which the bindings to its encoder are made from, asks to be told.
-const bindings = readFileSync(new URL("../screen/src/encoder/nvenc/sys.rs", import.meta.url), "utf8");
-const notice = /^\/\/ Copyright \(c\)[^]*?(?=^(?!\/\/))/m.exec(bindings)[0];
-add(notice.replace(/^\/\/ ?/gm, "").trim(), "nvEncodeAPI.h");
+// What NVIDIA's header, which the bindings to its encoder are made from, asks to be told. (Only
+// Windows' koeyo has them.)
+if (targets.some((target) => target.includes("windows"))) {
+  const bindings = readFileSync(new URL("../screen/src/encoder/nvenc/sys.rs", import.meta.url), "utf8");
+  const notice = /^\/\/ Copyright \(c\)[^]*?(?=^(?!\/\/))/m.exec(bindings)[0];
+  add(notice.replace(/^\/\/ ?/gm, "").trim(), "nvEncodeAPI.h");
+}
 
 const line = "=".repeat(80);
 console.log(`koeyo is made with the following. Their licenses are below.\n\n${list.join("\n")}`);

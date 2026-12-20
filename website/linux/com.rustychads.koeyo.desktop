@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=koeyo
+GenericName=Voice and text chat
+Comment=Talk and write with friends
+Exec=koeyo
+Icon=com.rustychads.koeyo
+Terminal=false
+Categories=Network;Chat;InstantMessaging;
+Keywords=voice;chat;call;channel;
+StartupWMClass=com.rustychads.koeyo
+SingleMainWindow=true

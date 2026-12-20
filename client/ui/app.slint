@@ -797,7 +797,9 @@ component Chat inherits Rectangle {
                                 Text { text: "Update"; color: Theme.live; font-size: 13px; font-weight: 600; vertical-alignment: center; }
                             }
                             update-touch := Tip {
-                                tip: "koeyo " + Updates.ready-version + " is ready (this is " + Updates.version + "): it installs, and koeyo starts again";
+                                tip: Updates.by-hand
+                                    ? "koeyo " + Updates.ready-version + " is out (this is " + Updates.version + "): get it where you got this one"
+                                    : "koeyo " + Updates.ready-version + " is ready (this is " + Updates.version + "): it installs, and koeyo starts again";
                                 mouse-cursor: pointer;
                                 clicked => { Updates.install(); }
                             }

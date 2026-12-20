@@ -1,9 +1,6 @@
 // Without a terminal window beside it, unless it's being worked on.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[cfg(not(windows))]
-compile_error!("koeyo-screen only has what Windows takes so far");
-
 mod app;
 mod chime;
 mod crowd;
@@ -31,6 +28,9 @@ use anyhow::Result;
 use slint::ComponentHandle;
 use tracing_subscriber::EnvFilter;
 
+/// What Linux knows koeyo by: its window, its icon and its menu entry, and its Flatpak.
+pub const APP_ID: &str = "com.rustychads.koeyo";
+
 fn main() -> Result<()> {
     // Menus are drawn like the rest of the window, in its theme, rather than by Windows.
     // SAFETY: nothing runs yet that could read the environment meanwhile.
@@ -43,6 +43,8 @@ fn main() -> Result<()> {
     }
 
     let window = AppWindow::new()?;
+    // (Before the window is there. Windows goes by the program instead.)
+    slint::set_xdg_app_id(APP_ID)?;
     let mut network = net::start()?;
     app::start(
         &window,
@@ -55,5 +57,7 @@ fn main() -> Result<()> {
     slint::run_event_loop()?;
     window.hide()?;
     network.stop();
+    // An update that replaced koeyo starts, now that this one is done.
+    update::start_installed();
     Ok(())
 }

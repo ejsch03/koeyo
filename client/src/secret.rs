@@ -1,4 +1,6 @@
 //! What only the user may read: protected by Windows for their account on this computer.
+//! Elsewhere it's as it is, and the file that it's kept in is the user's alone to read (see
+//! `settings.rs`).
 
 /// \`text\`, protected, as hex. \`None\` if that doesn't work.
 pub fn hide(text: &str) -> Option<String> {
@@ -81,6 +83,7 @@ mod imp {
     }
 }
 
+/// As it is.
 #[cfg(not(windows))]
 mod imp {
     pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
@@ -102,6 +105,8 @@ mod tests {
         assert!(!hidden.contains("abc123"));
         assert_eq!(reveal(&hidden).as_deref(), Some("abc123"));
         assert_eq!(reveal("zz"), None);
+        // What Windows protected is no longer anything when it's cut short.
+        #[cfg(windows)]
         assert_eq!(reveal(&hidden[2..]), None);
     }
 }

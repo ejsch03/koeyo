@@ -1,6 +1,7 @@
 //! Captures a window or a whole screen, with what Windows offers for that (Windows Graphics
 //! Capture): each picture is a texture on the GPU, and comes when something changed.
 
+pub use crate::kinds::capture::Target;
 use crate::{gpu::Gpu, start_com};
 use anyhow::{Context as _, Result, bail};
 use std::{
@@ -42,13 +43,6 @@ use windows::{
     },
     core::{HSTRING, Interface, Owned, PCWSTR, factory, h},
 };
-
-/// What to capture. (Windows' numbers for them.)
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Target {
-    Window(isize),
-    Screen(isize),
-}
 
 impl Target {
     /// The screen it's on.

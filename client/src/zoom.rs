@@ -86,7 +86,9 @@ impl Zoom {
         self.make_room_soon();
     }
 
-    /// Before the window is first shown: gives it the size that it comes with.
+    /// Before the window is first shown: gives it the size that it comes with. (Wayland's only
+    /// comes once it's shown, in the size that it prefers.)
+    #[cfg(windows)]
     pub fn open(&self) {
         self.apply();
         let Some(window) = self.window.upgrade() else {

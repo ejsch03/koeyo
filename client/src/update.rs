@@ -1,7 +1,12 @@
-//! Updates. The newest release says which build of koeyo it is, which is signed; that build's
-//! installer is fetched and checked against it, and once the user says so, it installs, and koeyo
-//! starts again. Builds that weren't made to be released (as when trying something out) aren't
+//! Updates. The newest release says which build of koeyo it is, which is signed; that build is
+//! fetched and checked against it, and once the user says so, it's installed, and koeyo starts
+//! again. Builds that weren't made to be released (as when trying something out) aren't
 //! updated.
+//!
+//! On Windows, what's fetched is the installer, which closes koeyo and starts the new one. On
+//! Linux, it's the AppImage, which takes the place of this one, and starts once this one has
+//! closed. A Flatpak can't change itself: its user is shown where the new one is, to install it
+//! as they did this one.
 
 use anyhow::{Context, Result, ensure};
 use aws_lc_rs::{
@@ -19,7 +24,36 @@ use tracing::{debug, info};
 
 /// Where updates come from, unless `KOEYO_UPDATES` says otherwise: the newest release's files.
 /// (Koeyos from before there were releases look on the website, which sends them there.)
+#[cfg(windows)]
 const SITE: &str = "https://github.com/ejsch03/koeyo/releases/latest/download/";
+
+/// Linux' come from the newest release that has them, which needn't be the newest of all (that
+/// may be Windows' alone, as a Linux release may be Linux' alone): GitHub lists them, newest
+/// first.
+#[cfg(not(windows))]
+const RELEASES: &str = "https://api.github.com/repos/ejsch03/koeyo/releases?per_page=10";
+#[cfg(not(windows))]
+const DOWNLOADS: &str = "https://github.com/ejsch03/koeyo/releases/download/";
+
+/// Where a Flatpak's user gets a newer one.
+#[cfg(not(windows))]
+const PAGE: &str = "https://koeyo.rustychads.com/#linux";
+
+/// What of a release is for this system: what it says of its build, signed, and what installs
+/// that build.
+#[cfg(windows)]
+mod names {
+    pub const MANIFEST: &str = "update.json";
+    pub const SIGNATURE: &str = "update.sig";
+    pub const FILE: &str = "koeyo-setup.exe";
+}
+#[cfg(not(windows))]
+mod names {
+    pub const MANIFEST: &str = "update-linux.json";
+    pub const SIGNATURE: &str = "update-linux.sig";
+    pub const FILE: &str = "koeyo-x86_64.AppImage";
+}
+use names::{FILE, MANIFEST, SIGNATURE};
 
 /// What the release's key signs with. (Its private half never leaves whoever publishes.)
 const KEY: [u8; 32] = [
@@ -35,6 +69,8 @@ const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const MOST_MANIFEST: usize = 16 << 10;
 const MOST_SIGNATURE: usize = 1 << 10;
 const MOST_INSTALLER: usize = 256 << 20;
+#[cfg(not(windows))]
+const MOST_LISTING: usize = 1 << 20;
 
 /// This build, as releases number them: when it was published.
 pub fn build() -> Option<u64> {
@@ -63,7 +99,7 @@ pub fn named(version: &str, build: Option<u64>) -> String {
 pub struct Manifest {
     pub build: u64,
     pub version: String,
-    /// The installer: its name there, how large it is, and its SHA-256.
+    /// What installs it: its name there, how large it is, and its SHA-256.
     pub file: String,
     pub size: u64,
     pub sha256: String,
@@ -77,16 +113,16 @@ fn read(manifest: &[u8], signature: &[u8], key: &[u8]) -> Result<Manifest> {
         .context("what the release says of itself isn't signed by its key")?;
     let manifest: Manifest =
         serde_json::from_slice(manifest).context("what the release says of itself")?;
-    // Only an installer that's there, by name.
+    // Only what's there, by name.
     let name = manifest.file.split('?').next().unwrap_or_default();
     ensure!(
-        name == "koeyo-setup.exe" && !manifest.file.contains(['/', '\\', '#']),
-        "the update isn't koeyo's installer"
+        name == FILE && !manifest.file.contains(['/', '\\', '#']),
+        "the update isn't koeyo's {FILE}"
     );
     Ok(manifest)
 }
 
-/// Whether that's the installer the manifest names.
+/// Whether that's what the manifest names.
 fn is_it(manifest: &Manifest, content: &[u8]) -> bool {
     let hash: String = digest(&SHA256, content)
         .as_ref()
@@ -96,37 +132,154 @@ fn is_it(manifest: &Manifest, content: &[u8]) -> bool {
     content.len() as u64 == manifest.size && hash.eq_ignore_ascii_case(&manifest.sha256)
 }
 
-/// A newer build's installer, fetched and checked.
-#[derive(Debug)]
-pub struct Ready {
-    pub manifest: Manifest,
-    path: PathBuf,
+/// How this koeyo takes an update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Way {
+    /// The installer is fetched, and installs it.
+    #[cfg(windows)]
+    Installer,
+    /// The AppImage that this one is, at this path: it's fetched, and put in its place.
+    #[cfg(not(windows))]
+    AppImage(PathBuf),
+    /// The user gets it where they got this one, as with a Flatpak.
+    #[cfg(not(windows))]
+    ByHand,
 }
 
-impl Ready {
-    /// Installs it, without asking anything; the installer closes this koeyo, and starts the
-    /// new one.
-    pub fn install(&self) -> Result<()> {
-        // (As it was checked: nothing changed it meanwhile.)
-        let content = fs::read(&self.path).context("the installer is gone")?;
-        ensure!(
-            is_it(&self.manifest, &content),
-            "the installer changed since it was checked"
-        );
-        std::process::Command::new(&self.path)
-            .args(["/S", "/relaunch"])
-            .spawn()
-            .context("the installer doesn't start")?;
-        Ok(())
+impl Way {
+    /// Whether what installs it is fetched first.
+    fn fetches(&self) -> bool {
+        match self {
+            #[cfg(not(windows))]
+            Self::ByHand => false,
+            _ => true,
+        }
     }
 }
 
-/// Looks for a newer build in the background, and says once its installer is ready.
+/// How this koeyo takes an update, if it does.
+#[cfg(windows)]
+fn way() -> Option<Way> {
+    Some(Way::Installer)
+}
+
+/// How this koeyo takes an update, if it does: not if it was installed otherwise, as by a
+/// distribution.
+#[cfg(not(windows))]
+fn way() -> Option<Way> {
+    // (The AppImage's runtime says where it is.)
+    if let Some(path) = std::env::var_os("APPIMAGE") {
+        return Some(Way::AppImage(path.into()));
+    }
+    std::env::var_os("FLATPAK_ID").map(|_| Way::ByHand)
+}
+
+/// A newer build, fetched and checked (unless it's installed by hand).
+#[derive(Debug)]
+pub struct Ready {
+    pub manifest: Manifest,
+    way: Way,
+    /// Where it was fetched to.
+    path: Option<PathBuf>,
+}
+
+impl Ready {
+    /// Whether the user installs it themselves, which they're shown where.
+    pub fn by_hand(&self) -> bool {
+        self.path.is_none()
+    }
+
+    /// Installs it, without asking anything. Returns whether koeyo is to close for that, after
+    /// which the new one starts.
+    pub fn install(&self) -> Result<bool> {
+        let Some(path) = &self.path else {
+            #[cfg(not(windows))]
+            std::process::Command::new("xdg-open")
+                .arg(PAGE)
+                .spawn()
+                .context("the browser doesn't start")?;
+            return Ok(false);
+        };
+        // (As it was checked: nothing changed it meanwhile.)
+        let content = fs::read(path).context("the update is gone")?;
+        ensure!(
+            is_it(&self.manifest, &content),
+            "the update changed since it was checked"
+        );
+        match &self.way {
+            // The installer closes this koeyo, and starts the new one.
+            #[cfg(windows)]
+            Way::Installer => {
+                std::process::Command::new(path)
+                    .args(["/S", "/relaunch"])
+                    .spawn()
+                    .context("the installer doesn't start")?;
+            }
+            #[cfg(not(windows))]
+            Way::AppImage(appimage) => replace(appimage, &content)?,
+            #[cfg(not(windows))]
+            Way::ByHand => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+/// The AppImage that took the place of this one, which starts once this one has closed.
+#[cfg(not(windows))]
+static INSTALLED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Puts the new AppImage in the place of this one: beside it, and then over it, so that it's
+/// either the one or the other. (This one goes on running as it is.)
+#[cfg(not(windows))]
+fn replace(appimage: &std::path::Path, content: &[u8]) -> Result<()> {
+    use std::{
+        io::Write,
+        os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    };
+    let name = appimage.file_name().context("the AppImage has no name")?;
+    let new = appimage.with_file_name(format!(".{}.new", name.to_string_lossy()));
+    let written = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o755)
+            .open(&new)?;
+        // (Also if it was there, made otherwise.)
+        file.set_permissions(fs::Permissions::from_mode(0o755))?;
+        file.write_all(content)?;
+        file.sync_all()?;
+        fs::rename(&new, appimage)
+    })();
+    if let Err(e) = written {
+        let _ = fs::remove_file(&new);
+        let folder = appimage.parent().unwrap_or(appimage);
+        return Err(e).with_context(|| format!("koeyo can't write to {}", folder.display()));
+    }
+    let _ = INSTALLED.set(appimage.to_owned());
+    Ok(())
+}
+
+/// Starts the AppImage that took the place of this one, if one did. (Windows' installer starts
+/// the new koeyo itself.)
+pub fn start_installed() {
+    #[cfg(not(windows))]
+    if let Some(appimage) = INSTALLED.get()
+        && let Err(e) = std::process::Command::new(appimage).spawn()
+    {
+        tracing::warn!("the new koeyo doesn't start: {e}");
+    }
+}
+
+/// Looks for a newer build in the background, and says once it's ready.
 pub fn watch(ready: impl Fn(Ready) + Send + 'static) {
     let Some(ours) = build() else {
         return debug!("this build isn't updated");
     };
-    let site = std::env::var("KOEYO_UPDATES").unwrap_or_else(|_| SITE.into());
+    let Some(way) = way() else {
+        return debug!("koeyo isn't updated where it's installed like this");
+    };
+    let site = std::env::var("KOEYO_UPDATES").ok();
     let spawned = std::thread::Builder::new()
         .name("updates".into())
         .spawn(move || {
@@ -138,7 +291,15 @@ pub fn watch(ready: impl Fn(Ready) + Send + 'static) {
                 let Ok(client) = client() else { return };
                 tokio::time::sleep(FIRST).await;
                 loop {
-                    match look(&client, &site, ours, &KEY).await {
+                    let found = match &site {
+                        Some(site) => Ok(site.clone()),
+                        None => newest(&client).await,
+                    };
+                    let found = match found {
+                        Ok(site) => look(&client, &site, ours, &KEY, &way).await,
+                        Err(e) => Err(e),
+                    };
+                    match found {
                         Ok(Some(found)) => {
                             info!("koeyo {} is ready to install", found.manifest.version);
                             return ready(found);
@@ -153,6 +314,52 @@ pub fn watch(ready: impl Fn(Ready) + Send + 'static) {
     if let Err(e) = spawned {
         debug!("no updates: {e}");
     }
+}
+
+/// Where the newest build for this system is.
+#[cfg(windows)]
+async fn newest(_client: &reqwest::Client) -> Result<String> {
+    Ok(SITE.into())
+}
+
+/// Where the newest build for this system is: in the newest release that has one.
+#[cfg(not(windows))]
+async fn newest(client: &reqwest::Client) -> Result<String> {
+    let listing = get(client, RELEASES, MOST_LISTING).await?;
+    let tag = newest_with(&listing, MANIFEST)?.context("no release has koeyo for Linux")?;
+    Ok(format!("{DOWNLOADS}{tag}/"))
+}
+
+/// Of the releases that GitHub lists, the newest that has a file of this name. (Of a name that
+/// can be part of a link, as GitHub's are.)
+#[cfg(not(windows))]
+fn newest_with(listing: &[u8], file: &str) -> Result<Option<String>> {
+    #[derive(Deserialize)]
+    struct Release {
+        tag_name: String,
+        #[serde(default)]
+        draft: bool,
+        #[serde(default)]
+        prerelease: bool,
+        assets: Vec<Asset>,
+    }
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+    }
+    let releases: Vec<Release> =
+        serde_json::from_slice(listing).context("what GitHub says of the releases")?;
+    let found = releases.into_iter().find(|release| {
+        !release.draft && !release.prerelease && release.assets.iter().any(|a| a.name == file)
+    });
+    let Some(found) = found else { return Ok(None) };
+    let fits = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    ensure!(
+        found.tag_name.chars().all(fits) && !found.tag_name.starts_with('.'),
+        "a release is called {:?}",
+        found.tag_name
+    );
+    Ok(Some(found.tag_name))
 }
 
 /// HTTPS, with the same cryptography as the rest of koeyo, and the usual authorities.
@@ -172,40 +379,58 @@ fn client() -> Result<reqwest::Client> {
     Ok(client)
 }
 
-/// Looks once: a newer build's installer, if there is one, fetched (unless it was already) and
-/// checked.
+/// Looks once: a newer build, if there is one at `site`, fetched (unless it was already, or it's
+/// installed by hand) and checked.
 async fn look(
     client: &reqwest::Client,
     site: &str,
     ours: u64,
     key: &[u8],
+    way: &Way,
 ) -> Result<Option<Ready>> {
     // (Past any cache.)
     let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let manifest = get(client, &format!("{site}update.json?t={now}"), MOST_MANIFEST).await?;
-    let signature = get(client, &format!("{site}update.sig?t={now}"), MOST_SIGNATURE).await?;
+    let manifest = get(client, &format!("{site}{MANIFEST}?t={now}"), MOST_MANIFEST).await?;
+    let signature = get(
+        client,
+        &format!("{site}{SIGNATURE}?t={now}"),
+        MOST_SIGNATURE,
+    )
+    .await?;
     let manifest = read(&manifest, &signature, key)?;
     if manifest.build <= ours {
         return Ok(None);
     }
+    if !way.fetches() {
+        return Ok(Some(Ready {
+            manifest,
+            way: way.clone(),
+            path: None,
+        }));
+    }
     let folder = std::env::temp_dir().join("koeyo-update");
-    let path = folder.join(format!("koeyo-setup-{}.exe", manifest.build));
+    let (stem, extension) = FILE.rsplit_once('.').unwrap_or((FILE, ""));
+    let path = folder.join(format!("{stem}-{}.{extension}", manifest.build));
     let fetched = fs::read(&path).is_ok_and(|content| is_it(&manifest, &content));
     if !fetched {
         let content = get(client, &format!("{site}{}", manifest.file), MOST_INSTALLER).await?;
         ensure!(
             is_it(&manifest, &content),
-            "the installer isn't the one that was signed"
+            "the update isn't the one that was signed"
         );
         // (Older ones are of no more use.)
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder)?;
         fs::write(&path, &content)?;
     }
-    Ok(Some(Ready { manifest, path }))
+    Ok(Some(Ready {
+        manifest,
+        way: way.clone(),
+        path: Some(path),
+    }))
 }
 
 async fn get(client: &reqwest::Client, url: &str, most: usize) -> Result<Vec<u8>> {
@@ -242,11 +467,21 @@ mod tests {
             .into_bytes()
     }
 
+    /// A way of installing it that fetches it first.
+    #[cfg(windows)]
+    fn fetching() -> Way {
+        Way::Installer
+    }
+    #[cfg(not(windows))]
+    fn fetching() -> Way {
+        Way::AppImage(std::env::temp_dir().join("koeyo-test.AppImage"))
+    }
+
     #[test]
     fn only_what_the_key_signed_is_believed() {
         let (keys, other) = (keys(), keys());
         let key = keys.public_key().as_ref();
-        let said = manifest("koeyo-setup.exe?v=abc", b"installer");
+        let said = manifest(&format!("{FILE}?v=abc"), b"installer");
         let read = read(&said, keys.sign(&said).as_ref(), key).unwrap();
         assert_eq!((read.build, read.version.as_str()), (1766100000, "0.2.0"));
         assert!(
@@ -259,13 +494,18 @@ mod tests {
         let mut changed = said.clone();
         changed[12] ^= 1;
         assert!(super::read(&changed, keys.sign(&said).as_ref(), key).is_err());
-        // Nothing but koeyo's installer, even signed.
-        for file in [
-            "evil.exe",
-            "../koeyo-setup.exe",
-            "https://elsewhere/koeyo-setup.exe",
-            "x/koeyo-setup.exe",
-        ] {
+        // Nothing but koeyo's, even signed: not another system's either.
+        let others = [
+            "evil.exe".into(),
+            format!("../{FILE}"),
+            format!("https://elsewhere/{FILE}"),
+            format!("x/{FILE}"),
+            match FILE {
+                "koeyo-setup.exe" => "koeyo-x86_64.AppImage".into(),
+                _ => "koeyo-setup.exe".into(),
+            },
+        ];
+        for file in &others {
             let said = manifest(file, b"installer");
             assert!(
                 super::read(&said, keys.sign(&said).as_ref(), key).is_err(),
@@ -306,52 +546,126 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_newer_installer_is_fetched_and_checked() {
+    async fn a_newer_build_is_fetched_and_checked() {
         let keys = keys();
         let key = keys.public_key().as_ref().to_vec();
         let installer = b"a newer koeyo".to_vec();
-        let said = manifest("koeyo-setup.exe?v=abc", &installer).to_vec();
+        let said = manifest(&format!("{FILE}?v=abc"), &installer).to_vec();
         let signature = keys.sign(&said).as_ref().to_vec();
         let client = client().unwrap();
         let site = website(vec![
-            ("update.json", said.clone()),
-            ("update.sig", signature.clone()),
-            ("koeyo-setup.exe", installer.clone()),
+            (MANIFEST, said.clone()),
+            (SIGNATURE, signature.clone()),
+            (FILE, installer.clone()),
         ])
         .await;
         // Newer than this one: fetched, where it stays, as it was signed.
-        let ready = look(&client, &site, 1, &key).await.unwrap().unwrap();
-        assert_eq!(fs::read(&ready.path).unwrap(), installer);
+        let way = fetching();
+        let ready = look(&client, &site, 1, &key, &way).await.unwrap().unwrap();
+        let path = ready.path.clone().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), installer);
+        assert!(!ready.by_hand());
         // Not newer: nothing to do.
         assert!(
-            look(&client, &site, 1766100000, &key)
+            look(&client, &site, 1766100000, &key, &way)
                 .await
                 .unwrap()
                 .is_none()
         );
-        fs::remove_file(&ready.path).unwrap();
+        fs::remove_file(&path).unwrap();
         // Another installer than the one that was signed isn't taken.
         let site = website(vec![
-            ("update.json", said),
-            ("update.sig", signature),
-            ("koeyo-setup.exe", b"something else".to_vec()),
+            (MANIFEST, said),
+            (SIGNATURE, signature),
+            (FILE, b"something else".to_vec()),
         ])
         .await;
-        assert!(look(&client, &site, 1, &key).await.is_err());
-        assert!(!ready.path.exists());
+        assert!(look(&client, &site, 1, &key, &way).await.is_err());
+        assert!(!path.exists());
     }
 
-    /// What `website/publish.sh --dry-run` left: signed so that clients believe it.
+    /// A Flatpak's user is only told: nothing is fetched.
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn a_flatpak_is_updated_by_hand() {
+        let keys = keys();
+        let key = keys.public_key().as_ref().to_vec();
+        let said = manifest(FILE, b"a newer koeyo").to_vec();
+        let signature = keys.sign(&said).as_ref().to_vec();
+        // (Without the AppImage itself.)
+        let site = website(vec![(MANIFEST, said), (SIGNATURE, signature)]).await;
+        let client = client().unwrap();
+        let ready = look(&client, &site, 1, &key, &Way::ByHand);
+        let ready = ready.await.unwrap().unwrap();
+        assert!(ready.by_hand());
+        assert_eq!(ready.manifest.build, 1766100000);
+    }
+
+    /// The new AppImage takes the place of the old one, which goes on as it is.
+    #[cfg(not(windows))]
     #[test]
-    #[ignore = "after website/publish.sh --dry-run"]
+    fn an_appimage_is_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("koeyo-replaced-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let appimage = folder.join("koeyo.AppImage");
+        fs::write(&appimage, b"the old one").unwrap();
+        let old = fs::File::open(&appimage).unwrap();
+        replace(&appimage, b"the new one").unwrap();
+        assert_eq!(fs::read(&appimage).unwrap(), b"the new one");
+        let mode = fs::metadata(&appimage).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        // What runs still reads what it was.
+        let mut was = String::new();
+        std::io::Read::read_to_string(&mut &old, &mut was).unwrap();
+        assert_eq!(was, "the old one");
+        assert_eq!(INSTALLED.get(), Some(&appimage));
+        // Nothing's left beside it.
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Where it can't be written, it's said so, and nothing's changed.
+    #[cfg(not(windows))]
+    #[test]
+    fn an_appimage_where_nobody_writes_stays() {
+        let appimage = std::path::Path::new("/proc/koeyo.AppImage");
+        let e = replace(appimage, b"the new one").unwrap_err();
+        assert!(format!("{e:#}").contains("can't write to /proc"), "{e:#}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_takes_the_newest_release_that_has_its_build() {
+        let listing = br#"[
+            {"tag_name": "v0.3.0", "draft": true, "prerelease": false, "assets": [{"name": "update-linux.json"}]},
+            {"tag_name": "v0.2.9", "draft": false, "prerelease": false, "assets": [{"name": "update.json"}]},
+            {"tag_name": "v0.2.8", "draft": false, "prerelease": true, "assets": [{"name": "update-linux.json"}]},
+            {"tag_name": "v0.2.7", "draft": false, "prerelease": false, "assets": [{"name": "update.json"}, {"name": "update-linux.json"}]},
+            {"tag_name": "v0.2.6", "draft": false, "prerelease": false, "assets": [{"name": "update-linux.json"}]}
+        ]"#;
+        let newest = newest_with(listing, MANIFEST).unwrap();
+        assert_eq!(newest.as_deref(), Some("v0.2.7"));
+        assert_eq!(newest_with(b"[]", MANIFEST).unwrap(), None);
+        // Nothing that would lead elsewhere.
+        for tag in ["../x", "v1/../../y", "v1?z", ".."] {
+            let listing = format!(
+                r#"[{{"tag_name": "{tag}", "assets": [{{"name": "update-linux.json"}}]}}]"#
+            );
+            assert!(newest_with(listing.as_bytes(), MANIFEST).is_err(), "{tag}");
+        }
+        assert!(newest_with(b"{\"message\": \"rate limited\"}", MANIFEST).is_err());
+    }
+
+    /// What `website/publish.sh --dry-run` (or `publish-linux.sh`'s) left: signed so that clients
+    /// believe it.
+    #[test]
+    #[ignore = "after website/publish.sh --dry-run, or website/publish-linux.sh --dry-run"]
     fn what_was_published_is_believed() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/website");
-        let said = fs::read(out.join("update.json")).unwrap();
-        let read = read(&said, &fs::read(out.join("update.sig")).unwrap(), &KEY).unwrap();
-        assert!(is_it(
-            &read,
-            &fs::read(out.join("koeyo-setup.exe")).unwrap()
-        ));
+        let said = fs::read(out.join(MANIFEST)).unwrap();
+        let read = read(&said, &fs::read(out.join(SIGNATURE)).unwrap(), &KEY).unwrap();
+        assert!(is_it(&read, &fs::read(out.join(FILE)).unwrap()));
         println!("{read:?}");
     }
 

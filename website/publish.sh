@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds the client and its installer, makes a release of them on GitHub, and puts the page that
-# links to it on the website. For Git Bash on Windows, with NSIS installed, and gh logged in.
+# Builds the client and its installer, puts them in this version's release on GitHub (which it
+# makes, if publish-linux.sh hasn't yet), and puts the page that links to it on the website. For
+# Git Bash on Windows, with NSIS installed, Node.js, and gh logged in.
 # `publish.sh --dry-run` leaves the result in target/website.
 #
 # Clients update themselves from update.json, which is signed with the key at
@@ -27,7 +28,8 @@ if [ "$ours" != "$theirs" ]; then
     exit 1
 fi
 
-# The release is made of what's on GitHub, and has a version of its own.
+# The release is made of what's on GitHub, and has a version of its own. Linux' koeyo may be in it
+# already, if it was made of the same.
 number=$(sed -n 's/^version = "\(.*\)"/\1/p' client/Cargo.toml)
 tag=v$number
 if [ "${1:-}" != --dry-run ]; then
@@ -40,8 +42,14 @@ if [ "${1:-}" != --dry-run ]; then
         exit 1
     fi
     if gh release view "$tag" --repo $repo > /dev/null 2>&1; then
-        echo "There's a $tag already: raise the version in client/Cargo.toml." >&2
-        exit 1
+        if gh release view "$tag" --repo $repo --json assets --jq '.assets[].name' | grep -qx update.json; then
+            echo "There's a $tag for Windows already: raise the version in client/Cargo.toml." >&2
+            exit 1
+        fi
+        if [ "$(gh api "repos/$repo/commits/$tag" --jq .sha)" != "$(git rev-parse HEAD)" ]; then
+            echo "$tag was made of another commit: raise the version in client/Cargo.toml." >&2
+            exit 1
+        fi
     fi
 fi
 
@@ -63,7 +71,7 @@ fi
 rm -rf $out
 mkdir -p $out
 cp website/*.{html,css,svg,webp,jpg} $out
-node website/licenses.mjs $target > $out/licenses.txt
+node website/licenses.mjs $target x86_64-unknown-linux-gnu > $out/licenses.txt
 
 # The installer, with the icon that the build drew.
 icon=$(find target/$target/release/build -path '*koeyo-client*' -name koeyo.ico -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)
@@ -71,8 +79,8 @@ w() { cygpath -aw "$1"; }  # makensis reads paths from its script's folder
 "$makensis" -V2 -DVERSION="$number" -DEXE="$(w $client)" -DICON="$(w "$icon")" \
     -DLICENSES="$(w $out/licenses.txt)" -DOUT="$(w $out/koeyo-setup.exe)" "$(w website/installer.nsi)"
 
-# What changes has its version in its link, for nobody to get an old one from a cache.
-version=$(cd $out && cat koeyo-setup.exe *.css *.svg *.webp *.txt | sha256sum | cut -c1-12)
+# (Each build's own link, as when it came from the website.)
+version=$(sha256sum $out/koeyo-setup.exe | cut -c1-12)
 size=$(stat -c %s $out/koeyo-setup.exe)
 sha256=$(sha256sum $out/koeyo-setup.exe | cut -d' ' -f1)
 
@@ -83,22 +91,23 @@ openssl pkeyutl -sign -rawin -inkey "$key" -in $out/update.json -out $out/update
 openssl pkey -in "$key" -pubout -out $out/key.pub
 openssl pkeyutl -verify -rawin -pubin -inkey $out/key.pub -in $out/update.json -sigfile $out/update.sig > /dev/null
 rm $out/key.pub
-sed -i \
-    -e "s/{{V}}/$version/g" \
-    -e "s/{{VERSION}}/$number/" \
-    -e "s|{{DOWNLOAD}}|https://github.com/$repo/releases/download/$tag/koeyo-setup.exe|" \
-    -e "s/{{DATE}}/$(LC_ALL=C date '+%B %-d, %Y')/" \
-    -e "s/{{MB}}/$((size / 1000000))/" \
-    -e "s/{{SHA256}}/$sha256/" \
-    $out/index.html
-if grep -F '{{' $out/index.html; then exit 1; fi
+website/page.sh $out "$tag"
 
 [ "${1:-}" = --dry-run ] && exit
 # The installer is downloaded from GitHub, and clients look for updates there, so from here on they
-# get this one. (gh shows the release once all of its files are there.)
-gh release create "$tag" --repo $repo --target "$(git rev-parse HEAD)" --title "koeyo $number" --latest \
-    --notes "For Windows 10 or 11 (64-bit): run **koeyo-setup.exe**. Those who have koeyo are offered the update in the app." \
-    $out/koeyo-setup.exe $out/update.json $out/update.sig $out/licenses.txt
+# get this one. (gh shows a new release once all of its files are there; one that Linux' koeyo
+# is in only becomes the newest once they're all there.)
+notes="For Windows 10 or 11 (64-bit): run **koeyo-setup.exe**. Those who have koeyo are offered the update in the app."
+assets=($out/koeyo-setup.exe $out/update.json $out/update.sig $out/licenses.txt)
+if gh release view "$tag" --repo $repo > /dev/null 2>&1; then
+    gh release upload "$tag" --repo $repo --clobber "${assets[@]}"
+    gh release edit "$tag" --repo $repo --latest --notes "$notes
+
+$(gh release view "$tag" --repo $repo --json body --jq .body)"
+else
+    gh release create "$tag" --repo $repo --target "$(git rev-parse HEAD)" --title "koeyo $number" \
+        --latest --notes "$notes" "${assets[@]}"
+fi
 # The page comes last, when all that it names is there.
 rm $out/koeyo-setup.exe $out/update.*
 tar -C $out -c --exclude index.html . | ssh $host 'tar -C /var/www/koeyo -x --no-same-permissions'

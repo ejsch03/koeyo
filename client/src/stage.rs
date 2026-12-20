@@ -5,7 +5,7 @@ use crate::{
     AppWindow, Lending, SourceRow, ViewerRow, net::Command, rooms::Rooms, screens::Wanted,
     settings::ScreenSettings,
 };
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use koeyo_common::proto::*;
 use koeyo_screen::{
     capture::Target,
@@ -14,7 +14,6 @@ use koeyo_screen::{
     surface::{Area, Surface},
     watch,
 };
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{
     ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak,
 };
@@ -24,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId},
@@ -47,7 +47,10 @@ const JOINED: Duration = Duration::from_secs(5);
 const SILENT: u32 = 3;
 
 /// Windows' name for the window.
+#[cfg(windows)]
 pub fn handle(window: &AppWindow) -> Result<HWND> {
+    use anyhow::{Context, bail};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = window.window().window_handle();
     let handle = handle.window_handle().context("there's no window")?;
     let RawWindowHandle::Win32(handle) = handle.as_raw() else {
@@ -56,11 +59,23 @@ pub fn handle(window: &AppWindow) -> Result<HWND> {
     Ok(HWND(handle.hwnd.get() as _))
 }
 
-/// Whether koeyo is the app that's used now.
-pub fn is_used() -> bool {
+/// Whether koeyo is the app that's used now. (Any of its windows: what's watched has one of its
+/// own.)
+#[cfg(windows)]
+pub fn is_used(_window: &AppWindow) -> bool {
     let mut process = 0;
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut process)) };
     process == std::process::id()
+}
+
+/// Whether koeyo is the app that's used now: whether its window has the keyboard.
+#[cfg(not(windows))]
+pub fn is_used(window: &AppWindow) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    let focused = window
+        .window()
+        .with_winit_window(|window| window.has_focus());
+    focused.unwrap_or(false)
 }
 
 pub struct Stage {
@@ -286,7 +301,11 @@ impl Stage {
     /// Where pictures show.
     fn surface(&mut self) -> Result<&Surface> {
         if self.surface.is_none() {
-            self.surface = Some(Surface::new(handle(&self.window())?)?);
+            #[cfg(windows)]
+            let surface = Surface::new(handle(&self.window())?)?;
+            #[cfg(not(windows))]
+            let surface = Surface::new()?;
+            self.surface = Some(surface);
         }
         Ok(self.surface.as_ref().expect("it was just made"))
     }

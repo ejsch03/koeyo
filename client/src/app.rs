@@ -273,14 +273,27 @@ fn zoom_to(percent: u32) {
 /// Shows the window for the first time, the way it's to be from the start.
 async fn show(window: AppWindow, zoom: Rc<Zoom>, look: theme::Look) {
     // (Before, Windows has nothing to have a size, nor a bar that takes colors.)
-    if let Err(e) = window.window().winit_window().await {
-        warn!("the window is shown as it comes: {e}");
+    #[cfg(windows)]
+    {
+        if let Err(e) = window.window().winit_window().await {
+            warn!("the window is shown as it comes: {e}");
+        }
+        zoom.open();
+        theme::title_bar(&window, &look);
     }
-    zoom.open();
-    theme::title_bar(&window, &look);
     if let Err(e) = window.show() {
         error!("can't show the window: {e}");
         let _ = slint::quit_event_loop();
+    }
+    // Wayland has no window until it's shown: it comes in the size that it prefers, which is the
+    // usual one, and then goes by its screen and what the user wants.
+    #[cfg(not(windows))]
+    match window.window().winit_window().await {
+        Ok(_) => {
+            zoom.apply();
+            theme::title_bar(&window, &look);
+        }
+        Err(e) => warn!("the window is shown as it comes: {e}"),
     }
 }
 
@@ -758,6 +771,11 @@ fn pictures_folder() -> Option<PathBuf> {
 
 /// Shows what there is to share, as it's found.
 fn look_for_sources(app: Rc<RefCell<App>>) {
+    if !koeyo_screen::SUPPORTED {
+        return app
+            .borrow()
+            .toast("Sharing your screen isn't possible on Linux yet.");
+    }
     let (look, mut finds) = app.borrow_mut().stage.look();
     slint::spawn_local(async move {
         while let Some(found) = finds.recv().await {
@@ -875,6 +893,10 @@ impl App {
 
     /// The user wants to watch someone.
     fn watch(&mut self, session: i32) {
+        // (Before they're taken to where that's shared.)
+        if !koeyo_screen::SUPPORTED {
+            return self.toast("Watching a shared screen isn't possible on Linux yet.");
+        }
         let state = self.voice_state();
         let (Some(chat), Ok(session)) = (&mut self.chat, u16::try_from(session)) else {
             return;
@@ -1654,7 +1676,7 @@ impl App {
         }
         // GIFs don't move where nobody sees them, nor while another app is used.
         let seen = window.window().is_visible() && !window.window().is_minimized();
-        if !seen || !is_used() {
+        if !seen || !is_used(&window) {
             self.frames.stop();
         } else if self.media.is_moving() {
             self.start_frames();
@@ -1671,12 +1693,12 @@ impl App {
 
     /// Has GIFs move, until none of them is on the screen.
     fn start_frames(&self) {
-        if self.frames.running() || !is_used() {
+        if self.frames.running() || !is_used(&self.window()) {
             return;
         }
         self.frames.start(TimerMode::Repeated, FRAME, || {
             with_app(|app| {
-                if !is_used() || !app.media.tick(Instant::now()) {
+                if !is_used(&app.window()) || !app.media.tick(Instant::now()) {
                     app.frames.stop();
                 }
             });
@@ -1773,15 +1795,18 @@ impl App {
         let updates = window.global::<crate::Updates>();
         let named = crate::update::named(&ready.manifest.version, Some(ready.manifest.build));
         updates.set_ready_version(named.into());
+        updates.set_by_hand(ready.by_hand());
         updates.set_ready(true);
         self.update = Some(ready);
     }
 
-    /// It installs, which closes this koeyo; the new one starts.
+    /// It installs, which closes this koeyo; the new one starts. (Or the user is shown where to
+    /// get it.)
     fn install_update(&self) {
         let Some(ready) = &self.update else { return };
         match ready.install() {
-            Ok(()) => drop(slint::quit_event_loop()),
+            Ok(true) => drop(slint::quit_event_loop()),
+            Ok(false) => {}
             Err(e) => self
                 .window()
                 .set_notice(format!("The update can't be installed: {e:#}.").into()),

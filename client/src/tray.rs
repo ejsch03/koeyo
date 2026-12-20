@@ -1,92 +1,23 @@
-//! Closing the window only hides it. The icon beside the clock brings it back, or quits.
+//! Closing the window only hides it. The icon beside the clock brings it back, or quits, and so
+//! does starting koeyo again: that shows the one that's hidden. (Where nothing shows the icon, as
+//! on GNOME without an extension, closing the window quits.)
 
-use crate::{AppWindow, Tray, stage};
-use anyhow::{Context, Result};
-use slint::{
-    CloseRequestResponse, ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode,
-};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-    time::Duration,
-};
+use crate::{AppWindow, Tray};
+use anyhow::Result;
+use imp::Hidden;
+use slint::{CloseRequestResponse, ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 use tracing::warn;
-use windows::{
-    Win32::{
-        Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0},
-        Graphics::{
-            Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
-            Gdi::GdiFlush,
-        },
-        System::Threading::{
-            CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
-        },
-        UI::WindowsAndMessaging::{
-            ASFW_ANY, AllowSetForegroundWindow, GetSystemMetrics, SM_CXSMICON, SetForegroundWindow,
-        },
-    },
-    core::{PCWSTR, w},
-};
 
-/// What there is in Windows while a koeyo is hidden, for another to tell it to show itself.
-const SHOW: PCWSTR = w!("Local\\koeyo, show yourself");
+pub use imp::{drawing, show_hidden};
 
 /// How often a hidden one looks whether it was told.
 const LOOK: Duration = Duration::from_millis(200);
 
-/// How long nobody sees the window at most while it waits to be drawn.
-const DRAWN: Duration = Duration::from_millis(400);
-
-thread_local! {
-    /// The window, while it's there but Windows doesn't show it yet.
-    static COVERED: Cell<Option<HWND>> = const { Cell::new(None) };
-}
-
-/// Shows the koeyo that's hidden, if there is one: whoever starts it again means that one.
-pub fn show_hidden() -> bool {
-    unsafe {
-        let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, SHOW) else {
-            return false;
-        };
-        // The program that was just started may come to the front, and lets the other.
-        let _ = AllowSetForegroundWindow(ASFW_ANY);
-        let told = SetEvent(event).is_ok();
-        let _ = CloseHandle(event);
-        told
-    }
-}
-
-/// There while the window is hidden.
-struct Hidden {
-    event: HANDLE,
-    _look: Timer,
-}
-
-impl Hidden {
-    /// Calls `show` once another koeyo says so.
-    fn new(show: impl Fn() + 'static) -> Result<Self> {
-        let event = unsafe { CreateEventW(None, false, false, SHOW) }.context("making an event")?;
-        let look = Timer::default();
-        look.start(TimerMode::Repeated, LOOK, move || {
-            if unsafe { WaitForSingleObject(event, 0) } == WAIT_OBJECT_0 {
-                show();
-            }
-        });
-        Ok(Self { event, _look: look })
-    }
-}
-
-impl Drop for Hidden {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.event) };
-    }
-}
-
 /// Puts the icon there, for as long as what's returned is.
 pub fn start(window: &AppWindow) -> Result<Tray> {
     let tray = Tray::new()?;
-    let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
-    tray.set_logo(logo(size.clamp(16, 64) as u32));
+    tray.set_logo(logo(imp::icon_size()));
     window.set_logo(logo(64));
 
     let hidden = Rc::new(RefCell::new(None));
@@ -94,7 +25,7 @@ pub fn start(window: &AppWindow) -> Result<Tray> {
     let show = move || {
         *shown.borrow_mut() = None;
         if let Some(window) = weak.upgrade() {
-            bring_up(&window);
+            imp::bring_up(&window);
         }
     };
     tray.on_open(show.clone());
@@ -102,6 +33,11 @@ pub fn start(window: &AppWindow) -> Result<Tray> {
         let _ = slint::quit_event_loop();
     });
     window.window().on_close_requested(move || {
+        // Without the icon, nothing would show that koeyo still runs, nor quit it.
+        if !imp::has_tray() {
+            let _ = slint::quit_event_loop();
+            return CloseRequestResponse::HideWindow;
+        }
         // (Not at once, as it ends what calls it.)
         let show = show.clone();
         let show = move || Timer::single_shot(Duration::ZERO, show.clone());
@@ -121,63 +57,317 @@ pub fn start(window: &AppWindow) -> Result<Tray> {
     Ok(tray)
 }
 
-/// Whether Windows shows the window, even if it's there.
-fn cover(handle: HWND, covered: bool) {
-    let covered = i32::from(covered);
-    // SAFETY: it points at what lives through the call, of the size given.
-    let done = unsafe {
-        DwmSetWindowAttribute(
-            handle,
-            DWMWA_CLOAK,
-            (&raw const covered).cast(),
-            size_of::<i32>() as u32,
-        )
-    };
-    if let Err(e) = done {
-        warn!("can't cover the window: {e}");
-    }
-}
-
-fn uncover() {
-    if let Some(handle) = COVERED.take() {
-        // What's drawn may still wait for more to be drawn with it.
-        let _ = unsafe { GdiFlush() };
-        cover(handle, false);
-    }
-}
-
-/// The window is being drawn: once it is, it may be seen.
-pub fn drawing() {
-    if COVERED.get().is_some() {
-        Timer::single_shot(Duration::ZERO, uncover);
-    }
-}
-
-fn bring_up(window: &AppWindow) {
-    // Windows has nothing but white for what was hidden, until that's drawn again.
-    if !window.window().is_visible()
-        && let Ok(handle) = stage::handle(window)
-    {
-        cover(handle, true);
-        COVERED.set(Some(handle));
-        Timer::single_shot(DRAWN, uncover);
-    }
-    if let Err(e) = window.show() {
-        uncover();
-        return warn!("can't show the window: {e}");
-    }
-    window.window().set_minimized(false);
-    if let Ok(handle) = stage::handle(window) {
-        let _ = unsafe { SetForegroundWindow(handle) };
-    }
-}
-
 /// koeyo's logo, this many pixels wide.
 fn logo(size: u32) -> Image {
     let bytes: Vec<u8> = crate::logo::draw(size).into_iter().flatten().collect();
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
         &bytes, size, size,
     ))
+}
+
+/// Windows tells a hidden koeyo with an event that's there while it is.
+#[cfg(windows)]
+mod imp {
+    use super::LOOK;
+    use crate::{AppWindow, stage};
+    use anyhow::{Context, Result};
+    use slint::{ComponentHandle, Timer, TimerMode};
+    use std::{cell::Cell, time::Duration};
+    use tracing::warn;
+    use windows::{
+        Win32::{
+            Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0},
+            Graphics::{
+                Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute},
+                Gdi::GdiFlush,
+            },
+            System::Threading::{
+                CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
+            },
+            UI::WindowsAndMessaging::{
+                ASFW_ANY, AllowSetForegroundWindow, GetSystemMetrics, SM_CXSMICON,
+                SetForegroundWindow,
+            },
+        },
+        core::{PCWSTR, w},
+    };
+
+    /// What there is in Windows while a koeyo is hidden, for another to tell it to show itself.
+    const SHOW: PCWSTR = w!("Local\\koeyo, show yourself");
+
+    /// How long nobody sees the window at most while it waits to be drawn.
+    const DRAWN: Duration = Duration::from_millis(400);
+
+    thread_local! {
+        /// The window, while it's there but Windows doesn't show it yet.
+        static COVERED: Cell<Option<HWND>> = const { Cell::new(None) };
+    }
+
+    /// Shows the koeyo that's hidden, if there is one: whoever starts it again means that one.
+    pub fn show_hidden() -> bool {
+        unsafe {
+            let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, SHOW) else {
+                return false;
+            };
+            // The program that was just started may come to the front, and lets the other.
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            let told = SetEvent(event).is_ok();
+            let _ = CloseHandle(event);
+            told
+        }
+    }
+
+    /// There while the window is hidden.
+    pub struct Hidden {
+        event: HANDLE,
+        _look: Timer,
+    }
+
+    impl Hidden {
+        /// Calls `show` once another koeyo says so.
+        pub fn new(show: impl Fn() + 'static) -> Result<Self> {
+            let event =
+                unsafe { CreateEventW(None, false, false, SHOW) }.context("making an event")?;
+            let look = Timer::default();
+            look.start(TimerMode::Repeated, LOOK, move || {
+                if unsafe { WaitForSingleObject(event, 0) } == WAIT_OBJECT_0 {
+                    show();
+                }
+            });
+            Ok(Self { event, _look: look })
+        }
+    }
+
+    impl Drop for Hidden {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseHandle(self.event) };
+        }
+    }
+
+    /// Whether anything shows the icon: Windows always has the place beside the clock.
+    pub fn has_tray() -> bool {
+        true
+    }
+
+    /// How large the icon is, as Windows shows small ones.
+    pub fn icon_size() -> u32 {
+        let size = unsafe { GetSystemMetrics(SM_CXSMICON) };
+        size.clamp(16, 64) as u32
+    }
+
+    /// Whether Windows shows the window, even if it's there.
+    fn cover(handle: HWND, covered: bool) {
+        let covered = i32::from(covered);
+        // SAFETY: it points at what lives through the call, of the size given.
+        let done = unsafe {
+            DwmSetWindowAttribute(
+                handle,
+                DWMWA_CLOAK,
+                (&raw const covered).cast(),
+                size_of::<i32>() as u32,
+            )
+        };
+        if let Err(e) = done {
+            warn!("can't cover the window: {e}");
+        }
+    }
+
+    fn uncover() {
+        if let Some(handle) = COVERED.take() {
+            // What's drawn may still wait for more to be drawn with it.
+            let _ = unsafe { GdiFlush() };
+            cover(handle, false);
+        }
+    }
+
+    /// The window is being drawn: once it is, it may be seen.
+    pub fn drawing() {
+        if COVERED.get().is_some() {
+            Timer::single_shot(Duration::ZERO, uncover);
+        }
+    }
+
+    pub fn bring_up(window: &AppWindow) {
+        // Windows has nothing but white for what was hidden, until that's drawn again.
+        if !window.window().is_visible()
+            && let Ok(handle) = stage::handle(window)
+        {
+            cover(handle, true);
+            COVERED.set(Some(handle));
+            Timer::single_shot(DRAWN, uncover);
+        }
+        if let Err(e) = window.show() {
+            uncover();
+            return warn!("can't show the window: {e}");
+        }
+        window.window().set_minimized(false);
+        if let Ok(handle) = stage::handle(window) {
+            let _ = unsafe { SetForegroundWindow(handle) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{cell::RefCell, rc::Rc};
+
+        #[test]
+        fn another_one_is_told() {
+            let told = Rc::new(RefCell::new(0));
+            assert!(!show_hidden(), "a koeyo is hidden on this computer");
+            let counts = told.clone();
+            let hidden = Hidden::new(move || *counts.borrow_mut() += 1).unwrap();
+            assert!(show_hidden());
+            let heard = unsafe { WaitForSingleObject(hidden.event, 0) };
+            assert_eq!(heard, WAIT_OBJECT_0);
+            drop(hidden);
+            assert!(!show_hidden());
+        }
+    }
+}
+
+/// Linux tells a hidden koeyo by connecting to a socket of its own, there while it's hidden.
+/// (Wayland has no hidden windows: the window is made anew each time it shows.)
+#[cfg(not(windows))]
+mod imp {
+    use super::LOOK;
+    use crate::AppWindow;
+    use anyhow::{Context, Result};
+    use slint::{ComponentHandle, Timer, TimerMode, winit_030::WinitWindowAccessor as _};
+    use std::{
+        fs, io,
+        os::unix::net::{UnixListener, UnixStream},
+        path::PathBuf,
+    };
+    use tracing::warn;
+
+    /// Where the socket is: with the user's others, which nobody else gets into. (A Flatpak's
+    /// are its own, but for its app's folder, which each one that runs shares.)
+    fn address() -> Option<PathBuf> {
+        let mut path = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        if let Some(app) = std::env::var_os("FLATPAK_ID") {
+            path.push("app");
+            path.push(app);
+        }
+        Some(path.join("koeyo-show"))
+    }
+
+    /// Shows the koeyo that's hidden, if there is one: whoever starts it again means that one.
+    pub fn show_hidden() -> bool {
+        address().is_some_and(|address| UnixStream::connect(address).is_ok())
+    }
+
+    /// There while the window is hidden.
+    pub struct Hidden {
+        address: PathBuf,
+        _look: Timer,
+    }
+
+    impl Hidden {
+        /// Calls `show` once another koeyo says so.
+        pub fn new(show: impl Fn() + 'static) -> Result<Self> {
+            let address = address().context("there's no XDG_RUNTIME_DIR")?;
+            // (What a koeyo that crashed left behind.)
+            let _ = fs::remove_file(&address);
+            let listener = UnixListener::bind(&address)
+                .with_context(|| format!("listening at {}", address.display()))?;
+            listener.set_nonblocking(true)?;
+            let look = Timer::default();
+            look.start(TimerMode::Repeated, LOOK, move || {
+                if told(&listener) {
+                    show();
+                }
+            });
+            Ok(Self {
+                address,
+                _look: look,
+            })
+        }
+    }
+
+    impl Drop for Hidden {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.address);
+        }
+    }
+
+    /// Whether another koeyo connected since it was last looked at.
+    fn told(listener: &UnixListener) -> bool {
+        let mut told = false;
+        loop {
+            match listener.accept() {
+                Ok(_) => told = true,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return told,
+                Err(e) => {
+                    warn!("can't hear another koeyo: {e}");
+                    return told;
+                }
+            }
+        }
+    }
+
+    /// Whether anything shows the icon, beside the clock: GNOME has nothing there, unless an
+    /// extension adds it. (If it can't be told, there's likely nothing.)
+    pub fn has_tray() -> bool {
+        let shown = || -> Result<bool> {
+            let bus = zbus::blocking::Connection::session()?;
+            let watcher = zbus::names::BusName::try_from("org.kde.StatusNotifierWatcher")?;
+            Ok(zbus::blocking::fdo::DBusProxy::new(&bus)?.name_has_owner(watcher)?)
+        };
+        shown().unwrap_or_else(|e| {
+            warn!("can't tell whether the icon shows: {e:#}");
+            false
+        })
+    }
+
+    /// How large the icon is: what's beside the clock makes it as small as it needs.
+    pub fn icon_size() -> u32 {
+        64
+    }
+
+    /// The window is being drawn.
+    pub fn drawing() {}
+
+    pub fn bring_up(window: &AppWindow) {
+        if let Err(e) = window.show() {
+            return warn!("can't show the window: {e}");
+        }
+        window.window().set_minimized(false);
+        // Once the window is there again, it's to be as it was, and in front.
+        let window = window.as_weak();
+        let shown = async move {
+            let Some(window) = window.upgrade() else {
+                return;
+            };
+            if let Ok(shown) = window.window().winit_window().await {
+                crate::theme::title_bar_again(&window);
+                shown.focus_window();
+            }
+        };
+        if let Err(e) = slint::spawn_local(shown) {
+            warn!("the window may be behind others: {e}");
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn another_one_is_told() {
+            assert!(!show_hidden(), "a koeyo is hidden on this computer");
+            let address = address().unwrap();
+            let listener = UnixListener::bind(&address).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert!(!told(&listener));
+            assert!(show_hidden() && show_hidden());
+            assert!(told(&listener), "twice is once");
+            assert!(!told(&listener));
+            drop(listener);
+            fs::remove_file(&address).unwrap();
+            assert!(!show_hidden());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -208,18 +398,5 @@ mod tests {
             let cheek = at(9.9, 17.6);
             assert!(cheek.0 == 255 && cheek.1 < 230, "a cheek, pink: {cheek:?}");
         }
-    }
-
-    #[test]
-    fn another_one_is_told() {
-        let told = Rc::new(RefCell::new(0));
-        assert!(!show_hidden(), "a koeyo is hidden on this computer");
-        let counts = told.clone();
-        let hidden = Hidden::new(move || *counts.borrow_mut() += 1).unwrap();
-        assert!(show_hidden());
-        let heard = unsafe { WaitForSingleObject(hidden.event, 0) };
-        assert_eq!(heard, WAIT_OBJECT_0);
-        drop(hidden);
-        assert!(!show_hidden());
     }
 }

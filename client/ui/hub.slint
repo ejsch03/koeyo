@@ -19,6 +19,8 @@ export global Updates {
     in property <string> number;
     in property <bool> ready;
     in property <string> ready-version;
+    // It's the user who installs it (a Flatpak): installing shows where it is.
+    in property <bool> by-hand;
     callback install();
 }
 

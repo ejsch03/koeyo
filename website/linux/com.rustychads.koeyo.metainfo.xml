@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What software centers show of koeyo. website/publish-linux.sh fills in the release. -->
+<component type="desktop-application">
+  <id>com.rustychads.koeyo</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>koeyo</name>
+  <summary>Talk and write with friends</summary>
+  <description>
+    <p>
+      koeyo is a small, fast app with voice channels and text channels. People run servers of
+      their own, so to join one, you need an invitation from whoever runs it.
+    </p>
+    <p>On Linux, screens can't be shared or watched yet.</p>
+  </description>
+  <launchable type="desktop-id">com.rustychads.koeyo.desktop</launchable>
+  <url type="homepage">https://koeyo.rustychads.com</url>
+  <url type="vcs-browser">https://github.com/ejsch03/koeyo</url>
+  <categories>
+    <category>Network</category>
+    <category>Chat</category>
+  </categories>
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-chat">intense</content_attribute>
+    <content_attribute id="social-audio">intense</content_attribute>
+  </content_rating>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases>
+    <release version="{{VERSION}}" date="{{DAY}}"/>
+  </releases>
+</component>

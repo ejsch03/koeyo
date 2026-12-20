@@ -9,9 +9,10 @@ mod pace;
 mod picture;
 mod renditions;
 
+pub use crate::kinds::share::{Event, Settings, Stats};
 use crate::{
     CRASHED, IfCrashed, Network,
-    capture::{Capture, Target, Waker, can_hide_pointer},
+    capture::{Capture, Waker, can_hide_pointer},
     control::act::{self, Controlled, Terms},
     encoder::EncoderConfig,
     lock,
@@ -53,42 +54,6 @@ const GAME_FPS: u32 = 240;
 
 /// What fails is tried again, unless it just was: the GPU may have been reset.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Settings {
-    pub target: Target,
-    /// Pictures per second, at most (more or less, to go with what the screen shows).
-    pub fps: u32,
-    /// Bits per second, at most.
-    pub bitrate: u32,
-    /// For games: every picture that the screen shows, whatever `fps` says, and the GPU's
-    /// time before the game's (see [`head_start`]).
-    pub game: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Event {
-    /// The server has to give this viewer this rendition from now on.
-    Give(SessionId, u8),
-    /// How it goes, twice per second while someone watches.
-    Goes(Stats),
-    /// It ended by itself: the window closed, or this went wrong.
-    Ended(Option<String>),
-    /// Whether the mouse and keyboard of the viewer who controls it do something here now.
-    Held(bool),
-    /// The user took control back, with the keys that do so.
-    TakenBack,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Stats {
-    pub size: (u32, u32),
-    pub fps: f32,
-    /// What's sent in all, in bits per second.
-    pub bitrate: u32,
-    /// How long new pictures take from being on the screen to being sent.
-    pub took: Duration,
-}
 
 /// Something that's shared. It ends when this is dropped.
 pub struct Share {

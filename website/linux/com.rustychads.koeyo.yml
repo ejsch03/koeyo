@@ -1,0 +1,30 @@
+# koeyo as a Flatpak, made of what website/publish-linux.sh built (beside this, in files).
+app-id: com.rustychads.koeyo
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: koeyo
+finish-args:
+  # The window, drawn without the GPU.
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  # The microphone and the speakers.
+  - --socket=pulseaudio
+  - --share=network
+  # The icon beside the clock (and whether it's there). Files are chosen through the portal.
+  - --talk-name=org.kde.StatusNotifierWatcher
+modules:
+  - name: koeyo
+    buildsystem: simple
+    sources:
+      - type: dir
+        path: files
+    build-commands:
+      - install -Dm755 koeyo -t /app/bin
+      - install -Dm644 com.rustychads.koeyo.desktop -t /app/share/applications
+      - install -Dm644 com.rustychads.koeyo.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 licenses.txt -t /app/share/licenses/com.rustychads.koeyo
+      - for icon in koeyo-*.png; do size=${icon#koeyo-}; size=${size%.png};
+        install -Dm644 $icon /app/share/icons/hicolor/${size}x${size}/apps/com.rustychads.koeyo.png;
+        done

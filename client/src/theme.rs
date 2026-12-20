@@ -2,6 +2,7 @@
 
 use crate::{AppWindow, Hub, LookRow, Theme};
 use slint::{Color, ComponentHandle, ModelRc, VecModel};
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::COLORREF,
     Graphics::Dwm::{
@@ -410,6 +411,7 @@ pub fn rows() -> ModelRc<LookRow> {
 }
 
 /// Windows draws the bar at the top: in the theme's colors, once there's a window.
+#[cfg(windows)]
 pub fn title_bar(window: &AppWindow, look: &Look) {
     let Ok(handle) = crate::stage::handle(window) else {
         return;
@@ -440,6 +442,28 @@ pub fn title_bar(window: &AppWindow, look: &Look) {
             size_of::<COLORREF>() as u32,
         );
     }
+}
+
+/// Linux draws the bar at the top as its own theme has it, or the window does, as on GNOME: light
+/// or dark, as the theme is, once there's a window.
+#[cfg(not(windows))]
+pub fn title_bar(window: &AppWindow, look: &Look) {
+    bar(window, look.light);
+}
+
+/// The window was made anew (as Wayland does each time it's shown): the same once more.
+#[cfg(not(windows))]
+pub fn title_bar_again(window: &AppWindow) {
+    bar(window, window.global::<Theme>().get_light());
+}
+
+#[cfg(not(windows))]
+fn bar(window: &AppWindow, light: bool) {
+    use slint::winit_030::{WinitWindowAccessor, winit::window::Theme as Bar};
+    let bar = if light { Bar::Light } else { Bar::Dark };
+    window
+        .window()
+        .with_winit_window(|window| window.set_theme(Some(bar)));
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Where a shared picture shows: a window of its own inside the app's, which the GPU draws to
 //! as soon as a picture is decoded, whatever the app is busy with.
 
+pub use crate::kinds::surface::Area;
 use crate::{
     control::cursor,
     decoder::{Color, Picture},
@@ -33,45 +34,6 @@ use windows::{
     },
     core::{Interface, s, w},
 };
-
-/// A part of a window, in pixels from its top left.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Area {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
-
-/// A picture is shown in its own size, pixel by pixel, if it's at most this much larger or
-/// smaller than what there's room for.
-const SNAP: i32 = 2;
-
-impl Area {
-    /// The largest one within this that has a picture's proportions, in the middle.
-    pub fn fit(self, (width, height): (u32, u32)) -> Self {
-        if width == 0 || height == 0 {
-            return self;
-        }
-        let (room_x, room_y) = (i64::from(self.width), i64::from(self.height));
-        let (x, y) = (i64::from(width), i64::from(height));
-        let (fit_x, fit_y) = match room_x * y <= room_y * x {
-            true => (room_x, (room_x * y + x / 2) / x),
-            false => ((room_y * x + y / 2) / y, room_y),
-        };
-        let near = |fit: i64, own: i64| (fit - own).abs() <= SNAP.into();
-        let (fit_x, fit_y) = match near(fit_x, x) && near(fit_y, y) {
-            true => (x, y),
-            false => (fit_x, fit_y),
-        };
-        Self {
-            x: self.x + ((room_x - fit_x) / 2) as i32,
-            y: self.y + ((room_y - fit_y) / 2) as i32,
-            width: fit_x as i32,
-            height: fit_y as i32,
-        }
-    }
-}
 
 /// What the window's size and place are, for who draws.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

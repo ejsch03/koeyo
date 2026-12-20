@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>koeyo: voice, text and screen sharing</title>
-<meta name="description" content="A small, fast Windows app to talk, write and share your screen with friends.">
+<meta name="description" content="A small, fast app for Windows and Linux to talk, write and share your screen with friends.">
 <meta name="theme-color" content="#15161c">
 <meta property="og:type" content="website">
 <meta property="og:title" content="koeyo">
@@ -28,17 +28,14 @@
 <main>
   <section class="wrap hero">
     <h1>Talk, write and share your screen with friends</h1>
-    <p>koeyo is a small, fast Windows app with voice channels, text channels and smooth screen sharing. People run servers of their own, so to join one, you need an invitation from whoever runs it.</p>
+    <p>koeyo is a small, fast app for Windows and Linux with voice channels, text channels and smooth screen sharing. People run servers of their own, so to join one, you need an invitation from whoever runs it.</p>
     <div class="get">
-      <a class="download" href="{{DOWNLOAD}}">Download for Windows</a>
-      <span class="download soon" aria-disabled="true" title="Not ready yet">Linux (Flatpak) <small>Soon</small></span>
-      <span class="download soon" aria-disabled="true" title="Not ready yet">Linux (AppImage) <small>Soon</small></span>
+      <a class="download" href="{{WINDOWS}}">Download for Windows</a>
+      <a class="download other" href="{{FLATPAK}}">Linux (Flatpak)</a>
+      <a class="download other" href="{{APPIMAGE}}">Linux (AppImage)</a>
     </div>
-    <p class="note">Version {{VERSION}}, {{DATE}}. {{MB}} MB, for Windows 10 or 11 (64-bit).</p>
-    <div class="later">
-      <p>With Flatpak on Linux, once it's ready and you have it:</p>
-      <pre><code>flatpak install --user koeyo.flatpak</code></pre>
-    </div>
+    <p class="note">Windows: version {{WINDOWS_VERSION}}, {{WINDOWS_DATE}}. {{WINDOWS_MB}} MB, for Windows 10 or 11 (64-bit).</p>
+    <p class="note">Linux: version {{APPIMAGE_VERSION}}, {{APPIMAGE_DATE}}. {{FLATPAK_MB}} MB as a Flatpak, {{APPIMAGE_MB}} MB as an AppImage, for 64-bit PCs. It can't share or watch screens yet.</p>
   </section>
 
   <section class="wrap">
@@ -52,7 +49,7 @@
     </div>
     <div>
       <h2>Screen sharing</h2>
-      <p>Share a window or a whole screen, with its sound, at up to 120 frames per second. The graphics card does the work, and each viewer gets the quality that their connection takes.</p>
+      <p>Share a window or a whole screen, with its sound, at up to 120 frames per second. The graphics card does the work, and each viewer gets the quality that their connection takes. On Windows, for now.</p>
     </div>
     <div>
       <h2>Text</h2>
@@ -65,7 +62,12 @@
     <ol>
       <li>
         <h3>Install koeyo</h3>
-        <p>Run <b>koeyo-setup.exe</b>. It installs koeyo for you alone, without asking for an administrator, puts it in the Start menu and starts it. The installer isn't signed, so Windows may say that it protected your PC: choose <b>More info</b>, then <b>Run anyway</b>.</p>
+        <p>On Windows, run <b>koeyo-setup.exe</b>. It installs koeyo for you alone, without asking for an administrator, puts it in the Start menu and starts it. The installer isn't signed, so Windows may say that it protected your PC: choose <b>More info</b>, then <b>Run anyway</b>.</p>
+        <p id="linux">On Linux, install <a href="{{FLATPAK}}">koeyo.flatpak</a> where you saved it, and koeyo is among your apps. When koeyo says that there's a newer one, install that the same way.</p>
+        <pre class="example"><code>flatpak install --user koeyo.flatpak</code></pre>
+        <p>Or have <a href="{{APPIMAGE}}">koeyo-x86_64.AppImage</a> be a program, and start it. It updates itself when you say so.</p>
+        <pre class="example"><code>chmod +x koeyo-x86_64.AppImage
+./koeyo-x86_64.AppImage</code></pre>
       </li>
       <li>
         <h3>Make an account</h3>
@@ -84,7 +86,9 @@
 
 <footer class="wrap">
   <div>
-    <p>SHA-256 of koeyo-setup.exe:<br><code>{{SHA256}}</code></p>
+    <p>SHA-256 of koeyo-setup.exe:<br><code>{{WINDOWS_SHA256}}</code></p>
+    <p>Of koeyo.flatpak:<br><code>{{FLATPAK_SHA256}}</code></p>
+    <p>Of koeyo-x86_64.AppImage:<br><code>{{APPIMAGE_SHA256}}</code></p>
     <p><a href="licenses.txt?v={{V}}">Licenses of what koeyo is made with</a></p>
   </div>
   <a class="slint" href="https://slint.dev"><img src="made-with-slint.svg" alt="Made with Slint" width="140" height="64"></a>
