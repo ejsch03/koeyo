@@ -662,7 +662,14 @@ mod tests {
     #[test]
     #[ignore = "after website/publish.sh --dry-run, or website/publish-linux.sh --dry-run"]
     fn what_was_published_is_believed() {
-        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/website");
+        let out = if cfg!(windows) {
+            "website"
+        } else {
+            "website-linux"
+        };
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../target")
+            .join(out);
         let said = fs::read(out.join(MANIFEST)).unwrap();
         let read = read(&said, &fs::read(out.join(SIGNATURE)).unwrap(), &KEY).unwrap();
         assert!(is_it(&read, &fs::read(out.join(FILE)).unwrap()));
