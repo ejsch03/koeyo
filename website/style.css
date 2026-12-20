@@ -32,7 +32,8 @@ code { font: 0.9em/1.5 "Cascadia Mono", Consolas, ui-monospace, monospace; overf
 
 .top { display: flex; align-items: center; justify-content: space-between; padding-block: 22px; }
 .name { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: 20px; font-weight: 700; text-decoration: none; }
-.top nav { display: flex; gap: 24px; }
+.top nav { display: flex; align-items: center; gap: 24px; }
+.github svg { display: block; }
 .quiet { color: var(--dim); text-decoration: none; }
 .quiet:hover { color: var(--text); }
 
