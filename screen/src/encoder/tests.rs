@@ -3,9 +3,13 @@ use crate::{
     decoder::Decoder,
     testing::{self, Scene},
 };
-use std::time::Instant;
+use std::{sync::RwLock, time::Instant};
 
 const SIZE: (u32, u32) = (1920, 1080);
+
+/// Held while encoders are opened and encode, as tests run side by side: what's timed waits for
+/// it, to have the GPU for itself.
+static BUSY: RwLock<()> = RwLock::new(());
 
 fn encoders(bitrate: u32) -> Vec<(Scene, Encoder, Gpu)> {
     let gpus = testing::gpus().into_iter();
@@ -16,7 +20,9 @@ fn encoders(bitrate: u32) -> Vec<(Scene, Encoder, Gpu)> {
             texture: scene.texture.clone(),
             size: SIZE,
         };
+        let busy = BUSY.read().unwrap();
         let encoder = Encoder::new(&source, &EncoderConfig { bitrate, fps: 60 });
+        drop(busy);
         match encoder {
             Ok(encoder) => Some((scene, encoder, gpu)),
             Err(e) => {
@@ -29,6 +35,7 @@ fn encoders(bitrate: u32) -> Vec<(Scene, Encoder, Gpu)> {
 }
 
 fn encode(encoder: &mut Encoder, id: u32) -> (Vec<u8>, u8) {
+    let _busy = BUSY.read().unwrap();
     let mut data = Vec::new();
     let depth = encoder.encode(&mut data, id).unwrap().unwrap();
     encoder.release().unwrap();
@@ -84,6 +91,46 @@ fn it_keeps_to_the_bitrate() {
         eprintln!("{}: {fast:.1}, {slow:.1} and {again:.1} Mbps", gpu.name);
         assert!(fast < 33.0 && slow < 6.0 && again < 22.0);
         assert!(fast > 15.0 && again > 13.0);
+    }
+}
+
+/// It changes with viewers' connections, and a keyframe is the last thing a bad one needs.
+#[test]
+fn another_bitrate_takes_no_keyframe() {
+    const MOST: u32 = 20_000_000;
+    for (mut scene, mut encoder, gpu) in encoders(MOST) {
+        let bitrates = [MOST, 5_000_000, 8_000_000, MOST, 10_000_000];
+        for (first, bitrate) in (0..).step_by(10).zip(bitrates) {
+            encoder.set_bitrate(bitrate, MOST);
+            for id in first..first + 10 {
+                scene.draw(id);
+                let (_, depth) = encode(&mut encoder, id);
+                assert_eq!(depth == 0, id == 0, "{}: {id}, {bitrate}", gpu.name);
+            }
+        }
+    }
+}
+
+/// Even where the bitrate leaves little room for them, the first one and those asked for later.
+#[test]
+fn keyframes_are_never_left_out() {
+    for bitrate in [1_000_000, 5_000_000] {
+        for (mut scene, mut encoder, gpu) in encoders(bitrate) {
+            for id in 0..60 {
+                let asked = id % 25 == 24;
+                if asked {
+                    encoder.request_keyframe();
+                }
+                scene.draw(id * 5);
+                let depth = {
+                    let _busy = BUSY.read().unwrap();
+                    encoder.encode(&mut Vec::new(), id).unwrap()
+                };
+                encoder.release().unwrap();
+                let depth = depth.unwrap_or_else(|| panic!("{}: {id}, {bitrate}", gpu.name));
+                assert_eq!(depth == 0, id == 0 || asked, "{}: {id}", gpu.name);
+            }
+        }
     }
 }
 
@@ -144,13 +191,15 @@ fn another_picture_can_be_encoded_after_it() {
             };
             encoder.rest().unwrap();
             assert!(encoder.fits(&source));
-            let began = Instant::now();
             let cfg = EncoderConfig {
                 bitrate: 10_000_000,
                 fps: 30,
             };
+            let alone = BUSY.write().unwrap();
+            let began = Instant::now();
             encoder.reuse(&source, &cfg).unwrap();
             let took = began.elapsed();
+            drop(alone);
             for i in 0..10 {
                 let (data, depth) = encode(&mut encoder, id + i);
                 assert_eq!(depth == 0, i == 0);

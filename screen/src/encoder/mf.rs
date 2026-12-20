@@ -59,6 +59,12 @@ pub struct Encoder {
     size: (u32, u32),
     fps: u32,
     bitrate: u32,
+    /// The most bitrate it's set up for: up to that, it takes another without starting over.
+    most: u32,
+    /// Whether it starts over with the next picture anyway.
+    fresh: bool,
+    /// Whether its buffer is a bit larger than it has to be (see [`Encoder::start_afresh`]).
+    wider: bool,
     /// How many pictures it asked for, and how many it has for us.
     wants: u32,
     has: u32,
@@ -100,7 +106,7 @@ impl Encoder {
 
         let fps = cfg.fps.max(1);
         let codec: ICodecAPI = transform.cast()?;
-        let keeps = configure(&codec, cfg.bitrate, fps);
+        let keeps = configure(&codec, source.size, cfg.bitrate, fps);
         unsafe {
             let coded = media_type(&MFVideoFormat_HEVC, source.size, fps)?;
             coded.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate)?;
@@ -130,6 +136,9 @@ impl Encoder {
             size: source.size,
             fps,
             bitrate: cfg.bitrate,
+            most: cfg.bitrate,
+            fresh: true,
+            wider: false,
             wants: 0,
             has: 0,
             count: 0,
@@ -158,9 +167,48 @@ impl Encoder {
     pub fn reuse(&mut self, source: &Source, cfg: &EncoderConfig) -> Result<()> {
         ensure!(self.fits(source), "the encoder is for another size");
         self.converter.read(source)?;
-        self.set_bitrate(cfg.bitrate, cfg.bitrate);
+        self.wake();
+        match cfg.bitrate == self.most {
+            true => self.set_bitrate(cfg.bitrate, cfg.bitrate),
+            false => self.set_most(cfg.bitrate),
+        }
         self.request_keyframe();
         Ok(())
+    }
+
+    /// Gives the GPU something to do, before the encoder is told of another bitrate. If it had
+    /// nothing to do for a second or two, Intel's driver often takes half a second more for
+    /// that, or for the next picture.
+    fn wake(&mut self) {
+        match self.converter.convert(&self.gpu) {
+            Ok(_) => unsafe { self.gpu.context.Flush() },
+            Err(e) => debug!("the GPU may be asleep: {e:#}"),
+        }
+    }
+
+    /// Sets it up for that bitrate, and for less later. It starts over, with a keyframe.
+    fn set_most(&mut self, bitrate: u32) {
+        (self.bitrate, self.most) = (bitrate, bitrate);
+        (self.fresh, self.wider) = (true, false);
+        set_rate(&self.codec, self.size, bitrate, self.fps);
+    }
+
+    /// Has it start over for a keyframe, which takes another size of its buffer. When only asked
+    /// for one, Intel's makes it as fine as the pictures before, and so several times as large.
+    /// If that's too much for the buffer, it leaves it out, and takes no more pictures at all.
+    fn start_afresh(&mut self) {
+        self.wake();
+        self.wider = !self.wider;
+        let room = buffer(self.size, self.most, self.fps);
+        // (Much less may be rounded away.)
+        let more = if self.wider {
+            (room / 16).max(16_000)
+        } else {
+            0
+        };
+        if let Err(e) = self.set(&CODECAPI_AVEncCommonBufferSize, room + more) {
+            debug!("the encoder keeps its buffer: {e:#}");
+        }
     }
 
     pub fn frame_time(&self) -> Duration {
@@ -181,8 +229,16 @@ impl Encoder {
         if bitrate == self.bitrate || small {
             return;
         }
+        self.wake();
+        if bitrate > self.most {
+            self.set_most(bitrate.max(max));
+        }
+        // Only this one: with another maximum or buffer, Intel's starts over, and the next
+        // picture is a keyframe that takes ten times as long.
         self.bitrate = bitrate;
-        set_rate(&self.codec, bitrate, self.fps);
+        if let Err(e) = self.set(&CODECAPI_AVEncCommonMeanBitRate, bitrate) {
+            debug!("the encoder keeps its bitrate: {e:#}");
+        }
     }
 
     pub const fn request_keyframe(&mut self) {
@@ -211,6 +267,10 @@ impl Encoder {
         let forced = std::mem::take(&mut self.force_keyframe);
         let back_to = self.back_to.take().filter(|_| !forced);
         let keyframe_next = forced || self.count == 0;
+        if forced && !self.fresh {
+            self.start_afresh();
+        }
+        self.fresh = false;
         if forced {
             self.set(&CODECAPI_AVEncVideoForceKeyFrame, 1)?;
         }
@@ -452,7 +512,7 @@ fn name(encoder: &IMFActivate) -> Result<String> {
 
 /// Sees to the least delay. What an encoder doesn't know, it does without. Returns whether it
 /// keeps pictures to go back to.
-fn configure(codec: &ICodecAPI, bitrate: u32, fps: u32) -> bool {
+fn configure(codec: &ICodecAPI, size: (u32, u32), bitrate: u32, fps: u32) -> bool {
     let set = |what: &GUID, value: u32| {
         let result = unsafe { codec.SetValue(what, &value.into()) };
         if let Err(e) = &result {
@@ -466,7 +526,7 @@ fn configure(codec: &ICodecAPI, bitrate: u32, fps: u32) -> bool {
         &CODECAPI_AVEncCommonRateControlMode,
         eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32,
     );
-    set_rate(codec, bitrate, fps);
+    set_rate(codec, size, bitrate, fps);
     // No keyframes unless asked for, and none that wait for later ones.
     set(&CODECAPI_AVEncMPVGOPSize, u32::MAX);
     set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0);
@@ -477,14 +537,23 @@ fn configure(codec: &ICodecAPI, bitrate: u32, fps: u32) -> bool {
     set(&CODECAPI_AVEncVideoLTRBufferControl, 1 << 16 | KEPT as u32)
 }
 
-fn set_rate(codec: &ICodecAPI, bitrate: u32, fps: u32) {
-    /// Pictures may take as much as goes in the time of so many. With NVENC it's one, but
-    /// Intel's encoder leaves pictures out when that's all.
+/// How many bits pictures may take at once.
+fn buffer((width, height): (u32, u32), bitrate: u32, fps: u32) -> u32 {
+    /// As much as goes in the time of so many pictures. With NVENC it's one, but Intel's encoder
+    /// leaves pictures out when that's all.
     const BUFFERED: u32 = 3;
+    /// One bit for so many pixels, at least: the coarsest keyframe takes up to three times that,
+    /// and is left out too if the buffer is much smaller.
+    const PIXELS: u32 = 8;
+    (bitrate / fps * BUFFERED).max(width * height / PIXELS)
+}
+
+fn set_rate(codec: &ICodecAPI, size: (u32, u32), bitrate: u32, fps: u32) {
+    // The buffer comes first: in another order, Intel's starts over up to three times.
     let rates = [
+        (CODECAPI_AVEncCommonBufferSize, buffer(size, bitrate, fps)),
         (CODECAPI_AVEncCommonMeanBitRate, bitrate),
         (CODECAPI_AVEncCommonMaxBitRate, bitrate),
-        (CODECAPI_AVEncCommonBufferSize, bitrate / fps * BUFFERED),
     ];
     for (what, value) in rates {
         if let Err(e) = unsafe { codec.SetValue(&what, &value.into()) } {
