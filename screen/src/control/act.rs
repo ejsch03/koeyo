@@ -31,7 +31,7 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::{
-    Foundation::{HWND, POINT, RECT},
+    Foundation::{HWND, POINT},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::*,
@@ -51,6 +51,11 @@ const THEIRS: Duration = Duration::from_millis(100);
 /// ...and it's in the pictures for so long after, for the viewer to see where it goes.
 const SEEN: Duration = Duration::from_secs(1);
 
+/// For so long after the pointer was hidden, the viewer may not have heard yet, and still put it
+/// somewhere rather than move the mouse: that isn't done. A game that took the mouse would take
+/// the jump for a jerk of it, as browser games did whose pointer was put where the viewer's was.
+const UNHEARD: Duration = Duration::from_millis(500);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Whether the viewer's mouse and keyboard do something here now, rather than there.
@@ -67,8 +72,6 @@ pub struct Terms {
     pub me: SessionId,
     pub loan: Loan,
     pub target: Target,
-    /// It's a game: one that hides the pointer goes by how the mouse moves.
-    pub game: bool,
 }
 
 /// A viewer controls what's shared, until this is dropped.
@@ -212,6 +215,7 @@ impl Actor {
     fn look_at_pointer(&mut self, now: Instant) {
         if !self.receiver.holds() {
             (self.told, self.theirs) = (None, None);
+            lock(&self.hands).hidden = None;
             return self.picture(true);
         }
         let mut cursor = CURSORINFO {
@@ -231,10 +235,19 @@ impl Actor {
         }
         let by_sharer = self.theirs.is_some_and(|theirs| now < theirs + SEEN);
         let look = match shape(cursor.hCursor) {
-            _ if !shows && (self.terms.game || is_confined()) => Look::Hidden,
-            Some(shape) if shows && !by_sharer && (self.alone)() => Look::Own(shape),
+            // An app hid it. Games that take the mouse do, and go by how it moves: they put the
+            // pointer back, or keep it in their window, which may be all of the screen. (Only
+            // telling that from the window's size had browser games put the pointer where the
+            // viewer's was.) Others hide it while one types, until the mouse moves it and it
+            // shows again: then the viewer points again.
+            _ if !shows => Look::Hidden,
+            Some(shape) if !by_sharer && (self.alone)() => Look::Own(shape),
             _ => Look::Pictured,
         };
+        {
+            let hidden = &mut lock(&self.hands).hidden;
+            *hidden = (look == Look::Hidden).then(|| hidden.unwrap_or(now));
+        }
         self.picture(!matches!(look, Look::Own(_)));
         let is_news = (self.told).is_none_or(|(when, told)| told != look || now >= when + TOLD);
         let Some(area) = self.terms.target.area().filter(|_| is_news) else {
@@ -271,17 +284,6 @@ fn shape(cursor: HCURSOR) -> Option<Shape> {
     let is_it = |name| unsafe { LoadCursorW(None, name) }.is_ok_and(|known| known == cursor);
     let found = SHAPES.iter().find(|(_, name)| is_it(*name));
     found.map(|(shape, _)| *shape)
-}
-
-/// Whether an app keeps the pointer in a place, as games that take the mouse do. (Others hide it
-/// too, while one types.)
-fn is_confined() -> bool {
-    let mut clip = RECT::default();
-    if unsafe { GetClipCursor(&mut clip) }.is_err() {
-        return false;
-    }
-    let all = desktop();
-    clip.right - clip.left < all.width || clip.bottom - clip.top < all.height
 }
 
 /// All screens together.
@@ -362,6 +364,8 @@ struct Hands {
     held: HashSet<Press>,
     /// It's over: nothing is to be done anymore.
     over: bool,
+    /// Since when the pointer is hidden, while the viewer holds it.
+    hidden: Option<Instant>,
 }
 
 impl Hands {
@@ -370,6 +374,7 @@ impl Hands {
             target,
             held: HashSet::new(),
             over: false,
+            hidden: None,
         }
     }
 
@@ -379,7 +384,8 @@ impl Hands {
         }
         match action {
             Action::Point(x, y) => {
-                if let Some(area) = self.target.area() {
+                let area = self.target.area();
+                if let Some(area) = area.filter(|_| self.may_point(Instant::now())) {
                     mouse(movement(desktop(), pixel_of(area, (x, y))));
                 }
             }
@@ -408,6 +414,11 @@ impl Hands {
             Action::Press(Press::Button(button), down) => self.button(button, down),
             Action::LetGo => self.let_go(),
         }
+    }
+
+    /// Whether the pointer may be put where the viewer's is (see [`UNHEARD`]).
+    fn may_point(&self, now: Instant) -> bool {
+        self.hidden.is_none_or(|hidden| now >= hidden + UNHEARD)
     }
 
     fn button(&mut self, button: Button, down: bool) {
@@ -701,5 +712,16 @@ mod tests {
         hands.target = Target::Screen(0);
         hands.act(Action::Press(Press::Key(4), true));
         assert!(hands.held.is_empty());
+    }
+
+    #[test]
+    fn a_pointer_that_just_hid_is_not_put_anywhere() {
+        let mut hands = Hands::new(Target::Screen(0));
+        let start = Instant::now();
+        assert!(hands.may_point(start));
+        hands.hidden = Some(start);
+        assert!(!hands.may_point(start + UNHEARD / 2));
+        // A viewer who never stops pointing isn't stuck.
+        assert!(hands.may_point(start + UNHEARD));
     }
 }

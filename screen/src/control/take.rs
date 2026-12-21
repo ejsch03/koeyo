@@ -52,6 +52,12 @@ use windows::{
 /// It's looked this often whether the window is still in front, and where it is.
 const LOOK: Duration = Duration::from_millis(50);
 
+/// The hooks are made anew this often, and when the mouse and keyboard become the sharer's.
+/// Windows quietly drops one that it once found too slow, and another app's that came later
+/// may keep what's typed from this one: the newest is first to hear of it. (A viewer's keys
+/// once went on to the app's own chat instead, while the mouse was caught.)
+const REHOOK: Duration = Duration::from_secs(1);
+
 enum Order {
     /// The viewer hands their mouse and keyboard to the sharer, or takes them back.
     Hold(bool),
@@ -95,6 +101,8 @@ impl Controller {
                 look: Look::Own(Shape::Arrow),
                 at: (0, 0),
                 newest: None,
+                keyboard: None,
+                hooked: None,
             };
             if let Err(e) = run(hands, &inbox, &wakes) {
                 tracing::error!("can't control what's shared: {e:#}");
@@ -155,7 +163,11 @@ fn run(hands: Hands, inbox: &Receiver<Order>, waker: &Waker) -> Result<()> {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
     HANDS.set(Some(hands));
-    let _keyboard = Hook::new(WH_KEYBOARD_LL, on_key).context("catching the keyboard")?;
+    let keyboard = Hook::new(WH_KEYBOARD_LL, on_key).context("catching the keyboard")?;
+    with(|hands| {
+        hands.keyboard = Some(keyboard);
+        hands.hooked = Some(Instant::now());
+    });
     loop {
         let more = with(|hands| {
             loop {
@@ -171,6 +183,7 @@ fn run(hands: Hands, inbox: &Receiver<Order>, waker: &Waker) -> Result<()> {
         }
         let wait = with(|hands| {
             hands.keep_up();
+            hands.rehook();
             hands.send();
             hands.wait()
         });
@@ -191,7 +204,11 @@ fn run(hands: Hands, inbox: &Receiver<Order>, waker: &Waker) -> Result<()> {
 
 /// Something that Windows calls for all that's typed, or done with the mouse, before any app
 /// gets it.
-struct Hook(HHOOK);
+struct Hook {
+    hook: HHOOK,
+    what: WINDOWS_HOOK_ID,
+    proc: HookProc,
+}
 
 type HookProc = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
 
@@ -201,13 +218,22 @@ impl Hook {
             let module = GetModuleHandleW(None)?;
             SetWindowsHookExW(what, Some(proc), Some(module.into()), 0)?
         };
-        Ok(Self(hook))
+        Ok(Self { hook, what, proc })
+    }
+
+    /// Makes it anew, which makes it the first that Windows calls (see [`REHOOK`]). The new one
+    /// is there before the old one goes.
+    fn renew(&mut self) {
+        match Self::new(self.what, self.proc) {
+            Ok(new) => *self = new,
+            Err(e) => tracing::warn!("can't hook again: {e:#}"),
+        }
     }
 }
 
 impl Drop for Hook {
     fn drop(&mut self) {
-        let _ = unsafe { UnhookWindowsHookEx(self.0) };
+        let _ = unsafe { UnhookWindowsHookEx(self.hook) };
     }
 }
 
@@ -255,6 +281,10 @@ struct Hands {
     at: (u16, u16),
     /// The number of what they said.
     newest: Option<u32>,
+    /// What catches the keyboard, once the thread runs.
+    keyboard: Option<Hook>,
+    /// When the hooks were made anew last, if they're not to be made anew at once.
+    hooked: Option<Instant>,
 }
 
 // SAFETY: windows may be known to any thread.
@@ -262,7 +292,7 @@ unsafe impl Send for Hands {}
 
 /// What's only there while the mouse and keyboard are the sharer's.
 struct AtWork {
-    _mouse: Hook,
+    mouse: Hook,
     /// While only its motion counts.
     motion: Option<Motion>,
     /// Where the mouse is kept.
@@ -314,6 +344,21 @@ impl Hands {
         self.keep_mouse_in();
     }
 
+    /// Makes the hooks anew, if it's time (see [`REHOOK`]).
+    fn rehook(&mut self) {
+        let now = Instant::now();
+        if self.hooked.is_some_and(|hooked| now < hooked + REHOOK) {
+            return;
+        }
+        self.hooked = Some(now);
+        if let Some(keyboard) = &mut self.keyboard {
+            keyboard.renew();
+        }
+        if let Some(at_work) = &mut self.at_work {
+            at_work.mouse.renew();
+        }
+    }
+
     /// The mouse and the keyboard are the sharer's now, or the viewer's again.
     fn set_at_work(&mut self, at_work: bool) {
         if self.at_work.is_some() == at_work {
@@ -330,10 +375,13 @@ impl Hands {
                 }
             };
             self.at_work = Some(AtWork {
-                _mouse: mouse,
+                mouse,
                 motion: None,
                 clip: RECT::default(),
             });
+            // The keyboard's is made anew too, to come first as well: right after this, as a hook
+            // may be what called it.
+            self.hooked = None;
             self.sender.hold(true, now);
             self.keep_mouse_in();
             if let Some(at) = pointer_at() {
@@ -728,6 +776,9 @@ mod tests {
             look: Look::Pictured,
             at: (0, 0),
             newest: None,
+            // (Nothing here is hooked: these tests don't pump what Windows would call.)
+            keyboard: None,
+            hooked: None,
         };
         (hands, surface)
     }

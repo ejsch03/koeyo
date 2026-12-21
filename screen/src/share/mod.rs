@@ -137,7 +137,6 @@ impl Share {
             me: self.wire.me,
             loan,
             target: settings.target,
-            game: settings.game,
         };
         let audience = self.audience.clone();
         let alone = move || audience.len() == 1 && can_hide_pointer();
