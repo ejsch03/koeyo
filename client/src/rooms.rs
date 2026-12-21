@@ -17,6 +17,8 @@ pub struct Rooms {
     /// In the order they came.
     members: Vec<Member>,
     talking: HashSet<SessionId>,
+    /// Whether the music bot plays something, in whichever channel it's in.
+    plays: bool,
     /// Those whom the user doesn't want to hear.
     silenced: HashSet<UserId>,
     /// Whose screen the user watches.
@@ -32,6 +34,7 @@ impl Rooms {
             me,
             members,
             talking: HashSet::new(),
+            plays: false,
             silenced: HashSet::new(),
             watched: None,
             rows: RefCell::default(),
@@ -110,6 +113,14 @@ impl Rooms {
             false => self.talking.remove(&who),
         };
         self.show();
+    }
+
+    /// The music bot plays something, or doesn't: that's how it talks.
+    pub fn plays(&mut self, plays: bool) {
+        if self.plays != plays {
+            self.plays = plays;
+            self.show();
+        }
     }
 
     /// The user doesn't want to hear someone, or does again.
@@ -191,7 +202,10 @@ impl Rooms {
             color,
             picture,
             // Those who are muted may have said something just before.
-            talks: self.talking.contains(&member.session) && !member.state.muted,
+            talks: match bot {
+                true => self.plays,
+                false => self.talking.contains(&member.session) && !member.state.muted,
+            },
             muted: member.state.muted && !bot,
             deafened: member.state.deafened && !bot,
             live: member.sharing.is_some(),
@@ -295,11 +309,16 @@ mod tests {
             },
             ..member(5, 3)
         };
-        let rooms = Rooms::new(
+        let mut rooms = Rooms::new(
             SessionId(1),
             vec![member(2, 3), bot, member(1, 3)],
             pictures,
         );
+        assert_eq!(shown(&rooms, 3), ["user 2", "user 1", "user 5"]);
+        // While it plays, it's like someone who talks.
+        rooms.plays(true);
+        assert_eq!(shown(&rooms, 3), ["user 2", "user 1", "user 5*"]);
+        rooms.plays(false);
         assert_eq!(shown(&rooms, 3), ["user 2", "user 1", "user 5"]);
     }
 }

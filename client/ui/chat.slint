@@ -655,6 +655,8 @@ export component MessageItem inherits Rectangle {
     // Between which heights of the window messages show.
     in property <length> above;
     in property <length> below;
+    // How much is free above it.
+    in property <length> headroom;
     callback link-clicked(string);
 
     // The pointer is on it or on its toolbar, or a menu of it is open.
@@ -744,6 +746,7 @@ export component MessageItem inherits Rectangle {
     }
 
     VerticalLayout {
+        if root.headroom > 0px: Rectangle { height: root.headroom; }
         if root.message.day != "": DayLine { day: root.message.day; }
         Rectangle {
             // (Not behind the space above it.)
@@ -926,7 +929,7 @@ export component MessageItem inherits Rectangle {
                             icon: Icons.smile;
                             tip: "Add a reaction";
                             clicked => {
-                                root.pick-emoji(max(6px, root.width - 20px - Emoji.grid-width), -14px, 20px);
+                                root.pick-emoji(max(6px, root.width - 20px - Emoji.grid-width), root.headroom - 14px, root.headroom + 20px);
                             }
                         }
                         ToolButton {

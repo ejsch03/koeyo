@@ -95,7 +95,7 @@ component MemberItem inherits Rectangle {
     border-radius: 7px;
     background: member.watched ? Theme.raised : touch.has-hover && !member.me ? Theme.raised.with-alpha(50%) : transparent;
     accessible-role: list-item;
-    accessible-label: member.name + (member.bot ? ", the music bot" : "") + (member.playing != "" ? ", playing " + member.playing : "") + (member.deafened ? ", can't hear" : member.muted ? ", muted" : member.talks ? ", talking" : "") + (member.live ? ", shares their screen" : "") + (member.silenced ? ", muted for you" : "");
+    accessible-label: member.name + (member.bot ? ", the music bot" : "") + (member.playing != "" ? ", playing " + member.playing : "") + (member.deafened ? ", can't hear" : member.muted ? ", muted" : member.talks && !member.bot ? ", talking" : "") + (member.live ? ", shares their screen" : "") + (member.silenced ? ", muted for you" : "");
     accessible-action-default => {
         if (root.member.live) {
             Places.watch(root.member.session);

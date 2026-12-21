@@ -301,7 +301,7 @@ impl Jukebox {
         tunes.set_summary(summary(count + more, total, more > 0).into());
     }
 
-    /// Whether what plays moves on, so it's shown again every second.
+    /// Whether something plays that isn't paused, so how far it is changes every second.
     pub fn is_playing(&self) -> bool {
         self.queue
             .as_ref()

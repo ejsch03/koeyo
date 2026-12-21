@@ -1454,6 +1454,7 @@ impl App {
             self.media_of = server.clone();
         }
         let mut rooms = welcome.rooms;
+        rooms.plays(welcome.jukebox.is_playing());
         for (who, person) in self.settings.people(&server) {
             rooms.silence(who, person.muted);
             self.command(Command::Level(who, person.level()));
@@ -2300,6 +2301,7 @@ impl App {
             }
             ToClient::Queue(queue) => {
                 chat.jukebox.set_queue(queue);
+                chat.rooms.plays(chat.jukebox.is_playing());
                 self.show_tunes();
                 self.show_crowd();
             }

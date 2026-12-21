@@ -5,7 +5,7 @@ import { Theme, Tips, TipBubble, Avatar, BotBadge, Divider, Field, Icon, IconBut
 import { Talk, Named, Emoji, MessageRow, CommandRow, Composer, MessageItem, PictureViewer, Viewer } from "chat.slint";
 import { Places, PlaceItem, PlaceRow, MemberRow } from "places.slint";
 import { Crowd, CrowdList, CrowdRow } from "crowd.slint";
-import { Tunes, TunesPanel, TuneRow, NowPlayingCard } from "tunes.slint";
+import { Tunes, TunesPanel, TuneRow, NowPlayingCard, FloatingTunes } from "tunes.slint";
 import { Hub, Ask, AskDialog, BanRow, LookRow, ServerPanel, Updates } from "hub.slint";
 import { Setup, SetupDialog } from "setup.slint";
 import { Devices, Prefs, SettingsPage, Tab } from "settings.slint";
@@ -257,6 +257,8 @@ component Chat inherits Rectangle {
     private property <bool> roomy: root.width >= 1000px;
     in-out property <bool> browsing: true;
     private property <bool> tunes-there: music && !watching && (roomy || browsing);
+    // What plays floats over the messages instead, while there's no room for that.
+    private property <bool> player-there: music && watching && Tunes.has-playing;
     private property <bool> chat-there: !music || roomy || !browsing || watching;
     // Whether there are messages to be seen.
     out property <bool> chat-seen: chat-there && (!watching || (beside && !full));
@@ -602,7 +604,7 @@ component Chat inherits Rectangle {
                         font-weight: 700;
                         vertical-alignment: center;
                     }
-                    if root.music && Tunes.has-playing: Text {
+                    if root.music && Tunes.has-playing && !root.player-there: Text {
                         text: (Tunes.paused ? "Paused: " : "♪ ") + Tunes.playing.title + " · " + Tunes.playing.about;
                         color: Theme.faint;
                         font-size: 13px;
@@ -610,7 +612,7 @@ component Chat inherits Rectangle {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if !(root.music && Tunes.has-playing): Rectangle { horizontal-stretch: 1; }
+                    if !(root.music && Tunes.has-playing && !root.player-there): Rectangle { horizontal-stretch: 1; }
                     if root.music && !root.roomy && !root.watching: VerticalLayout {
                         alignment: center;
                         SmallButton {
@@ -677,11 +679,13 @@ component Chat inherits Rectangle {
                                 // Early enough that the user doesn't have to wait at the top.
                                 if (root.more && -self.content-y < self.visible-height) { root.load-older(); }
                             }
-                            for message in root.messages: MessageItem {
+                            for message[i] in root.messages: MessageItem {
                                 message: message;
+                                // (The oldest can be seen below what floats over them.)
+                                headroom: i == 0 && !root.more && root.player-there ? player.faded : 0px;
                                 // (Beside the author's picture, and not quite to the edge.)
                                 room: max(100px, list.width - 100px);
-                                above: list.absolute-position.y;
+                                above: list.absolute-position.y + (root.player-there ? player.covered : 0px);
                                 below: list.absolute-position.y + list.visible-height;
                                 link-clicked(link) => { root.link-clicked(link); }
                             }
@@ -697,6 +701,7 @@ component Chat inherits Rectangle {
                             if (root.settling) { root.show-newest(); }
                         }
                         if root.messages.length == 0: VerticalLayout {
+                            padding-top: root.player-there ? player.covered : 0px;
                             alignment: center;
                             spacing: 6px;
                             Text {
@@ -707,11 +712,18 @@ component Chat inherits Rectangle {
                                 horizontal-alignment: center;
                             }
                             if root.loaded: Text {
-                                text: root.music ? "Find music on the right, or type / to see what the bot can do." : "Nothing here yet. Say hello!";
+                                text: !root.music ? "Nothing here yet. Say hello!" : root.watching ? "Type / to see what the bot can do." : "Find music on the right, or type / to see what the bot can do.";
                                 color: Theme.faint;
                                 font-size: 14px;
                                 horizontal-alignment: center;
                             }
+                        }
+                        player := FloatingTunes {
+                            x: 0px;
+                            y: 0px;
+                            width: list.visible-width;
+                            visible: root.player-there;
+                            room: parent.height;
                         }
                     }
                     VerticalLayout {

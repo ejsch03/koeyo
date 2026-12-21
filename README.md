@@ -188,7 +188,9 @@ been with it for ten minutes. Clicking it shows what it plays.
 
 When there's a bot, the channel list starts with `music`, a text channel where its commands
 are at home and that also finds songs, albums, playlists and artists on Spotify, to queue with
-a click.
+a click. What plays shows there, to pause, skip or jump around in; while one watches a shared
+screen, that floats over the channel's messages, in whatever shape fits. In voice channels, the bot
+has the green ring of those who talk while it plays.
 
 Songs on the server are in `media` in its data folder: `/play ./name` plays a file found by
 its name, `/play /folder` all those in a folder. The pictures for `/w` are in `w`, and
