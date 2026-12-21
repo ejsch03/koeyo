@@ -35,6 +35,8 @@ export struct PlaceRow {
     // voice channel they're in.
     current: bool,
     unread: bool,
+    // How many of those name the user.
+    calls: int,
     muted: bool,
     here: bool,
     // How long a voice channel has had people in it.
@@ -351,7 +353,7 @@ export component PlaceItem inherits VerticalLayout {
         background: root.place.current ? Theme.raised : text-touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
         animate background { duration: 90ms; }
         accessible-role: tab;
-        accessible-label: root.place.name + (root.place.muted ? ", muted" : "");
+        accessible-label: root.place.name + (root.place.calls == 1 ? ", 1 message mentions you" : root.place.calls > 1 ? ", " + root.place.calls + " messages mention you" : root.place.unread ? ", new messages" : "") + (root.place.muted ? ", muted" : "");
         accessible-item-selected: root.place.current;
         accessible-action-default => { root.picked(); }
         opacity: root.strength;
@@ -384,13 +386,29 @@ export component PlaceItem inherits VerticalLayout {
             }
             Text {
                 text: root.place.name;
-                color: root.place.current || root.place.unread ? Theme.text : Theme.dim;
-                font-weight: root.place.unread || root.place.kind == 3 ? 600 : 400;
+                color: root.place.current || root.place.unread || root.place.calls > 0 ? Theme.text : Theme.dim;
+                font-weight: root.place.unread || root.place.calls > 0 || root.place.kind == 3 ? 600 : 400;
                 vertical-alignment: center;
                 overflow: elide;
                 horizontal-stretch: 1;
             }
-            if root.place.unread && !root.place.current: VerticalLayout {
+            // (Also of the channel that shows, while nobody looks at it.)
+            if root.place.calls > 0: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: max(18px, number.preferred-width + 10px);
+                    height: 18px;
+                    border-radius: 9px;
+                    background: Theme.alert;
+                    number := Text {
+                        text: root.place.calls > 99 ? "99+" : root.place.calls;
+                        color: white;
+                        font-size: 11px;
+                        font-weight: 700;
+                    }
+                }
+            }
+            if root.place.unread && root.place.calls == 0 && !root.place.current: VerticalLayout {
                 alignment: center;
                 Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.text; }
             }

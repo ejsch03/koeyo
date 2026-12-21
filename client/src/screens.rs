@@ -156,6 +156,13 @@ impl Screens {
         }
     }
 
+    /// The window heard of a key, by its scan code, which may be for the sharer.
+    pub fn typed(&self, scan: u32, up: bool) {
+        if let Some(watched) = &self.watched {
+            watched.watch.typed(scan, up);
+        }
+    }
+
     /// Shares something, or another thing than before, or in another way. Returns what to tell
     /// the server.
     pub fn share(&mut self, wanted: Wanted) -> Result<ToServer> {

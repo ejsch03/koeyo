@@ -1757,6 +1757,84 @@ async fn users_rename_themselves(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn passwords_are_changed_by_who_knows_them(pool: PgPool) {
+    let addr = start(pool).await;
+    let change = |old: &str, new: &str| {
+        ToServer::ChangePassword(NewPassword {
+            old: old.into(),
+            new: new.into(),
+        })
+    };
+    let answered = |heard| match heard {
+        ToClient::PasswordChanged(done) => Some(done),
+        _ => None,
+    };
+    let mut zoe = Client::connect(addr).await;
+    let ToClient::Welcome { token, .. } = zoe.ask(register("zoe", PASSWORD)).await else {
+        panic!("not welcome")
+    };
+    let mut elsewhere = Client::connect(addr).await;
+    let ToClient::Welcome { token: other, .. } =
+        elsewhere.ask(ToServer::LogIn(login("zoe", PASSWORD))).await
+    else {
+        panic!("not welcome")
+    };
+    let (mut ada, _, _) = Client::join(addr, "ada").await;
+    let refused = [
+        ("wrong horse", "battery staple", Refusal::WrongPassword),
+        (PASSWORD, "short", Refusal::BadPassword),
+    ];
+    for (old, new, why) in refused {
+        zoe.tell(change(old, new)).await;
+        assert_eq!(zoe.wait_for(answered).await, Err(why));
+    }
+    zoe.tell(change(PASSWORD, "battery staple")).await;
+    assert_eq!(zoe.wait_for(answered).await, Ok(()));
+    // Whoever else is logged in as them has to know the new one. They stay, and so do others.
+    assert!(
+        elsewhere
+            .end()
+            .await
+            .contains("Your password was changed: log in with the new one.")
+    );
+    zoe.history(ChannelId(1), None).await;
+    ada.history(ChannelId(1), None).await;
+    let mut again = Client::connect(addr).await;
+    for old in [
+        ToServer::Resume(other),
+        ToServer::LogIn(login("zoe", PASSWORD)),
+    ] {
+        assert_eq!(again.ask(old).await, ToClient::Refused(Refusal::WrongLogin));
+    }
+    let new = ToServer::LogIn(login("zoe", "battery staple"));
+    assert!(matches!(again.ask(new).await, ToClient::Welcome { .. }));
+    let mut resumed = Client::connect(addr).await;
+    let kept = resumed.ask(ToServer::Resume(token)).await;
+    assert!(matches!(kept, ToClient::Welcome { .. }));
+}
+
+#[sqlx::test]
+async fn passwords_are_not_guessed_by_who_is_logged_in(pool: PgPool) {
+    let addr = start(pool).await;
+    let (mut zoe, ..) = Client::join(addr, "zoe").await;
+    let mut said = Vec::new();
+    for _ in 0..12 {
+        zoe.tell(ToServer::ChangePassword(NewPassword {
+            old: "a guess".into(),
+            new: "battery staple".into(),
+        }))
+        .await;
+        let heard = zoe.wait_for(|heard| match heard {
+            ToClient::PasswordChanged(done) => Some(done.unwrap_err()),
+            _ => None,
+        });
+        said.push(heard.await);
+    }
+    assert_eq!(said[0], Refusal::WrongPassword);
+    assert_eq!(said[11], Refusal::TooManyAttempts);
+}
+
+#[sqlx::test]
 async fn the_owner_kicks_and_bans(pool: PgPool) {
     let options = Options {
         sign_up_password: Some(SIGN_UP_PASSWORD.into()),

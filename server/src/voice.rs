@@ -134,11 +134,16 @@ impl Voice {
 
     /// Someone isn't on the server anymore: all their clients leave, and are told why.
     pub fn remove(&self, shared: &Shared, user: UserId, why: &str) {
+        self.remove_but(shared, user, None, why);
+    }
+
+    /// The same, but for one client of theirs, if that's to stay.
+    pub fn remove_but(&self, shared: &Shared, user: UserId, stays: Option<SessionId>, why: &str) {
         let mut sessions = self.sessions();
         let theirs = sessions
             .all
             .iter()
-            .filter(|(_, client)| client.user.id == user);
+            .filter(|(id, client)| client.user.id == user && Some(**id) != stays);
         let theirs: Vec<SessionId> = theirs.map(|(id, _)| *id).collect();
         for id in theirs {
             sessions.leave(shared, id);

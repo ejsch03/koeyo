@@ -18,8 +18,9 @@ The app is among the [releases](https://github.com/ejsch03/koeyo/releases): an i
 Windows, and a Flatpak and an AppImage for Linux (on 64-bit PCs), which can't share or watch
 screens yet. It needs a server: somebody's that one is invited to, or [one's own](#running-it).
 
-On Linux, closing the window hides it if there's koeyo's icon beside the clock to bring it back
-(which GNOME only has with an extension), and quits otherwise.
+Closing the window only hides it, with koeyo's icon beside the clock to bring it back, unless one
+[would rather](#settings) have it quit. On Linux, it also quits where nothing shows that icon (GNOME
+only does with an extension).
 
 ## Text
 
@@ -27,13 +28,23 @@ Messages may have up to 10 files of up to 25 MB each, which the server keeps in 
 Pictures, GIFs among them, show in the channel; other files are saved from it. A screenshot is
 pasted like text. The GIF button next to the box finds GIFs at [KLIPY](https://klipy.com), with
 the server's key in `KOEYO_KLIPY_KEY` (free, from partner.klipy.com); there are none without one.
-GIFs only move while at least a third of them is on the screen, and koeyo is.
+GIFs only move while at least a third of them is on the screen, and koeyo is; or only while the
+mouse is on them, for those who'd rather have it quiet.
+
+Addresses of websites (`https://…`, `www.…`) are links, which open in the browser, and
+`[text](address)` is one that shows the text instead (`client/src/links.rs`). One that shows the
+address of another website than it leads to shows as it was typed, and so do links to anything but
+websites. Text can be **bold**, *italic*, ~~struck out~~ or `code`, as in Markdown.
 
 Right-clicking a message reacts to it (the four emoji that one reacts with most are right there),
 replies to it, copies it, edits it if it's one's own, or deletes it, if it's one's own or one is an
 admin. The up arrow in an empty box edits one's last message, too. Others see that a message was
-edited if that was later than 15 seconds after it was posted. `@name` notifies someone and stands
-out. Esc goes to the newest message.
+edited if that was later than 15 seconds after it was posted. Esc goes to the newest message.
+
+`@name` stands out, and calls whom it names: until they look at the channel, it has a red circle
+with the number of such messages, instead of the white dot of others that are new. On Windows,
+koeyo's icon in the taskbar has the number in all channels (`client/src/badge.rs`). Messages that
+came while someone wasn't connected don't count, nor do those in channels that they muted.
 
 Once someone has logged in, the client logs in again by itself with a token that the server
 gave it, until they log out. The server's address and fingerprint show only when asked for, so
@@ -59,12 +70,33 @@ shows who's what, the bots last.
 What each does for themselves, which nobody else sees:
 
 - **Nicknames** for others, which show beside their names in the list on the right.
-- **Muting a channel** (right-click it): it's gray, and never looks unread.
+- **Muting a channel** (right-click it): it's gray, and never looks unread, even if someone's
+  named there.
 - **A look**, among koeyo's own, Squint's and a few very dark ones, one of them black for OLED
   screens, and how strong its colors are.
 
-Everyone may change their own name and picture, by clicking their picture in the corner at the
-bottom left.
+Everyone may change their own name, picture and password, in the settings.
+
+## Settings
+
+The gear at the bottom left opens them, beside what mutes and deafens; so does Ctrl and the comma.
+They're kept on the computer, for whoever uses it (`client/src/settings.rs`), but for the account's.
+
+- **Account**: one's picture, name and password, and logging out. (One's picture in the corner opens
+  this, too.) Another password takes the one that one has now, and logs one out everywhere else.
+- **Voice & Video**: the microphone and the speakers, whether noise is removed, how loud chimes are
+  (or that there are none), and how one's screen is shared.
+- **Appearance**: the theme, and whether the clock goes to 12 or to 24.
+- **Accessibility**: how large everything is, and whether GIFs move by themselves.
+- **Keyboard**: which keys do what.
+- **System**: opening koeyo when the computer starts, with its window or only beside the clock;
+  whether closing the window quits, and whether minimizing it hides it, too (on Windows).
+- **Updates**: a button that looks for a newer koeyo at once, and one that installs it.
+- **About**: the version, the website and the source code.
+
+What opens when the computer starts is written where the system keeps that
+(`client/src/autostart.rs`): Windows' own settings and the Task Manager show it, too. A Flatpak can't
+do that, but the desktop's settings may.
 
 ## Voice
 
@@ -121,9 +153,8 @@ what's shared with their own mouse and keyboard, after "Take control" or Ctrl+Al
 
 ## Pictures
 
-Everyone may choose a picture, by clicking their own in the corner at the bottom left. The
-client makes it a square of 256 pixels at most, and sends it as a JPEG, or as a WebP if it's
-see-through. The server keeps it in the database, and clients keep each that they get in their
+Everyone may choose a picture, in the settings. The client makes it a square of 256 pixels at
+most, and sends it as a JPEG, or as a WebP if it's see-through. The server keeps it in the database, and clients keep each that they get in their
 cache folder, by its hash, so that it's only sent once.
 
 The server's own picture and the music bot's are the owner's to choose, in the same way.
@@ -288,7 +319,8 @@ has for each system (`website/page.sh`). Linux' koeyo is built in a container wi
 (`website/linux`), so that it runs where glibc is 2.35 or newer, and is put in an AppImage and in
 a Flatpak that runs on Flathub's runtime.
 
-Clients update themselves: a few hours apart, they read `update.json` (Windows') or
+Clients update themselves: when they open, every 15 minutes, and when their user asks for it
+(Settings, Updates), they read `update.json` (Windows') or
 `update-linux.json` (the AppImage's) from the newest release that has it, which names the
 installer or the AppImage, its size and its SHA-256, and is signed (`update.sig`,
 `update-linux.sig`: Ed25519). A newer one is fetched and checked, and an "Update" button installs

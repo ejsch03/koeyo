@@ -812,6 +812,32 @@ impl Db {
         Ok(user.map(User::from))
     }
 
+    /// The hash of a user's password.
+    pub async fn password(&self, user: UserId) -> Result<Option<String>> {
+        let password = "SELECT password FROM users WHERE id = $1 AND NOT bot";
+        Ok(sqlx::query_scalar(password)
+            .bind(user.0)
+            .fetch_optional(&self.0)
+            .await?)
+    }
+
+    /// Gives a user another password, by its hash, and forgets their tokens but for `keep`.
+    pub async fn set_password(&self, user: UserId, password: &str, keep: &[u8]) -> Result<()> {
+        let mut change = self.0.begin().await?;
+        sqlx::query("UPDATE users SET password = $2 WHERE id = $1 AND NOT bot")
+            .bind(user.0)
+            .bind(password)
+            .execute(&mut *change)
+            .await?;
+        sqlx::query("DELETE FROM tokens WHERE user_id = $1 AND hash <> $2")
+            .bind(user.0)
+            .bind(keep)
+            .execute(&mut *change)
+            .await?;
+        change.commit().await?;
+        Ok(())
+    }
+
     pub async fn forget_token(&self, hash: &[u8]) -> Result<()> {
         sqlx::query("DELETE FROM tokens WHERE hash = $1")
             .bind(hash)

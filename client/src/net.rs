@@ -74,6 +74,9 @@ pub enum Command {
     /// Hands the user's mouse and keyboard to whoever lets them control what they share, or takes
     /// them back.
     Hold(bool),
+    /// The window heard of a key, by its scan code, while someone lets the user do that. Whether
+    /// it's released.
+    Typed(u32, bool),
     /// How loud that is.
     Volume(f32),
     /// The size or the place of what shows it changed.
@@ -361,6 +364,7 @@ async fn stay(
                 }
                 Some(Command::Lend(viewer)) => screens.lend(viewer),
                 Some(Command::Hold(hold)) => screens.hold(hold),
+                Some(Command::Typed(scan, up)) => screens.typed(scan, up),
                 Some(Command::Volume(volume)) => screens.set_volume(volume),
                 Some(Command::Repaint) => screens.repaint(),
                 Some(Command::Upload { tag, name, content }) => {

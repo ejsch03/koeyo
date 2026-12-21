@@ -181,6 +181,38 @@ impl Auth {
         }
     }
 
+    /// Gives a user another password, if they know the one they have. Of what logs them in
+    /// again, only the token whose hash is `keep` still does.
+    pub async fn change_password(
+        &self,
+        db: &Db,
+        from: IpAddr,
+        user: UserId,
+        NewPassword { old, new }: NewPassword,
+        keep: &[u8],
+    ) -> Result<Result<(), Refusal>> {
+        if let Err(why) = check_password(&new) {
+            return Ok(Err(why));
+        }
+        // (Someone at a computer that's logged in could try them all.)
+        if !self.attempt(from) {
+            return Ok(Err(Refusal::TooManyAttempts));
+        }
+        let Some(expected) = db.password(user).await? else {
+            return Ok(Err(Refusal::NotAllowed));
+        };
+        let changed = move || match verify(&old, &expected)? {
+            true => hash(&new).map(Some),
+            false => Ok(None),
+        };
+        let Some(hashed) = self.hash(changed).await?? else {
+            return Ok(Err(Refusal::WrongPassword));
+        };
+        self.attempts.lock().unwrap().forgive(from);
+        db.set_password(user, &hashed, keep).await?;
+        Ok(Ok(()))
+    }
+
     fn attempt(&self, from: IpAddr) -> bool {
         self.attempts.lock().unwrap().take(from, Instant::now())
     }

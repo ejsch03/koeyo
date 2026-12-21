@@ -1,4 +1,4 @@
-import { CheckBox, ComboBox, ListView, Palette } from "std-widgets.slint";
+import { ListView, Palette } from "std-widgets.slint";
 import { About, PersonPanel, PersonRow, PersonSize } from "person.slint";
 import { Lending, LiveBadge, Picker, SharingNote, SourceRow, StreamView, ViewerRow } from "screens.slint";
 import { Theme, Tips, TipBubble, Avatar, BotBadge, Divider, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, Scale, SmallButton, Tip } from "parts.slint";
@@ -6,81 +6,14 @@ import { Talk, Named, Emoji, MessageRow, CommandRow, Composer, MessageItem, Pict
 import { Places, PlaceItem, PlaceRow, MemberRow } from "places.slint";
 import { Crowd, CrowdList, CrowdRow } from "crowd.slint";
 import { Tunes, TunesPanel, TuneRow, NowPlayingCard } from "tunes.slint";
-import { Hub, Ask, AskDialog, BanRow, LooksPanel, LookRow, ServerPanel, Updates } from "hub.slint";
+import { Hub, Ask, AskDialog, BanRow, LookRow, ServerPanel, Updates } from "hub.slint";
 import { Setup, SetupDialog } from "setup.slint";
+import { Devices, Prefs, SettingsPage, Tab } from "settings.slint";
 
 export { Tray } from "tray.slint";
-export { Theme, Tips, Scale, Talk, Emoji, Places, Crowd, Tunes, Hub, BanRow, Ask, Viewer, Updates, Lending, ViewerRow, About, Setup }
+export { Theme, Tips, Scale, Talk, Emoji, Places, Crowd, Tunes, Hub, BanRow, Ask, Viewer, Updates, Lending, ViewerRow, About, Setup, Devices, Prefs, Tab }
 
 export enum Page { form, chat }
-
-// The microphones or the speakers to choose from. The first is the system's choice.
-export struct Devices {
-    names: [string],
-    current: int,
-}
-
-component AudioPanel inherits Rectangle {
-    in property <Devices> microphones;
-    in property <Devices> speakers;
-    in property <bool> keep-noise;
-    callback choose-microphone(int);
-    callback choose-speakers(int);
-    callback set-keep-noise(bool);
-    callback close;
-
-    height: content.preferred-height;
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: Theme.line;
-    background: Theme.panel;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: Theme.shadow;
-
-    // What's behind it isn't to be clicked.
-    TouchArea { }
-    content := VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
-        HorizontalLayout {
-            Text {
-                text: "Sound";
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 600;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            IconButton { text: "×"; label: "Close"; clicked => { root.close(); } }
-        }
-        VerticalLayout {
-            spacing: 6px;
-            Text { text: "Microphone"; color: Theme.dim; font-size: 12px; font-weight: 600; }
-            ComboBox {
-                model: root.microphones.names;
-                current-index: root.microphones.current;
-                accessible-label: "Microphone";
-                selected => { root.choose-microphone(self.current-index); }
-            }
-        }
-        VerticalLayout {
-            spacing: 6px;
-            Text { text: "Speakers"; color: Theme.dim; font-size: 12px; font-weight: 600; }
-            ComboBox {
-                model: root.speakers.names;
-                current-index: root.speakers.current;
-                accessible-label: "Speakers";
-                selected => { root.choose-speakers(self.current-index); }
-            }
-        }
-        CheckBox {
-            text: "Remove background noise";
-            checked: !root.keep-noise;
-            toggled => { root.set-keep-noise(!self.checked); }
-        }
-    }
-}
-
 
 component Form inherits Rectangle {
     in-out property <string> address;
@@ -228,91 +161,11 @@ component Form inherits Rectangle {
 }
 
 
-// Where the user chooses their picture.
-component PicturePanel inherits Rectangle {
-    in property <string> name;
-    in property <image> picture;
-    in property <string> initial;
-    in property <color> tint;
-    in property <bool> busy;
-    callback choose;
-    callback remove;
-    callback close;
-
-    height: content.preferred-height;
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: Theme.line;
-    background: Theme.panel;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: Theme.shadow;
-
-    TouchArea { }
-    content := VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
-        HorizontalLayout {
-            spacing: 12px;
-            Avatar {
-                size: 56px;
-                corner: 16px;
-                picture: root.picture;
-                initial: root.initial;
-                tint: root.tint;
-            }
-            VerticalLayout {
-                alignment: center;
-                horizontal-stretch: 1;
-                Text { text: root.name; color: Theme.text; font-size: 15px; font-weight: 600; overflow: elide; }
-                Text { text: "You, as everyone sees you"; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
-            }
-            VerticalLayout {
-                alignment: start;
-                IconButton { text: "×"; label: "Close"; clicked => { root.close(); } }
-            }
-        }
-        PrimaryButton {
-            text: root.busy ? "Just a moment…" : root.picture.width > 0 ? "Another picture…" : "Choose a picture…";
-            enabled: !root.busy;
-            clicked => { root.choose(); }
-        }
-        if root.picture.width > 0 && !root.busy: HorizontalLayout {
-            alignment: center;
-            LinkButton { text: "Remove it"; clicked => { root.remove(); } }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            name := Field {
-                label: "Your name";
-                text: root.name;
-                horizontal-stretch: 1;
-                accepted => { if (self.text != root.name) { Hub.rename-me(self.text); } }
-            }
-            VerticalLayout {
-                alignment: end;
-                PrimaryButton {
-                    width: 62px;
-                    text: "Save";
-                    tip: "Go by that name from now on, also to log in";
-                    enabled: name.text != root.name;
-                    clicked => { Hub.rename-me(name.text); }
-                }
-            }
-        }
-    }
-}
-
-
 component Chat inherits Rectangle {
     in property <string> me;
     in property <image> my-picture;
-    in property <image> my-large-picture;
     in property <string> my-initial;
     in property <color> my-color;
-    in-out property <bool> picture-shown;
-    in property <bool> picture-busy;
-    callback choose-picture;
-    callback remove-picture;
     in property <[CommandRow]> suggestions;
     callback edited(string, int);
     callback complete(int) -> string;
@@ -330,10 +183,6 @@ component Chat inherits Rectangle {
     in property <bool> muted;
     in property <bool> deafened;
     in property <string> trouble;
-    in property <Devices> microphones;
-    in property <Devices> speakers;
-    in property <bool> keep-noise;
-    in-out property <bool> audio-shown;
     callback pick(int);
     callback post(string) -> bool;
     callback load-older;
@@ -341,10 +190,6 @@ component Chat inherits Rectangle {
     callback leave-room;
     callback toggle-mute;
     callback toggle-deafen;
-    callback show-audio;
-    callback choose-microphone(int);
-    callback choose-speakers(int);
-    callback set-keep-noise(bool);
     // Someone else, whose volume the user adjusts, or more.
     in property <PersonRow> person;
     in property <bool> person-shown;
@@ -413,6 +258,8 @@ component Chat inherits Rectangle {
     in-out property <bool> browsing: true;
     private property <bool> tunes-there: music && !watching && (roomy || browsing);
     private property <bool> chat-there: !music || roomy || !browsing || watching;
+    // Whether there are messages to be seen.
+    out property <bool> chat-seen: chat-there && (!watching || (beside && !full));
 
     // Whether the newest message shows, so the next one is to show as well.
     private property <bool> following: true;
@@ -439,6 +286,10 @@ component Chat inherits Rectangle {
             list.content-y = -(added + 1) * row-height;
             list.ensure-row-visible(added, ScrollBehavior.instant);
         }
+    }
+    function open-account() {
+        Prefs.tab = Tab.account;
+        Prefs.shown = true;
     }
     public function focus-text() { composer.focus-text(); }
     public function type(text: string) { composer.type(text); }
@@ -467,6 +318,10 @@ component Chat inherits Rectangle {
         key-pressed(event) => {
             if (event.modifiers.control && (event.text == "v" || event.text == "V")) {
                 if (!Talk.paste()) { composer.paste-text(); }
+                return accept;
+            }
+            if (event.modifiers.control && event.text == ",") {
+                Prefs.shown = true;
                 return accept;
             }
             // (Also when what's typed has no use for it.)
@@ -544,8 +399,9 @@ component Chat inherits Rectangle {
                             place: place;
                             index: index;
                             picked => {
-                                root.pick(place.id);
+                                // (First, as the channel only counts as seen once it can be.)
                                 root.beside = true;
+                                root.pick(place.id);
                                 root.focus-text();
                             }
                         }
@@ -661,11 +517,11 @@ component Chat inherits Rectangle {
                                 background: mine.has-hover ? Theme.raised : transparent;
                                 accessible-role: button;
                                 accessible-label: "Your picture and name";
-                                accessible-action-default => { root.picture-shown = !root.picture-shown; }
+                                accessible-action-default => { root.open-account(); }
                                 mine := Tip {
                                     tip: "Your picture and name";
                                     mouse-cursor: pointer;
-                                    clicked => { root.picture-shown = !root.picture-shown; }
+                                    clicked => { root.open-account(); }
                                 }
                                 Avatar {
                                     size: 30px;
@@ -706,24 +562,9 @@ component Chat inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             IconToggle {
-                                icon: Icons.sliders;
-                                label: "Microphone and speakers";
-                                clicked => {
-                                    if (!root.audio-shown) { root.show-audio(); }
-                                    root.audio-shown = !root.audio-shown;
-                                    Hub.looks-shown = false;
-                                }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconToggle {
-                                icon: Icons.palette;
-                                label: "Theme and size";
-                                clicked => {
-                                    Hub.looks-shown = !Hub.looks-shown;
-                                    root.audio-shown = false;
-                                }
+                                icon: Icons.gear;
+                                label: "Settings";
+                                clicked => { Prefs.shown = true; }
                             }
                         }
                     }
@@ -1017,57 +858,6 @@ component Chat inherits Rectangle {
         }
     }
 
-    if root.picture-shown: TouchArea {
-        clicked => { root.picture-shown = false; }
-    }
-    if root.picture-shown: PicturePanel {
-        width: 236px;
-        x: 6px;
-        y: root.height - self.height - 62px;
-        name: root.me;
-        picture: root.my-large-picture;
-        initial: root.my-initial;
-        tint: root.my-color;
-        busy: root.picture-busy;
-        choose => { root.choose-picture(); }
-        remove => {
-            root.remove-picture();
-            root.picture-shown = false;
-        }
-        close => { root.picture-shown = false; }
-    }
-
-    if root.audio-shown: TouchArea {
-        clicked => { root.audio-shown = false; }
-    }
-    if root.audio-shown: AudioPanel {
-        // Beside the picture, not below it.
-        width: root.watching ? 236px : 320px;
-        x: root.watching ? 6px : 10px;
-        y: root.height - self.height - 62px;
-        microphones: root.microphones;
-        speakers: root.speakers;
-        keep-noise: root.keep-noise;
-        choose-microphone(i) => { root.choose-microphone(i); }
-        choose-speakers(i) => { root.choose-speakers(i); }
-        set-keep-noise(keep) => { root.set-keep-noise(keep); }
-        close => { root.audio-shown = false; }
-    }
-
-    if Hub.looks-shown: TouchArea {
-        clicked => { Hub.looks-shown = false; }
-    }
-    if Hub.looks-shown: LooksPanel {
-        width: root.watching ? 236px : 420px;
-        x: root.watching ? 6px : 10px;
-        y: root.height - self.height - 62px;
-        room: root.height - 70px;
-        close => {
-            Hub.looks-shown = false;
-            catcher.focus();
-        }
-    }
-
     if Hub.shown: TouchArea {
         clicked => { Hub.shown = false; }
     }
@@ -1139,10 +929,6 @@ export component AppWindow inherits Window {
     in property <image> my-large-picture;
     in property <string> my-initial;
     in property <color> my-color;
-    in-out property <bool> picture-shown;
-    in property <bool> picture-busy;
-    callback choose-picture;
-    callback remove-picture;
     // Commands that what's typed may become.
     in property <[CommandRow]> suggestions;
     callback edited(text: string, cursor: int);
@@ -1163,18 +949,9 @@ export component AppWindow inherits Window {
     in property <bool> deafened;
     // What's wrong with the microphone or the speakers.
     in property <string> trouble;
-    in property <Devices> microphones;
-    in property <Devices> speakers;
-    in property <bool> keep-noise;
-    in-out property <bool> audio-shown;
     callback leave-room;
     callback toggle-mute;
     callback toggle-deafen;
-    // The user wants to see the devices.
-    callback show-audio;
-    callback choose-microphone(index: int);
-    callback choose-speakers(index: int);
-    callback set-keep-noise(keep: bool);
     callback room-changed;
     changed room => { room-changed(); }
     // Someone else, if the user adjusts how loud they are, or more.
@@ -1233,8 +1010,10 @@ export component AppWindow inherits Window {
     property <length> place: stream-x + stream-y * 3 + stream-width * 7 + stream-height * 11 + stream-covered * 13 + (person-shown ? person-y * 17 + 1px : 0px);
     changed place => { stream-moved(); }
     // Something takes all of the window, which the picture would be in front of.
-    out property <bool> stream-behind: picker-shown || Viewer.shown || Ask.shown || Setup.shown;
+    out property <bool> stream-behind: picker-shown || Viewer.shown || Ask.shown || Setup.shown || Prefs.shown;
     changed stream-behind => { stream-moved(); }
+    // Whether the user can see the channel's messages, if they look.
+    out property <bool> chat-seen: page == Page.chat && chat.chat-seen && !stream-behind;
 
     // What the user shares, if anything.
     in property <string> shared;
@@ -1275,13 +1054,8 @@ export component AppWindow inherits Window {
         visible: root.page == Page.chat;
         me: root.me;
         my-picture: root.my-picture;
-        my-large-picture: root.my-large-picture;
         my-initial: root.my-initial;
         my-color: root.my-color;
-        picture-shown <=> root.picture-shown;
-        picture-busy: root.picture-busy;
-        choose-picture => { root.choose-picture(); }
-        remove-picture => { root.remove-picture(); }
         suggestions: root.suggestions;
         edited(text, cursor) => { root.edited(text, cursor); }
         complete(i) => { root.complete(i) }
@@ -1299,17 +1073,9 @@ export component AppWindow inherits Window {
         muted: root.muted;
         deafened: root.deafened;
         trouble: root.trouble;
-        microphones: root.microphones;
-        speakers: root.speakers;
-        keep-noise: root.keep-noise;
-        audio-shown <=> root.audio-shown;
         leave-room => { root.leave-room(); }
         toggle-mute => { root.toggle-mute(); }
         toggle-deafen => { root.toggle-deafen(); }
-        show-audio => { root.show-audio(); }
-        choose-microphone(i) => { root.choose-microphone(i); }
-        choose-speakers(i) => { root.choose-speakers(i); }
-        set-keep-noise(keep) => { root.set-keep-noise(keep); }
         person: root.person;
         person-shown: root.person-shown;
         person-right: root.person-right;
@@ -1381,6 +1147,32 @@ export component AppWindow inherits Window {
         log-in(register) => { root.log-in(register); }
         trust => { root.trust(); }
         leave => { root.leave(); }
+    }
+    if Prefs.shown: SettingsPage {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        name: root.me;
+        picture: root.my-large-picture;
+        initial: root.my-initial;
+        tint: root.my-color;
+        logo: root.logo;
+        notice <=> root.notice;
+        toast: root.toast;
+        trouble: root.trouble;
+        share-fps: root.share-fps;
+        share-bitrate: root.share-bitrate;
+        share-sound: root.share-sound;
+        share-game: root.share-game;
+        set-share-fps(i) => { root.set-share-fps(i); }
+        set-share-bitrate(i) => { root.set-share-bitrate(i); }
+        set-share-sound(with) => { root.set-share-sound(with); }
+        set-share-game(game) => { root.set-share-game(game); }
+        close => {
+            Prefs.close();
+            root.focus-text();
+        }
     }
     if Setup.shown: SetupDialog { }
     if Ask.shown: AskDialog { }

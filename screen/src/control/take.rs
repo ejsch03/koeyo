@@ -12,7 +12,8 @@
 //! called any keyboard hook while the window in front was the hooking app's own, which is just
 //! when it's needed here, though it did otherwise, and it called the mouse's either way. There,
 //! Alt+Tab and the Windows key still do what they do. Meanwhile the app's own windows don't hear
-//! of keys, nor do other apps' shortcuts.
+//! of keys, nor do other apps' shortcuts. Should they hear of some all the same, the app says so
+//! ([`Controller::typed`]), and those go to the sharer too.
 //!
 //! A thread of its own does it, so it waits for nothing that the app does.
 
@@ -32,7 +33,7 @@ use koeyo_common::{
 };
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     mem::size_of,
     sync::{
         Arc, OnceLock,
@@ -50,7 +51,10 @@ use windows::{
         },
         UI::{
             HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
-            Input::{KeyboardAndMouse::VIRTUAL_KEY, *},
+            Input::{
+                KeyboardAndMouse::{VIRTUAL_KEY, VK_NUMLOCK, VK_PAUSE},
+                *,
+            },
             WindowsAndMessaging::*,
         },
     },
@@ -65,9 +69,15 @@ const LOOK: Duration = Duration::from_millis(50);
 /// may keep what's typed from this one: the newest is first to hear of it.
 const REHOOK: Duration = Duration::from_secs(1);
 
+/// What the app's windows hear of a key is no news for this long after it was heard here: they may
+/// only get to it a little later.
+const KNOWN: Duration = Duration::from_secs(1);
+
 enum Order {
     /// The viewer hands their mouse and keyboard to the sharer, or takes them back.
     Hold(bool),
+    /// One of the app's windows heard of this key.
+    Typed(Key),
     /// How the sharer's pointer is.
     Pointer(Bytes),
 }
@@ -105,6 +115,7 @@ impl Controller {
                 at_work: None,
                 down: HashSet::new(),
                 kept: HashSet::new(),
+                heard: HashMap::new(),
                 look: Look::Own(Shape::Arrow),
                 at: (0, 0),
                 newest: None,
@@ -134,6 +145,12 @@ impl Controller {
     /// Hands the viewer's mouse and keyboard to the sharer, or takes them back.
     pub fn hold(&self, hold: bool) {
         self.order(Order::Hold(hold));
+    }
+
+    /// One of the app's windows heard that a key was pressed or released: the one with this scan
+    /// code, with 0xe000 added if it's an extended one.
+    pub fn typed(&self, scan: u32, up: bool) {
+        self.order(Order::Typed(Key::typed(scan, up)));
     }
 
     /// Takes what's in a datagram of [`koeyo_common::datagram::Kind::Pointer`].
@@ -296,6 +313,20 @@ impl Key {
         }
     }
 
+    /// As the app's windows did hear it. (Those that share a scan code have others there.)
+    fn typed(scan: u32, up: bool) -> Self {
+        Self {
+            name: match scan {
+                0x45 => VK_PAUSE,
+                0xe045 => VK_NUMLOCK,
+                _ => VIRTUAL_KEY(0),
+            },
+            scan: scan & 0xff,
+            extended: scan & 0xe000 == 0xe000,
+            up,
+        }
+    }
+
     /// As the app's windows would hear it, if it's a key.
     fn raw(keyboard: &RAWKEYBOARD) -> Option<Self> {
         if keyboard.MakeCode == NO_KEY || keyboard.VKey == NO_KEY {
@@ -327,6 +358,8 @@ struct Hands {
     down: HashSet<u8>,
     /// ...and those of them that nothing here knows of.
     kept: HashSet<u8>,
+    /// When each was heard of last, other than by the app's windows.
+    heard: HashMap<u8, Instant>,
     /// The sharer's pointer, as they said last.
     look: Look,
     at: (u16, u16),
@@ -356,6 +389,7 @@ impl Hands {
     fn follow(&mut self, order: Order) {
         match order {
             Order::Hold(hold) => self.hold(hold),
+            Order::Typed(key) => self.typed(&key),
             Order::Pointer(content) => {
                 let pointer = datagram::decode::<Pointer>(&content);
                 let Some(pointer) = pointer.filter(|pointer| pointer.loan == self.loan) else {
@@ -558,7 +592,28 @@ impl Hands {
             return is_at_work;
         };
         let now = Instant::now();
-        if key.up {
+        self.heard.insert(usage, now);
+        self.press(usage, key.up, now)
+    }
+
+    /// Takes what the app's windows heard of a key, if that's news.
+    fn typed(&mut self, key: &Key) {
+        let usage = usage(key.name, key.scan, key.extended);
+        let now = Instant::now();
+        if let Some(usage) = usage.filter(|usage| self.is_news(*usage, now) && self.is_ready()) {
+            self.press(usage, key.up, now);
+        }
+    }
+
+    /// Whether what the app's windows hear of a key now wasn't heard here.
+    fn is_news(&self, usage: u8, now: Instant) -> bool {
+        let heard = self.heard.get(&usage);
+        heard.is_none_or(|heard| now >= *heard + KNOWN)
+    }
+
+    /// A key was pressed, or is still, or was released. Returns whether nothing here is to get it.
+    fn press(&mut self, usage: u8, up: bool, now: Instant) -> bool {
+        if up {
             self.down.remove(&usage);
             self.sender.press(Press::Key(usage), false, now);
             self.send();
@@ -572,7 +627,7 @@ impl Hands {
             self.send();
             return true;
         }
-        if is_new && is_at_work {
+        if is_new && self.at_work.is_some() {
             self.kept.insert(usage);
             self.sender.press(Press::Key(usage), true, now);
             self.send();
@@ -830,7 +885,7 @@ mod tests {
     };
     use std::sync::Mutex;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        VK_CONTROL, VK_PAUSE, VK_RCONTROL, VK_RSHIFT, VK_SHIFT,
+        VK_CONTROL, VK_RCONTROL, VK_RSHIFT, VK_SHIFT,
     };
 
     #[derive(Default)]
@@ -881,6 +936,7 @@ mod tests {
             at_work: None,
             down: HashSet::new(),
             kept: HashSet::new(),
+            heard: HashMap::new(),
             look: Look::Pictured,
             at: (0, 0),
             newest: None,
@@ -946,6 +1002,14 @@ mod tests {
         let right = meant(hooked(VK_RSHIFT, 0x36, up));
         assert_eq!(right, (Some(RIGHT_SHIFT), true));
         assert_eq!(raw(VK_SHIFT, 0x36, RI_KEY_BREAK).map(meant), Some(right));
+        // What the app's windows heard, as winit tells of it.
+        let typed = |scan, up| meant(Key::typed(scan, up));
+        assert_eq!(typed(0x1e, false), meant(hooked(a, 0x1e, 0)));
+        assert_eq!(typed(0xe01d, true), (Some(RIGHT_CONTROL), true));
+        assert_eq!(typed(0x36, true), (Some(RIGHT_SHIFT), true));
+        let numbers = hooked(VK_NUMLOCK, 0x45, LLKHF_EXTENDED.0);
+        assert_eq!(typed(0xe045, false), meant(numbers));
+        assert_eq!(typed(0x45, false), meant(hooked(VK_PAUSE, 0x45, 0)));
         // Too much at once.
         assert_eq!(raw(a, NO_KEY, 0), None);
         // Pause is two, of which the first counts, as the one the hook hears.
@@ -968,6 +1032,34 @@ mod tests {
         assert!(!hands.mouse(WM_LBUTTONDOWN, &MSLLHOOKSTRUCT::default()));
         hands.send();
         assert!(lock(&network.0).is_empty());
+    }
+
+    #[test]
+    fn keys_that_the_window_hears_count_once() {
+        let told = Arc::<Mutex<Vec<bool>>>::default();
+        let (mut hands, _surface) = hands(Arc::default(), told.clone());
+        let now = Instant::now();
+        let a = 0x04;
+        assert!(hands.is_news(a, now));
+        // What was heard here comes from the window a little later, if it does.
+        hands.heard.insert(a, now);
+        assert!(!hands.is_news(a, now) && !hands.is_news(a, now + KNOWN / 2));
+        assert!(hands.is_news(a, now + KNOWN) && hands.is_news(Z, now));
+        // Of what only the window hears, nothing is for the sharer yet, but what hands it over.
+        assert!(!hands.press(a, false, now) && !hands.press(a, true, now));
+        for key in [LEFT_CONTROL, LEFT_ALT, RIGHT_SHIFT] {
+            assert!(!hands.press(key, false, now));
+        }
+        assert!(hands.press(Z, false, now) && hands.wants);
+        // (It's held: that's once.)
+        assert!(hands.press(Z, false, now) && hands.wants);
+        assert!(hands.press(Z, true, now));
+        // (No window is in front here, so that forgot the others.)
+        for key in [LEFT_CONTROL, LEFT_ALT, RIGHT_SHIFT] {
+            hands.press(key, false, now);
+        }
+        assert!(hands.press(Z, false, now) && !hands.wants);
+        assert_eq!(*lock(&told), [true, false]);
     }
 
     #[test]

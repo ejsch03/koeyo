@@ -15,6 +15,8 @@ export global Theme {
     in-out property <color> live: #4fd18b;
     // Messages that are for the user.
     in-out property <color> mention: #f0b232;
+    // Behind the number of messages that name the user, in white: the same as in the taskbar.
+    out property <color> alert: #da373c;
     // Behind a message that the pointer is on.
     in-out property <color> hover: #1b1d25b3;
     // Behind hints, which are dark on light themes too.
@@ -286,6 +288,11 @@ export global Icons {
     out property <string> ban: "M12 3 a9 9 0 1 0 0.01 0 z M5.8 5.8 l12.4 12.4";
     out property <string> link: "M10 8 h-2 a4 4 0 0 0 0 8 h2 M14 8 h2 a4 4 0 0 1 0 8 h-2 M9 12 h6";
     out property <string> tag: "M4 4 h8 l8 8 l-8 8 l-8 -8 z M8 8 h0.01";
+    out property <string> gear: "M9.9 5.2 L10.1 2.6 L13.9 2.6 L14.1 5.2 L15.3 5.7 L17.3 4 L20 6.7 L18.3 8.7 L18.8 9.9 L21.4 10.1 L21.4 13.9 L18.8 14.1 L18.3 15.3 L20 17.3 L17.3 20 L15.3 18.3 L14.1 18.8 L13.9 21.4 L10.1 21.4 L9.9 18.8 L8.7 18.3 L6.7 20 L4 17.3 L5.7 15.3 L5.2 14.1 L2.6 13.9 L2.6 10.1 L5.2 9.9 L5.7 8.7 L4 6.7 L6.7 4 L8.7 5.7 z M12 9 a3 3 0 1 0 0.01 0 z";
+    out property <string> person: "M12 4 a4 4 0 1 0 0.01 0 z M4.5 20.5 a7.5 7.5 0 0 1 15 0";
+    out property <string> accessibility: "M12 3 a9 9 0 1 0 0.01 0 z M12 7 h0.01 M7.5 10 l4.5 1 l4.5 -1 M12 11 v3 M9.5 17.5 l2.5 -3.5 l2.5 3.5";
+    out property <string> keyboard: "M2.5 6 h19 v12 h-19 z M6.5 10 h0.01 M10 10 h0.01 M14 10 h0.01 M17.5 10 h0.01 M8 14 h8";
+    out property <string> info: "M12 3 a9 9 0 1 0 0.01 0 z M12 11 v5 M12 7.5 h0.01";
 }
 
 export component Icon inherits Rectangle {
@@ -388,6 +395,44 @@ export component Field inherits VerticalLayout {
             selection-background-color: Theme.accent.with-alpha(45%);
             accessible-label: root.label;
             accepted => { root.accepted(); }
+        }
+    }
+}
+
+// Choices beside each other, of which one is chosen.
+export component Segments inherits Rectangle {
+    in property <string> label;
+    in property <[string]> choices;
+    in property <int> current;
+    callback picked(int);
+
+    min-width: row.preferred-width;
+    height: 30px;
+    border-radius: 8px;
+    background: Theme.base;
+    accessible-role: radio-group;
+    accessible-label: label;
+    row := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for choice[i] in root.choices: Rectangle {
+            min-width: text.preferred-width + 18px;
+            border-radius: 6px;
+            background: i == root.current ? Theme.raised : touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
+            accessible-role: radio-button;
+            accessible-label: choice;
+            accessible-checked: i == root.current;
+            accessible-action-default => { root.picked(i); }
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.picked(i); }
+            }
+            text := Text {
+                text: choice;
+                color: i == root.current ? Theme.text : Theme.dim;
+                font-size: 12px;
+                font-weight: i == root.current ? 600 : 400;
+            }
         }
     }
 }

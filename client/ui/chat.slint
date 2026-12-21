@@ -2,6 +2,7 @@
 
 import { Theme, Avatar, BotBadge, Icon, Icons, LinkButton, MenuGap, MenuLine, Picture, Sheet, Tip, Tips } from "parts.slint";
 import { CrowdRow } from "crowd.slint";
+import { Prefs } from "settings.slint";
 
 export struct FileRow {
     id: int,
@@ -337,14 +338,16 @@ component Card inherits Rectangle {
     }
 }
 
-// One of Talk.images. It only moves while a third of it is on the screen.
+// One of Talk.images. It only moves while a third of it is on the screen; and the mouse is on it,
+// if that's what the user wants.
 component Moving inherits Picture {
     in property <int> slot;
     // Between which heights of the window it can be seen.
     in property <length> above;
     in property <length> below;
+    in property <bool> pointed;
     private property <length> top: self.absolute-position.y;
-    private property <bool> enough: min(root.top + root.height, root.below) - max(root.top, root.above) >= root.height * 33%;
+    private property <bool> enough: (root.pointed || !Prefs.still) && min(root.top + root.height, root.below) - max(root.top, root.above) >= root.height * 33%;
 
     source: Talk.images[root.slot];
     init => { Talk.show-enough(root.slot, root.enough); }
@@ -370,11 +373,11 @@ component FileItem inherits Rectangle {
     background: file.image ? (file.slot < 0 ? Theme.raised : transparent) : Theme.panel;
     border-width: file.image ? 0px : 1px;
     border-color: Theme.line;
-    if root.file.image: Moving { slot: root.file.slot; above: root.above; below: root.below; }
-    if root.file.image: Tip {
+    if root.file.image: opens := Tip {
         tip: "Open " + root.file.name;
         mouse-cursor: pointer;
         clicked => { root.open(); }
+        Moving { slot: root.file.slot; above: root.above; below: root.below; pointed: opens.has-hover; }
     }
     if !root.file.image: HorizontalLayout {
         padding: 10px;
@@ -1057,6 +1060,7 @@ component GifPicker inherits Rectangle {
                         slot: gif.slot;
                         above: tiles.absolute-position.y;
                         below: tiles.absolute-position.y + tiles.height;
+                        pointed: send.has-hover;
                     }
                     Rectangle {
                         border-radius: 6px;

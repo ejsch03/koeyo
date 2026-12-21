@@ -1,0 +1,1006 @@
+// The settings: what the user decides for themselves, on a page over the whole window.
+
+import { ComboBox, ScrollView, Slider } from "std-widgets.slint";
+import { Theme, Avatar, Field, Icon, Icons, LinkButton, PrimaryButton, Segments, SmallButton, Tip } from "parts.slint";
+import { Hub, Section, Updates } from "hub.slint";
+
+// The microphones or the speakers to choose from. The first is the system's choice.
+export struct Devices {
+    names: [string],
+    current: int,
+}
+
+export enum Tab { account, voice, appearance, accessibility, keyboard, system, updates, about }
+
+export global Prefs {
+    in-out property <bool> shown;
+    in-out property <Tab> tab;
+
+    // While the user's picture is being made ready.
+    in property <bool> picture-busy;
+    callback choose-picture();
+    callback remove-picture();
+    // What's typed for another password, and what became of it.
+    in-out property <string> old-password;
+    in-out property <string> new-password;
+    in-out property <string> new-again;
+    in property <bool> password-busy;
+    in-out property <string> password-note;
+    in property <bool> password-wrong;
+    callback change-password();
+    public function forget-passwords() {
+        self.old-password = "";
+        self.new-password = "";
+        self.new-again = "";
+    }
+    public function close() {
+        self.shown = false;
+        self.password-note = "";
+        self.forget-passwords();
+    }
+
+    in property <Devices> microphones;
+    in property <Devices> speakers;
+    in property <bool> keep-noise;
+    // The user wants to see the devices.
+    callback look-for-devices();
+    callback choose-microphone(int);
+    callback choose-speakers(int);
+    callback set-keep-noise(bool);
+    // How loud chimes are, in percent.
+    in-out property <float> chimes: 100;
+    callback set-chimes(int);
+    // Whether screens can be shared on this system.
+    in property <bool> can-share: true;
+
+    // Times are from 0:00 to 23:59.
+    in property <bool> long-clock;
+    callback set-long-clock(bool);
+
+    // GIFs only move while the mouse is on them.
+    in property <bool> still;
+    callback set-still(bool);
+
+    // Whether koeyo itself can see to being opened when the computer starts, whether it is, and
+    // whether it's hidden then.
+    in property <bool> can-open-at-start: true;
+    in property <bool> opens-at-start;
+    in property <bool> starts-hidden: true;
+    callback set-opens-at-start(bool);
+    callback set-starts-hidden(bool);
+    // Closed, the window is only hidden; and minimized too, where that can be told.
+    in property <bool> stays: true;
+    in property <bool> can-tell-minimized: true;
+    in property <bool> minimizes;
+    callback set-stays(bool);
+    callback set-minimizes(bool);
+    // Hides the window beside the clock. (`tray.rs` does.)
+    callback hide();
+}
+
+// What goes together.
+component Group inherits Rectangle {
+    in property <string> title;
+
+    VerticalLayout {
+        spacing: 8px;
+        Section { text: root.title; }
+        Rectangle {
+            border-radius: 10px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            VerticalLayout {
+                padding: 14px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 14px;
+                @children
+            }
+        }
+    }
+}
+
+component Between inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+// What a setting is and does, beside what sets it.
+component Line inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> about;
+    in property <bool> enabled: true;
+    // What it's about isn't good.
+    in property <bool> wrong;
+
+    spacing: 18px;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        spacing: 3px;
+        Text {
+            text: root.title;
+            color: root.enabled ? Theme.text : Theme.faint;
+            font-size: 14px;
+            font-weight: 500;
+            wrap: word-wrap;
+        }
+        if root.about != "": Text {
+            text: root.about;
+            color: root.wrong ? Theme.danger : Theme.faint;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+// Something that's on or off. All of the line turns it.
+component Switch inherits Rectangle {
+    in property <string> title;
+    in property <string> about;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback turned(bool);
+
+    function turn() { if (root.enabled) { root.turned(!root.on); } }
+
+    accessible-role: switch;
+    accessible-label: root.title;
+    accessible-description: root.about;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.turn(); }
+
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.turn();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.turn(); }
+    }
+    Line {
+        title: root.title;
+        about: root.about;
+        enabled: root.enabled;
+        Rectangle {
+            width: 38px;
+            height: 22px;
+            border-radius: 11px;
+            opacity: root.enabled ? 1 : 0.45;
+            background: root.on ? (touch.has-hover ? Theme.accent.brighter(8%) : Theme.accent) : (touch.has-hover ? Theme.raised.brighter(20%) : Theme.raised);
+            border-width: focus.has-focus ? 2px : root.on ? 0px : 1px;
+            border-color: focus.has-focus ? Theme.text : Theme.faint.with-alpha(60%);
+            animate background { duration: 90ms; }
+            Rectangle {
+                x: root.on ? parent.width - self.width - 4px : 4px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                background: root.on ? Theme.on-accent : Theme.dim;
+                animate x { duration: 90ms; }
+            }
+        }
+    }
+}
+
+// A slider, with what it's at in percent.
+component Percent inherits HorizontalLayout {
+    in property <string> title;
+    in property <int> percent;
+
+    height: 28px;
+    spacing: 12px;
+    Text {
+        width: 72px;
+        text: root.title;
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 500;
+        vertical-alignment: center;
+    }
+    @children
+    Text {
+        width: 44px;
+        text: root.percent + " %";
+        color: Theme.dim;
+        font-size: 13px;
+        vertical-alignment: center;
+        horizontal-alignment: right;
+    }
+}
+
+component Hint inherits Text {
+    color: Theme.faint;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+component DangerButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+
+    width: 96px;
+    height: 34px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.text : Theme.danger.with-alpha(60%);
+    background: Theme.danger.with-alpha(touch.has-hover ? 24% : 10%);
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text { text: root.text; color: Theme.danger; font-size: 14px; font-weight: 600; }
+}
+
+component AccountTab inherits VerticalLayout {
+    in property <string> name;
+    in property <image> picture;
+    in property <string> initial;
+    in property <color> tint;
+
+    spacing: 20px;
+    Group {
+        title: "PICTURE";
+        HorizontalLayout {
+            spacing: 16px;
+            Avatar {
+                size: 64px;
+                corner: 18px;
+                picture: root.picture;
+                initial: root.initial;
+                tint: root.tint;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text { text: root.name; color: Theme.text; font-size: 17px; font-weight: 700; overflow: elide; }
+                Text { text: "You, as everyone sees you"; color: Theme.faint; font-size: 12px; overflow: elide; }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                PrimaryButton {
+                    width: 116px;
+                    height: 34px;
+                    text: Prefs.picture-busy ? "A moment…" : root.picture.width > 0 ? "Change…" : "Choose…";
+                    tip: "Choose a picture of you";
+                    enabled: !Prefs.picture-busy;
+                    clicked => { Prefs.choose-picture(); }
+                }
+                if root.picture.width > 0 && !Prefs.picture-busy: LinkButton {
+                    text: "Remove";
+                    tip: "Go back to your initial";
+                    clicked => { Prefs.remove-picture(); }
+                }
+            }
+        }
+    }
+    Group {
+        title: "USERNAME";
+        HorizontalLayout {
+            spacing: 8px;
+            name := Field {
+                label: "Username";
+                text: root.name;
+                horizontal-stretch: 1;
+                accepted => { if (self.text != root.name) { Hub.rename-me(self.text); } }
+            }
+            VerticalLayout {
+                alignment: end;
+                PrimaryButton {
+                    width: 80px;
+                    text: "Save";
+                    tip: "Go by that name from now on";
+                    enabled: name.text != root.name && name.text != "";
+                    clicked => { Hub.rename-me(name.text); }
+                }
+            }
+        }
+        Hint { text: "Everyone sees you by it, and it's what you log in with."; }
+    }
+    Group {
+        title: "PASSWORD";
+        Field {
+            label: "Password now";
+            secret: true;
+            text <=> Prefs.old-password;
+            accepted => { new-one.focus-text(); }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            new-one := Field {
+                label: "New password";
+                secret: true;
+                // (Both as wide.)
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                text <=> Prefs.new-password;
+                accepted => { again.focus-text(); }
+            }
+            again := Field {
+                label: "New password, again";
+                secret: true;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                text <=> Prefs.new-again;
+                accepted => { Prefs.change-password(); }
+            }
+        }
+        if Prefs.password-note != "": Rectangle {
+            border-radius: 8px;
+            background: (Prefs.password-wrong ? Theme.danger : Theme.live).with-alpha(14%);
+            VerticalLayout {
+                padding: 10px;
+                padding-left: 14px;
+                Text {
+                    text: Prefs.password-note;
+                    color: Prefs.password-wrong ? Theme.danger : Theme.live;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        Line {
+            about: "Wherever else you're logged in, you have to log in again with the new one.";
+            PrimaryButton {
+                width: 170px;
+                height: 38px;
+                text: Prefs.password-busy ? "Just a moment…" : "Change password";
+                enabled: !Prefs.password-busy && Prefs.old-password != "" && Prefs.new-password != "" && Prefs.new-again != "";
+                clicked => { Prefs.change-password(); }
+            }
+        }
+    }
+    Group {
+        title: "THIS COMPUTER";
+        Line {
+            title: "Log out";
+            about: "koeyo asks for your password then, the next time you're here.";
+            DangerButton { text: "Log out"; clicked => { Hub.log-out(); } }
+        }
+    }
+}
+
+component VoiceTab inherits VerticalLayout {
+    // What's wrong with the microphone or the speakers.
+    in property <string> trouble;
+    in property <int> fps;
+    in property <int> bitrate;
+    in property <bool> with-sound;
+    in property <bool> game;
+    callback set-fps(int);
+    callback set-bitrate(int);
+    callback set-sound(bool);
+    callback set-game(bool);
+
+    spacing: 20px;
+    init => { Prefs.look-for-devices(); }
+    Group {
+        title: "MICROPHONE AND SPEAKERS";
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "Microphone"; color: Theme.dim; font-size: 12px; font-weight: 600; }
+            ComboBox {
+                model: Prefs.microphones.names;
+                current-index: Prefs.microphones.current;
+                accessible-label: "Microphone";
+                selected => { Prefs.choose-microphone(self.current-index); }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Text { text: "Speakers"; color: Theme.dim; font-size: 12px; font-weight: 600; }
+            ComboBox {
+                model: Prefs.speakers.names;
+                current-index: Prefs.speakers.current;
+                accessible-label: "Speakers";
+                selected => { Prefs.choose-speakers(self.current-index); }
+            }
+        }
+        if root.trouble != "": Text {
+            text: root.trouble;
+            color: Theme.danger;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        Between { }
+        Switch {
+            title: "Remove background noise";
+            about: "Others hear you, rather than your keyboard or a fan.";
+            on: !Prefs.keep-noise;
+            turned(on) => { Prefs.set-keep-noise(!on); }
+        }
+    }
+    Group {
+        title: "SOUNDS";
+        Percent {
+            title: "Chimes";
+            percent: round(Prefs.chimes / 5) * 5;
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 0;
+                maximum: 200;
+                step: 5;
+                value <=> Prefs.chimes;
+                accessible-label: "How loud chimes are";
+                released(value) => { Prefs.set-chimes(round(value / 5) * 5); }
+            }
+        }
+        Hint { text: "When someone enters or leaves your voice channel, or shares their screen there. At 0 %, there are none."; }
+    }
+    if Prefs.can-share: Group {
+        title: "SHARING YOUR SCREEN";
+        Line {
+            title: "Pictures per second";
+            about: root.game ? "In game mode, it's all that the screen shows." : "";
+            enabled: !root.game;
+            Segments {
+                opacity: root.game ? 0.45 : 1;
+                label: "Pictures per second";
+                choices: ["30", "60", "120"];
+                current: root.fps;
+                picked(i) => { if (!root.game) { root.set-fps(i); } }
+            }
+        }
+        Line {
+            title: "Mbps at most";
+            about: "What your upload takes. Viewers with less get less.";
+            Segments {
+                label: "Mbps at most";
+                choices: ["5", "10", "20", "40"];
+                current: root.bitrate;
+                picked(i) => { root.set-bitrate(i); }
+            }
+        }
+        Between { }
+        Switch {
+            title: "With its sound";
+            about: "Others also hear what you share.";
+            on: root.with-sound;
+            turned(on) => { root.set-sound(on); }
+        }
+        Switch {
+            title: "Game mode";
+            about: "Smoother for others while a game keeps your graphics card busy. The game gets a little slower.";
+            on: root.game;
+            turned(on) => { root.set-game(on); }
+        }
+    }
+}
+
+component AppearanceTab inherits VerticalLayout {
+    spacing: 20px;
+    Group {
+        title: "THEME";
+        looks := Rectangle {
+            private property <int> columns: max(3, floor((self.width + 8px) / 150px));
+            private property <length> pitch: (self.width + 8px) / self.columns;
+
+            height: ceil(Hub.looks.length / self.columns) * 60px - 8px;
+            for look[i] in Hub.looks: Rectangle {
+                x: mod(i, looks.columns) * looks.pitch;
+                y: floor(i / looks.columns) * 60px;
+                width: looks.pitch - 8px;
+                height: 52px;
+                border-radius: 9px;
+                background: look.base;
+                border-width: i == Hub.look ? 2px : 1px;
+                border-color: i == Hub.look ? Theme.accent : pick.has-hover ? Theme.dim : Theme.line;
+                clip: true;
+                accessible-role: radio-button;
+                accessible-label: look.name;
+                accessible-checked: i == Hub.look;
+                accessible-action-default => { Hub.choose-look(i); }
+                pick := Tip {
+                    tip: "Use " + look.name;
+                    mouse-cursor: pointer;
+                    clicked => { Hub.choose-look(i); }
+                }
+                Rectangle { x: 0px; y: 0px; width: 22px; height: 100%; background: look.panel; }
+                Rectangle {
+                    x: 30px;
+                    y: 10px;
+                    width: parent.width - 40px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: look.raised;
+                }
+                Rectangle { x: 30px; y: 22px; width: 18px; height: 6px; border-radius: 3px; background: look.accent; }
+                Text {
+                    x: 30px;
+                    y: 31px;
+                    width: parent.width - 34px;
+                    text: look.name;
+                    color: look.text;
+                    font-size: 11px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+            }
+        }
+        Between { }
+        Percent {
+            title: "Intensity";
+            percent: Hub.intensity;
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 0;
+                maximum: 200;
+                value: Hub.intensity;
+                accessible-label: "How strong the theme's colors are";
+                changed(value) => { Hub.set-intensity(round(value / 5) * 5); }
+            }
+        }
+        Hint { text: "How strong the theme's colors are. Each theme keeps its own."; }
+    }
+    Group {
+        title: "MESSAGES";
+        Line {
+            title: "Clock";
+            about: "How the times of messages show.";
+            Segments {
+                label: "Clock";
+                choices: ["7:15 PM", "19:15"];
+                current: Prefs.long-clock ? 1 : 0;
+                picked(i) => { Prefs.set-long-clock(i == 1); }
+            }
+        }
+    }
+}
+
+component AccessibilityTab inherits VerticalLayout {
+    spacing: 20px;
+    Group {
+        title: "SIZE";
+        Percent {
+            title: "Size";
+            percent: round(Hub.scale / 10) * 10;
+            Slider {
+                horizontal-stretch: 1;
+                minimum: 50;
+                maximum: 200;
+                step: 10;
+                value <=> Hub.scale;
+                accessible-label: "How large everything is";
+                // (Not while it's pulled: it would move away from the mouse.)
+                released(value) => { Hub.choose-scale(round(value / 10) * 10); }
+            }
+        }
+        Hint { text: "How large everything in the window is. Ctrl and + or − do that too. With Ctrl and 0, it's 100 % again."; }
+    }
+    Group {
+        title: "MOTION";
+        Switch {
+            title: "GIFs move by themselves";
+            about: "Otherwise, they only move while the mouse is on them, or once you open them.";
+            on: !Prefs.still;
+            turned(on) => { Prefs.set-still(!on); }
+        }
+    }
+}
+
+// A key as it is on a keyboard.
+component KeyCap inherits Rectangle {
+    in property <string> key;
+
+    width: max(26px, cap.preferred-width + 14px);
+    height: 24px;
+    border-radius: 6px;
+    background: Theme.raised;
+    border-width: 1px;
+    border-color: Theme.line.brighter(20%);
+    cap := Text { text: root.key; color: Theme.text; font-size: 12px; font-weight: 600; }
+}
+
+component Shortcut inherits HorizontalLayout {
+    in property <string> does;
+    // Those that are pressed together.
+    in property <[string]> keys;
+
+    spacing: 5px;
+    accessible-role: text;
+    accessible-label: root.does;
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        Text { text: root.does; color: Theme.text; font-size: 13px; wrap: word-wrap; }
+    }
+    for key in root.keys: VerticalLayout {
+        alignment: center;
+        KeyCap { key: key; }
+    }
+}
+
+component KeyboardTab inherits VerticalLayout {
+    spacing: 20px;
+    Group {
+        title: "WRITING";
+        Shortcut { does: "Send the message"; keys: ["Enter"]; }
+        Shortcut { does: "Start another line"; keys: ["Shift", "Enter"]; }
+        Shortcut { does: "Edit your last message (while the box is empty)"; keys: ["↑"]; }
+        Shortcut { does: "Paste text, a picture or files"; keys: ["Ctrl", "V"]; }
+        Shortcut { does: "Take what's suggested after / or @"; keys: ["Tab"]; }
+        Shortcut { does: "Stop answering or editing, or go to the newest message"; keys: ["Esc"]; }
+    }
+    if Prefs.can-share: Group {
+        title: "SCREEN SHARING";
+        Shortcut { does: "Watch in full screen, or not anymore (or double-click)"; keys: ["F11"]; }
+        Shortcut { does: "Take control of what's shared, or give it back"; keys: ["Ctrl", "Alt", "Shift", "Z"]; }
+    }
+    Group {
+        title: "THE WINDOW";
+        Shortcut { does: "Open the settings"; keys: ["Ctrl", ","]; }
+        Shortcut { does: "Make everything larger"; keys: ["Ctrl", "+"]; }
+        Shortcut { does: "Make everything smaller"; keys: ["Ctrl", "−"]; }
+        Shortcut { does: "As large as it comes"; keys: ["Ctrl", "0"]; }
+    }
+}
+
+component SystemTab inherits VerticalLayout {
+    spacing: 20px;
+    Group {
+        title: "STARTING";
+        Switch {
+            title: "Open koeyo when the computer starts";
+            about: Prefs.can-open-at-start ? "Once you've logged in to it." : "For a Flatpak, your desktop's own settings decide that.";
+            enabled: Prefs.can-open-at-start;
+            on: Prefs.opens-at-start;
+            turned(on) => { Prefs.set-opens-at-start(on); }
+        }
+        Switch {
+            title: "Without its window";
+            about: "koeyo is only beside the clock then, until you open it.";
+            enabled: Prefs.opens-at-start;
+            on: Prefs.starts-hidden;
+            turned(on) => { Prefs.set-starts-hidden(on); }
+        }
+    }
+    Group {
+        title: "THE WINDOW";
+        Switch {
+            title: "Closing it keeps koeyo running";
+            about: "It's beside the clock then, and you stay in your voice channel. Otherwise, koeyo quits.";
+            on: Prefs.stays;
+            turned(on) => { Prefs.set-stays(on); }
+        }
+        if Prefs.can-tell-minimized: Switch {
+            title: "Minimizing hides it beside the clock";
+            about: "Rather than among the other windows on the taskbar.";
+            on: Prefs.minimizes;
+            turned(on) => { Prefs.set-minimizes(on); }
+        }
+    }
+}
+
+component UpdatesTab inherits VerticalLayout {
+    spacing: 20px;
+    Group {
+        title: "THIS KOEYO";
+        Line {
+            title: "koeyo " + Updates.version;
+            about: Updates.why-not != "" ? Updates.why-not : Updates.said;
+            wrong: Updates.failed;
+            PrimaryButton {
+                width: 170px;
+                height: 38px;
+                text: Updates.looking ? "Just a moment…" : "Check for updates";
+                enabled: !Updates.looking && Updates.why-not == "";
+                clicked => { Updates.look(); }
+            }
+        }
+        if Updates.why-not == "": Hint {
+            text: "koeyo also looks by itself: when it opens, and every now and then while it's open.";
+        }
+    }
+    if Updates.ready: Group {
+        title: "A NEWER ONE";
+        Line {
+            title: "koeyo " + Updates.ready-version;
+            about: Updates.by-hand ? "It's out: get it where you got this one." : "It's ready: it installs, and koeyo starts again.";
+            PrimaryButton {
+                width: 170px;
+                height: 38px;
+                text: Updates.by-hand ? "Show where it is" : "Update";
+                // (What's looked for may take its place.)
+                enabled: !Updates.looking;
+                clicked => { Updates.install(); }
+            }
+        }
+    }
+}
+
+component AboutTab inherits VerticalLayout {
+    in property <image> logo;
+
+    spacing: 20px;
+    Group {
+        title: "KOEYO";
+        HorizontalLayout {
+            spacing: 14px;
+            VerticalLayout {
+                alignment: center;
+                Image { width: 48px; height: 48px; source: root.logo; }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 3px;
+                Text { text: "koeyo"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                Text { text: Updates.version; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
+            }
+        }
+        Between { }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 6px;
+            LinkButton {
+                text: "Website";
+                tip: "koeyo.rustychads.com";
+                clicked => { Platform.open-url("https://koeyo.rustychads.com/"); }
+            }
+            LinkButton {
+                text: "Source code";
+                tip: "github.com/ejsch03/koeyo";
+                clicked => { Platform.open-url("https://github.com/ejsch03/koeyo"); }
+            }
+            LinkButton {
+                text: "Report a problem";
+                tip: "On GitHub";
+                clicked => { Platform.open-url("https://github.com/ejsch03/koeyo/issues"); }
+            }
+        }
+    }
+}
+
+component TabButton inherits Rectangle {
+    in property <string> name;
+    in property <string> icon;
+    in property <Tab> tab;
+    // There's something new there.
+    in property <bool> news;
+    private property <bool> open: Prefs.tab == root.tab;
+
+    height: 36px;
+    border-radius: 8px;
+    border-width: focus.has-focus ? 1px : 0px;
+    border-color: Theme.accent;
+    background: root.open ? Theme.raised : touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
+    accessible-role: AccessibleRole.tab;
+    accessible-label: root.name;
+    accessible-item-selected: root.open;
+    accessible-action-default => { Prefs.tab = root.tab; }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == Key.Space) {
+                Prefs.tab = root.tab;
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Prefs.tab = root.tab; }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Icon { icon: root.icon; tint: root.open ? Theme.accent : Theme.dim; }
+        }
+        Text {
+            text: root.name;
+            color: root.open ? Theme.text : Theme.dim;
+            font-size: 14px;
+            font-weight: root.open ? 600 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.news: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.live; }
+        }
+    }
+}
+
+// All of it, where it covers the window.
+export component SettingsPage inherits Rectangle {
+    // The user.
+    in property <string> name;
+    in property <image> picture;
+    in property <string> initial;
+    in property <color> tint;
+    in property <image> logo;
+    // What there is to say, which the chat would show if it weren't behind this.
+    in-out property <string> notice;
+    in property <string> toast;
+    // What's wrong with the microphone or the speakers.
+    in property <string> trouble;
+    // How the user shares their screen.
+    in property <int> share-fps;
+    in property <int> share-bitrate;
+    in property <bool> share-sound;
+    in property <bool> share-game;
+    callback set-share-fps(int);
+    callback set-share-bitrate(int);
+    callback set-share-sound(bool);
+    callback set-share-game(bool);
+    callback close;
+
+    private property <bool> narrow: self.width < 800px;
+    private property <Tab> tab: Prefs.tab;
+    changed tab => { scroll.content-y = 0px; }
+
+    background: Theme.base;
+    init => { keys.focus(); }
+
+    // What's behind it isn't to be clicked.
+    TouchArea { }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+        HorizontalLayout {
+            Rectangle {
+                width: root.narrow ? 180px : 230px;
+                background: Theme.panel;
+                accessible-role: tab-list;
+                accessible-label: "Settings";
+                VerticalLayout {
+                    padding: 10px;
+                    padding-top: 0px;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        height: 56px;
+                        padding-left: 10px;
+                        Text {
+                            text: "Settings";
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    TabButton { name: "Account"; icon: Icons.person; tab: Tab.account; }
+                    TabButton { name: "Voice & Video"; icon: Icons.microphone; tab: Tab.voice; }
+                    TabButton { name: "Appearance"; icon: Icons.palette; tab: Tab.appearance; }
+                    TabButton { name: "Accessibility"; icon: Icons.accessibility; tab: Tab.accessibility; }
+                    TabButton { name: "Keyboard"; icon: Icons.keyboard; tab: Tab.keyboard; }
+                    TabButton { name: "System"; icon: Icons.power; tab: Tab.system; }
+                    TabButton { name: "Updates"; icon: Icons.download; tab: Tab.updates; news: Updates.ready; }
+                    TabButton { name: "About"; icon: Icons.info; tab: Tab.about; }
+                    Rectangle { vertical-stretch: 1; }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Rectangle {
+                    height: 56px;
+                    HorizontalLayout {
+                        padding-left: root.narrow ? 20px : 32px;
+                        padding-right: 14px;
+                        Text {
+                            text: Prefs.tab == Tab.account ? "Account"
+                                : Prefs.tab == Tab.voice ? "Voice & Video"
+                                : Prefs.tab == Tab.appearance ? "Appearance"
+                                : Prefs.tab == Tab.accessibility ? "Accessibility"
+                                : Prefs.tab == Tab.keyboard ? "Keyboard"
+                                : Prefs.tab == Tab.system ? "System"
+                                : Prefs.tab == Tab.updates ? "Updates" : "About";
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            SmallButton { icon: Icons.cross; tip: "Close (Esc)"; clicked => { root.close(); } }
+                        }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                }
+                scroll := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: content.preferred-height;
+                    content := VerticalLayout {
+                        x: 0px;
+                        y: 0px;
+                        width: min(scroll.visible-width, 680px);
+                        padding: root.narrow ? 20px : 32px;
+                        padding-top: 20px;
+                        if Prefs.tab == Tab.account: AccountTab {
+                            name: root.name;
+                            picture: root.picture;
+                            initial: root.initial;
+                            tint: root.tint;
+                        }
+                        if Prefs.tab == Tab.voice: VoiceTab {
+                            trouble: root.trouble;
+                            fps: root.share-fps;
+                            bitrate: root.share-bitrate;
+                            with-sound: root.share-sound;
+                            game: root.share-game;
+                            set-fps(i) => { root.set-share-fps(i); }
+                            set-bitrate(i) => { root.set-share-bitrate(i); }
+                            set-sound(with) => { root.set-share-sound(with); }
+                            set-game(game) => { root.set-share-game(game); }
+                        }
+                        if Prefs.tab == Tab.appearance: AppearanceTab { }
+                        if Prefs.tab == Tab.accessibility: AccessibilityTab { }
+                        if Prefs.tab == Tab.keyboard: KeyboardTab { }
+                        if Prefs.tab == Tab.system: SystemTab { }
+                        if Prefs.tab == Tab.updates: UpdatesTab { }
+                        if Prefs.tab == Tab.about: AboutTab { logo: root.logo; }
+                    }
+                }
+                if root.notice != "": Rectangle {
+                    background: Theme.danger.with-alpha(14%);
+                    HorizontalLayout {
+                        padding: 10px;
+                        padding-left: root.narrow ? 20px : 32px;
+                        padding-right: 14px;
+                        spacing: 10px;
+                        Text {
+                            text: root.notice;
+                            color: Theme.danger;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            SmallButton { icon: Icons.cross; tip: "Dismiss"; clicked => { root.notice = ""; } }
+                        }
+                    }
+                }
+            }
+        }
+        if root.toast != "": Rectangle {
+            y: 12px;
+            width: toast-text.preferred-width + 28px;
+            height: 34px;
+            border-radius: 17px;
+            background: Theme.bubble;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: Theme.shadow;
+            toast-text := Text { text: root.toast; color: #f2f3f5; font-size: 13px; font-weight: 500; }
+        }
+    }
+}

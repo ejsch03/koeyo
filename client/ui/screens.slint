@@ -1,7 +1,7 @@
 // Sharing the screen, and watching what others share.
 
 import { CheckBox, Slider } from "std-widgets.slint";
-import { Theme, Icon, IconButton, IconToggle, Icons, LinkButton, Picture, PrimaryButton, Tip } from "parts.slint";
+import { Theme, Icon, IconButton, IconToggle, Icons, LinkButton, Picture, PrimaryButton, Segments, Tip } from "parts.slint";
 
 // Something to share.
 export struct SourceRow {
@@ -30,44 +30,6 @@ export global Lending {
     in property <[ViewerRow]> viewers;
     in property <bool> whole;
     callback lend(int, bool);
-}
-
-// Choices beside each other, of which one is chosen.
-component Segments inherits Rectangle {
-    in property <string> label;
-    in property <[string]> choices;
-    in property <int> current;
-    callback picked(int);
-
-    min-width: row.preferred-width;
-    height: 30px;
-    border-radius: 8px;
-    background: Theme.base;
-    accessible-role: radio-group;
-    accessible-label: label;
-    row := HorizontalLayout {
-        padding: 3px;
-        spacing: 2px;
-        for choice[i] in root.choices: Rectangle {
-            min-width: text.preferred-width + 18px;
-            border-radius: 6px;
-            background: i == root.current ? Theme.raised : touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
-            accessible-role: radio-button;
-            accessible-label: choice;
-            accessible-checked: i == root.current;
-            accessible-action-default => { root.picked(i); }
-            touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.picked(i); }
-            }
-            text := Text {
-                text: choice;
-                color: i == root.current ? Theme.text : Theme.dim;
-                font-size: 12px;
-                font-weight: i == root.current ? 600 : 400;
-            }
-        }
-    }
 }
 
 // Someone shares something.
@@ -336,6 +298,8 @@ export component StreamView inherits Rectangle {
     changed lent => { wake(); }
     // Once it's read what gives the mouse back, the bar makes way for all of the picture.
     changed holds => {
+        // (What's typed isn't for the chat.)
+        if (holds) { take-focus(); }
         options = false;
         wake();
     }

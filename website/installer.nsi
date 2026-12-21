@@ -95,4 +95,7 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\koeyo.lnk"
   Delete "$DESKTOP\koeyo.lnk"
   DeleteRegKey HKCU "${UNINSTALL}"
+  ; If koeyo opens when the computer starts (client/src/autostart.rs).
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "koeyo"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "koeyo"
 SectionEnd

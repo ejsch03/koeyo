@@ -452,6 +452,20 @@ impl fmt::Debug for NewAccount {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewPassword {
+    /// The one that the user has had so far.
+    pub old: String,
+    pub new: String,
+}
+
+/// Without either password.
+impl fmt::Debug for NewPassword {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("NewPassword(…)")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ToServer {
     /// Makes an account, and logs in to it.
@@ -591,6 +605,9 @@ pub enum ToServer {
     GetBans,
     /// For admins: sets up what the bot plays music with.
     SetUpMusic(SetUpMusic),
+    /// Gives the user another password, which [`ToClient::PasswordChanged`] answers. Their other
+    /// clients are logged out, and have to log in with it.
+    ChangePassword(NewPassword),
 }
 
 /// What an admin does for the bot to play music.
@@ -763,6 +780,8 @@ pub enum ToClient {
     SpotifyPage(String),
     /// What became of [`SetUpMusic::Finish`] or [`SetUpMusic::App`]: what went wrong, if it did.
     MusicSetUp(Result<(), String>),
+    /// What became of [`ToServer::ChangePassword`].
+    PasswordChanged(Result<(), Refusal>),
 }
 
 /// What the bot has to play music with.
@@ -819,6 +838,9 @@ pub enum Refusal {
     TooManyReactions,
     #[error("Their koeyo is too old to control yours: it takes an update.")]
     CannotControl,
+    /// (Only for [`ToClient::PasswordChanged`]: older clients don't know it.)
+    #[error("That isn't the password you have now.")]
+    WrongPassword,
 }
 
 pub fn check_name(name: &str) -> Result<(), Refusal> {
@@ -1037,5 +1059,10 @@ mod tests {
             let secret = ["hunter22", "sesame"].iter().any(|s| shown.contains(s));
             assert!(shown.contains("zoe") && !secret, "{shown}");
         }
+        let change = ToServer::ChangePassword(NewPassword {
+            old: "hunter22".into(),
+            new: "hunter23".into(),
+        });
+        assert_eq!(format!("{change:?}"), "ChangePassword(NewPassword(…))");
     }
 }

@@ -109,6 +109,14 @@ impl Watch {
         }
     }
 
+    /// The app's window heard of a key, by its scan code, which may be for the sharer (see
+    /// [`Controller::typed`]).
+    pub fn typed(&self, scan: u32, up: bool) {
+        if let Some(controller) = &self.controller {
+            controller.typed(scan, up);
+        }
+    }
+
     /// Takes what's in a datagram from the sharer: of [`Kind::Video`], [`Kind::Clock`] or
     /// [`Kind::Pointer`].
     pub fn datagram(&self, kind: Kind, content: Bytes) {

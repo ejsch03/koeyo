@@ -1,7 +1,7 @@
 //! Updates. The newest release says which build of koeyo it is, which is signed; that build is
 //! fetched and checked against it, and once the user says so, it's installed, and koeyo starts
-//! again. Builds that weren't made to be released (as when trying something out) aren't
-//! updated.
+//! again. It's looked for every now and then, and whenever the user asks. Builds that weren't made
+//! to be released (as when trying something out) aren't updated.
 //!
 //! On Windows, what's fetched is the installer, which closes koeyo and starts the new one. On
 //! Linux, it's the AppImage, which takes the place of this one, and starts once this one has
@@ -20,6 +20,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
+use tokio::sync::Notify;
 use tracing::{debug, info};
 
 /// Where updates come from, unless `KOEYO_UPDATES` says otherwise: the newest release's files.
@@ -65,6 +66,9 @@ const KEY: [u8; 32] = [
 /// open hear of a new one soon.
 const FIRST: Duration = Duration::ZERO;
 const EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// How long it takes at least once the user asked for it, so that they see that it's done.
+const SEEN: Duration = Duration::from_millis(600);
 
 /// How large what's fetched is at most.
 const MOST_MANIFEST: usize = 16 << 10;
@@ -272,14 +276,35 @@ pub fn start_installed() {
     }
 }
 
-/// Looks for a newer build in the background, and says once it's ready.
-pub fn watch(ready: impl Fn(Ready) + Send + 'static) {
-    let Some(ours) = build() else {
-        return debug!("this build isn't updated");
-    };
-    let Some(way) = way() else {
-        return debug!("koeyo isn't updated where it's installed like this");
-    };
+/// What looking for a newer build is at, or what came of it.
+#[derive(Debug)]
+pub enum State {
+    Looking,
+    /// There's a newer one, of this version, which is being fetched.
+    Fetching(String),
+    /// There's none newer than this one.
+    Newest,
+    Ready(Ready),
+    /// Why it isn't known, for the user.
+    Failed(String),
+}
+
+/// Has a newer build looked for before it's time to.
+pub struct Looks(Arc<Notify>);
+
+impl Looks {
+    pub fn now(&self) {
+        self.0.notify_one();
+    }
+}
+
+/// Looks for newer builds in the background, and says how that goes. If this koeyo isn't updated,
+/// returns why, for the user.
+pub fn watch(said: impl Fn(State) + Send + 'static) -> Result<Looks, &'static str> {
+    let ours = build().ok_or("This koeyo wasn't made to be released, so it isn't updated.")?;
+    let way = way().ok_or("This koeyo is updated the way that it was installed.")?;
+    let asked = Arc::new(Notify::new());
+    let looks = Looks(asked.clone());
     let site = std::env::var("KOEYO_UPDATES").ok();
     let spawned = std::thread::Builder::new()
         .name("updates".into())
@@ -290,30 +315,70 @@ pub fn watch(ready: impl Fn(Ready) + Send + 'static) {
             let Ok(runtime) = runtime else { return };
             runtime.block_on(async {
                 let Ok(client) = client() else { return };
+                let fetching = |newer: &Manifest| said(State::Fetching(newer.version.clone()));
+                let look = async || {
+                    let site = match &site {
+                        Some(site) => site.clone(),
+                        None => newest(&client).await?,
+                    };
+                    look(&client, &site, ours, &KEY, &way, &fetching).await
+                };
                 tokio::time::sleep(FIRST).await;
-                loop {
-                    let found = match &site {
-                        Some(site) => Ok(site.clone()),
-                        None => newest(&client).await,
-                    };
-                    let found = match found {
-                        Ok(site) => look(&client, &site, ours, &KEY, &way).await,
-                        Err(e) => Err(e),
-                    };
-                    match found {
-                        Ok(Some(found)) => {
-                            info!("koeyo {} is ready to install", found.manifest.version);
-                            return ready(found);
-                        }
-                        Ok(None) => debug!("koeyo is up to date"),
-                        Err(e) => debug!("no update: {e:#}"),
-                    }
-                    tokio::time::sleep(EVERY).await;
-                }
+                keep_looking(look, &asked, &said).await;
             });
         });
-    if let Err(e) = spawned {
-        debug!("no updates: {e}");
+    match spawned {
+        Ok(_) => Ok(looks),
+        Err(e) => {
+            debug!("no updates: {e}");
+            Err("koeyo can't look for updates now.")
+        }
+    }
+}
+
+/// Looks again and again, and whenever it's asked for. Once a newer build is ready, only when
+/// it's asked for.
+async fn keep_looking(
+    look: impl AsyncFn() -> Result<Option<Ready>>,
+    asked: &Notify,
+    said: &impl Fn(State),
+) {
+    let mut by_user = false;
+    loop {
+        said(State::Looking);
+        let seen = tokio::time::sleep(if by_user { SEEN } else { Duration::ZERO });
+        let (found, ()) = tokio::join!(look(), seen);
+        let is_ready = matches!(found, Ok(Some(_)));
+        said(match found {
+            Ok(Some(ready)) => {
+                info!("koeyo {} is ready to install", ready.manifest.version);
+                State::Ready(ready)
+            }
+            Ok(None) => {
+                debug!("koeyo is up to date");
+                State::Newest
+            }
+            Err(e) => {
+                debug!("no update: {e:#}");
+                State::Failed(why(&e))
+            }
+        });
+        by_user = tokio::select! {
+            () = asked.notified() => true,
+            () = tokio::time::sleep(EVERY), if !is_ready => false,
+        };
+    }
+}
+
+/// Why it couldn't be looked for, for the user.
+fn why(e: &anyhow::Error) -> String {
+    let network = e.chain().filter_map(|e| e.downcast_ref::<reqwest::Error>());
+    match network
+        .into_iter()
+        .any(|e| e.is_connect() || e.is_timeout())
+    {
+        true => "koeyo's releases can't be reached. Are you online?".into(),
+        false => format!("That didn't work: {e:#}."),
     }
 }
 
@@ -375,19 +440,21 @@ fn client() -> Result<reqwest::Client> {
         .use_preconfigured_tls(tls)
         .user_agent("koeyo")
         .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(10 * 60))
         .build()?;
     Ok(client)
 }
 
 /// Looks once: a newer build, if there is one at `site`, fetched (unless it was already, or it's
-/// installed by hand) and checked.
+/// installed by hand) and checked. Tells `fetching` of it before that takes a while.
 async fn look(
     client: &reqwest::Client,
     site: &str,
     ours: u64,
     key: &[u8],
     way: &Way,
+    fetching: &impl Fn(&Manifest),
 ) -> Result<Option<Ready>> {
     // (Past any cache.)
     let now = SystemTime::now()
@@ -417,6 +484,7 @@ async fn look(
     let path = folder.join(format!("{stem}-{}.{extension}", manifest.build));
     let fetched = fs::read(&path).is_ok_and(|content| is_it(&manifest, &content));
     if !fetched {
+        fetching(&manifest);
         let content = get(client, &format!("{site}{}", manifest.file), MOST_INSTALLER).await?;
         ensure!(
             is_it(&manifest, &content),
@@ -562,17 +630,24 @@ mod tests {
         .await;
         // Newer than this one: fetched, where it stays, as it was signed.
         let way = fetching();
-        let ready = look(&client, &site, 1, &key, &way).await.unwrap().unwrap();
+        let told = std::cell::Cell::new(0);
+        let tell = |newer: &Manifest| {
+            assert_eq!(newer.version, "0.2.0");
+            told.set(told.get() + 1);
+        };
+        let ready = look(&client, &site, 1, &key, &way, &tell).await;
+        let ready = ready.unwrap().unwrap();
         let path = ready.path.clone().unwrap();
         assert_eq!(fs::read(&path).unwrap(), installer);
         assert!(!ready.by_hand());
+        // Looked for again, it's still there: it isn't fetched twice.
+        let again = look(&client, &site, 1, &key, &way, &tell).await;
+        assert_eq!(again.unwrap().unwrap().path.as_ref(), Some(&path));
+        assert_eq!(told.get(), 1);
         // Not newer: nothing to do.
-        assert!(
-            look(&client, &site, 1766100000, &key, &way)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        let none = look(&client, &site, 1766100000, &key, &way, &tell).await;
+        assert!(none.unwrap().is_none());
+        assert_eq!(told.get(), 1);
         fs::remove_file(&path).unwrap();
         // Another installer than the one that was signed isn't taken.
         let site = website(vec![
@@ -581,8 +656,82 @@ mod tests {
             (FILE, b"something else".to_vec()),
         ])
         .await;
-        assert!(look(&client, &site, 1, &key, &way).await.is_err());
+        assert!(look(&client, &site, 1, &key, &way, &tell).await.is_err());
         assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn the_user_asks_for_newer_builds() {
+        let newer = || Ready {
+            manifest: read_unsigned(&manifest(FILE, b"a newer koeyo")),
+            way: fetching(),
+            path: None,
+        };
+        // What's found, one after the other.
+        let found = std::cell::RefCell::new(vec![
+            Ok(Some(newer())),
+            Ok(Some(newer())),
+            Err(anyhow::anyhow!("the moon is in the way")),
+            Ok(None),
+        ]);
+        let look = async || found.borrow_mut().pop().expect("nobody asked");
+        let (states, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let said = |state: State| {
+            let _ = states.send(match state {
+                State::Looking => "looking".to_owned(),
+                State::Fetching(_) => "fetching".into(),
+                State::Newest => "newest".into(),
+                State::Ready(ready) => ready.manifest.version,
+                State::Failed(why) => why,
+            });
+        };
+        let looks = Looks(Arc::new(Notify::new()));
+        let asks = async {
+            let expected = [
+                "newest",
+                "That didn't work: the moon is in the way.",
+                "0.2.0",
+                // Also once there is one: there may be a newer one yet.
+                "0.2.0",
+            ];
+            for (i, expected) in expected.into_iter().enumerate() {
+                let since = std::time::Instant::now();
+                assert_eq!(heard.recv().await.unwrap(), "looking");
+                assert_eq!(heard.recv().await.unwrap(), expected);
+                // By itself, it takes no longer than it does.
+                assert_eq!(since.elapsed() > SEEN / 2, i > 0);
+                // Nothing more until it's asked for.
+                let more = tokio::time::timeout(Duration::from_millis(50), heard.recv());
+                assert!(more.await.is_err());
+                if i < 3 {
+                    looks.now();
+                }
+            }
+        };
+        tokio::select! {
+            () = keep_looking(look, &looks.0, &said) => unreachable!(),
+            () = asks => {}
+        }
+    }
+
+    fn read_unsigned(manifest: &[u8]) -> Manifest {
+        serde_json::from_slice(manifest).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_user_is_told_when_they_are_not_online() {
+        // (Nobody listens there anymore.)
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let site = format!("http://{}/", listener.local_addr().unwrap());
+        drop(listener);
+        let client = client().unwrap();
+        let e = look(&client, &site, 1, &KEY, &fetching(), &|_| ()).await;
+        assert!(why(&e.unwrap_err()).contains("Are you online?"));
+        // There, but without a release.
+        let site = website(vec![]).await;
+        let e = look(&client, &site, 1, &KEY, &fetching(), &|_| ()).await;
+        let why = why(&e.unwrap_err());
+        assert!(why.contains("404") && !why.contains("online"), "{why}");
     }
 
     /// A Flatpak's user is only told: nothing is fetched.
@@ -596,7 +745,7 @@ mod tests {
         // (Without the AppImage itself.)
         let site = website(vec![(MANIFEST, said), (SIGNATURE, signature)]).await;
         let client = client().unwrap();
-        let ready = look(&client, &site, 1, &key, &Way::ByHand);
+        let ready = look(&client, &site, 1, &key, &Way::ByHand, &|_| ());
         let ready = ready.await.unwrap().unwrap();
         assert!(ready.by_hand());
         assert_eq!(ready.manifest.build, 1766100000);

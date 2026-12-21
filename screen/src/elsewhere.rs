@@ -168,6 +168,10 @@ pub mod watch {
             match self.0 {}
         }
 
+        pub fn typed(&self, _scan: u32, _up: bool) {
+            match self.0 {}
+        }
+
         pub fn datagram(&self, _kind: Kind, _content: Bytes) {
             match self.0 {}
         }

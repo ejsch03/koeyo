@@ -2,7 +2,9 @@
 //! category, then each category with its own.
 
 use crate::{PlaceRow, log::Log, rooms::Rooms};
-use koeyo_common::proto::{Category, CategoryId, Channel, ChannelId, ChannelKind, ToServer};
+use koeyo_common::proto::{
+    Category, CategoryId, Channel, ChannelId, ChannelKind, MessageId, ToServer,
+};
 use slint::{Model, ModelRc, VecModel};
 use std::{
     collections::{HashMap, HashSet},
@@ -39,12 +41,16 @@ pub struct Aim {
     pub line: (usize, bool),
 }
 
+/// Messages that name the user, by channel, until they look at that.
+pub type Calls = HashMap<ChannelId, HashSet<MessageId>>;
+
 type Groups = Vec<(Option<CategoryId>, Vec<ChannelId>)>;
 
 /// What else shows beside the channels.
 pub struct Around<'a> {
     pub rooms: &'a Rooms,
     pub logs: &'a HashMap<ChannelId, Log>,
+    pub calls: &'a Calls,
     pub current: Option<ChannelId>,
     /// Since when each voice channel has had people in it.
     pub active: &'a HashMap<ChannelId, Instant>,
@@ -101,12 +107,17 @@ impl Layout {
         groups
     }
 
-    /// Brings the rows up to date, and touches only those that change.
-    pub fn show(&self, around: &Around) {
+    /// Brings the rows up to date, and touches only those that change. Returns how many messages
+    /// name the user, in all of them.
+    pub fn show(&self, around: &Around) -> usize {
         let mut rows = Vec::new();
         // (Whether there's something new in a channel that the user doesn't care for doesn't show.)
         let unread = |id: ChannelId| {
             !around.muted.contains(&id) && around.logs.get(&id).is_some_and(|log| log.unread)
+        };
+        let calls = |id: ChannelId| match around.muted.contains(&id) {
+            true => 0,
+            false => around.calls.get(&id).map_or(0, HashSet::len),
         };
         let channel_row = |channel: &Channel| {
             let kind = match channel.kind {
@@ -122,6 +133,7 @@ impl Layout {
                 name: channel.name.as_str().into(),
                 current: around.current == Some(channel.id),
                 unread: unread(channel.id),
+                calls: calls(channel.id) as i32,
                 muted: around.muted.contains(&channel.id),
                 here: voice && around.rooms.here() == Some(channel.id),
                 active: active
@@ -156,6 +168,7 @@ impl Layout {
                         around.current == Some(c.id)
                             || around.rooms.has_people(c.id)
                             || unread(c.id)
+                            || calls(c.id) > 0
                     });
                     rows.extend(busy.map(channel_row));
                     continue;
@@ -173,6 +186,7 @@ impl Layout {
         while self.rows.row_count() > rows.len() {
             self.rows.remove(rows.len());
         }
+        self.channels.iter().map(|channel| calls(channel.id)).sum()
     }
 
     /// The channels' ids, by category.
@@ -352,6 +366,7 @@ mod tests {
         layout.show(&Around {
             rooms: &rooms,
             logs: &logs,
+            calls: &Calls::new(),
             current: Some(ChannelId(2)),
             active: &active,
             muted: &HashSet::new(),
@@ -397,6 +412,13 @@ mod tests {
         let mut unread = Log::default();
         unread.unread = true;
         let logs = HashMap::from([(ChannelId(1), unread)]);
+        let message = |id: i64| MessageId(id);
+        let calls = HashMap::from([
+            (ChannelId(1), HashSet::from([1, 2].map(message))),
+            (ChannelId(2), HashSet::from([message(3)])),
+            // (It's gone.)
+            (ChannelId(99), HashSet::from([message(4)])),
+        ]);
         let muted = HashSet::from([ChannelId(1), ChannelId(3)]);
         let look = |layout: &Layout, muted: &HashSet<ChannelId>| {
             let rooms = Rooms::new(
@@ -404,25 +426,40 @@ mod tests {
                 Vec::new(),
                 Rc::new(RefCell::new(Pictures::new(None))),
             );
-            layout.show(&Around {
+            let in_all = layout.show(&Around {
                 rooms: &rooms,
                 logs: &logs,
+                calls: &calls,
                 current: None,
                 active: &HashMap::new(),
                 muted,
                 now: Instant::now(),
             });
             let rows = layout.rows.iter().filter(|row| row.kind == TEXT);
-            rows.map(|row| (row.id, row.unread, row.muted))
-                .collect::<Vec<_>>()
+            let rows = rows.map(|row| (row.id, row.unread, row.calls, row.muted));
+            (in_all, rows.collect::<Vec<_>>())
         };
         assert_eq!(
             look(&layout, &HashSet::new()),
-            [(1, true, false), (2, false, false), (3, false, false)]
+            (
+                3,
+                vec![
+                    (1, true, 2, false),
+                    (2, false, 1, false),
+                    (3, false, 0, false)
+                ]
+            )
         );
         assert_eq!(
             look(&layout, &muted),
-            [(1, false, true), (2, false, false), (3, false, true)]
+            (
+                1,
+                vec![
+                    (1, false, 0, true),
+                    (2, false, 1, false),
+                    (3, false, 0, true)
+                ]
+            )
         );
         // Nor do they show in a category that's collapsed.
         layout.set(
@@ -438,8 +475,11 @@ mod tests {
             }],
         );
         layout.toggle(CategoryId(10));
-        assert_eq!(look(&layout, &HashSet::new()), [(1, true, false)]);
-        assert_eq!(look(&layout, &muted), []);
+        assert_eq!(
+            look(&layout, &HashSet::new()),
+            (2, vec![(1, true, 2, false)])
+        );
+        assert_eq!(look(&layout, &muted), (0, vec![]));
     }
 
     #[test]

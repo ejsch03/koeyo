@@ -1,12 +1,12 @@
 //! The messages of a channel, and how they show.
 
 use crate::{
-    FileRow, MessageRow, ReactionRow, Span,
+    FileRow, MessageRow, ReactionRow, Span, links,
     media::{self, Key, Media},
     pictures::{AUTHOR, CARD, Pictures, SMALL},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use koeyo_common::proto::{Message, MessageId, Reaction, Tone, User, UserId, snippet};
+use koeyo_common::proto::{Message, MessageId, Reaction, SNIPPET, Tone, User, UserId, snippet};
 use slint::{Color, ModelRc, SharedString, StyledText, VecModel};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -61,6 +61,8 @@ pub struct Shown<'a> {
     pub accent: String,
     /// What day it is where the user is, for "Today" and "Yesterday".
     pub today: Date,
+    /// Times are from 0:00 to 23:59.
+    pub long_clock: bool,
 }
 
 impl Log {
@@ -210,8 +212,8 @@ impl Log {
 }
 
 fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> MessageRow {
-    let when = when(message.sent_ms, shown.today);
-    let new_day = before.is_none_or(|b| self::when(b.sent_ms, shown.today).day != when.day);
+    let when = when(message.sent_ms, shown.today, shown.long_clock);
+    let new_day = before.is_none_or(|b| self::when(b.sent_ms, shown.today, false).day != when.day);
     let goes_on = before.is_some_and(|before| {
         before.author.id == message.author.id
             && message.sent_ms - before.sent_ms < GROUP_MS
@@ -258,9 +260,8 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
         // (A card says it better, for those who can show one.)
         has_text: !message.body.is_empty() && message.card.is_none(),
         can_delete: mine || shown.admin,
-        for_me: !mine
-            && (replied.is_some_and(|r| r.id == shown.me.id)
-                || mentions(&message.body, &shown.me.name)),
+        for_me: !mine && replied.is_some_and(|r| r.id == shown.me.id)
+            || calls(message, shown.me, shown.names),
         reply: reply.is_some(),
         reply_author: replied.map_or("", |r| r.name.as_str()).into(),
         reply_initial,
@@ -312,17 +313,26 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     }
 }
 
-/// What isn't Markdown, or has more of it than can be shown, shows as it is.
+/// What isn't Markdown, or has more of it than can be shown, shows as it is, but for its links.
 fn markdown(text: &str) -> StyledText {
-    StyledText::from_markdown(text).unwrap_or_else(|_| StyledText::from_plain_text(text))
+    with_links(text)
+        .or_else(|| StyledText::from_markdown(&links::as_typed(text)?).ok())
+        .unwrap_or_else(|| StyledText::from_plain_text(text))
+}
+
+/// Markdown, if all of it can be shown.
+fn with_links(text: &str) -> Option<StyledText> {
+    match links::linked(text) {
+        Some(linked) => StyledText::from_markdown(&linked).ok(),
+        None => StyledText::from_markdown(text).ok(),
+    }
 }
 
 /// What a message says, with the names of those it mentions standing out.
 fn styled(body: &str, named: &[Range<usize>], shown: &Shown) -> StyledText {
     match named {
         [] => markdown(body),
-        _ => StyledText::from_markdown(&marked(body, named, &shown.accent))
-            .unwrap_or_else(|_| markdown(body)),
+        _ => with_links(&marked(body, named, &shown.accent)).unwrap_or_else(|| markdown(body)),
     }
 }
 
@@ -421,6 +431,10 @@ fn mentioned(body: &str, names: &HashMap<UserId, String>) -> Vec<Range<usize>> {
         before = Some(c);
         at += c.len_utf8();
     }
+    if !found.is_empty() {
+        let links = links::places(body);
+        found.retain(|at| !links.iter().any(|link| link.contains(&at.start)));
+    }
     found
 }
 
@@ -462,13 +476,11 @@ pub fn with_name(typed: &str, at: usize, cursor: usize, name: &str) -> Option<(S
     Some((format!("{start}{after}"), start.len()))
 }
 
-/// Whether a message names someone, as `@name`.
-fn mentions(body: &str, name: &str) -> bool {
-    let (body, name) = (body.to_lowercase(), format!("@{}", name.to_lowercase()));
-    body.match_indices(&name).any(|(at, _)| {
-        let after = body[at + name.len()..].chars().next();
-        after.is_none_or(|c| !c.is_alphanumeric() && c != '_')
-    })
+/// Whether someone else's message names the user, as `@name`: where that stands out.
+pub fn calls(message: &Message, me: &User, names: &HashMap<UserId, String>) -> bool {
+    let named =
+        |at: Range<usize>| message.body[at.start + 1..at.end].eq_ignore_ascii_case(&me.name);
+    message.author.id != me.id && mentioned(&message.body, names).into_iter().any(named)
 }
 
 fn file_row(file: &koeyo_common::proto::File, shown: &mut Shown) -> FileRow {
@@ -548,13 +560,19 @@ pub fn looks(user: &User) -> (SharedString, Color) {
 }
 
 /// What shows of the message that one answers: without the marks that make text look
-/// different.
+/// different, nor where links lead that show something else.
 fn quote(reply: &koeyo_common::proto::Reply) -> String {
     if reply.author.is_none() {
         return "The message was deleted.".into();
     }
-    let text: String = reply
-        .snippet
+    let mut snippet = links::told(&reply.snippet);
+    // (It may have been cut off within a link.)
+    if reply.snippet.chars().count() >= SNIPPET && snippet.contains("](") {
+        snippet = links::told(&format!("{})", reply.snippet))
+            .trim_end_matches(')')
+            .to_owned();
+    }
+    let text: String = snippet
         .chars()
         .filter(|c| !matches!(c, '*' | '`' | '~'))
         .collect();
@@ -584,12 +602,21 @@ struct When {
     clock: String,
 }
 
-fn when(ms: i64, today: Date) -> When {
+/// What time it is then: "7:15 PM", or "19:15".
+pub fn clock(at: &jiff::ZonedDateTime, long_clock: bool) -> String {
+    let clock = at.strftime(match long_clock {
+        true => "%-H:%M",
+        false => "%-I:%M %p",
+    });
+    clock.to_string()
+}
+
+fn when(ms: i64, today: Date, long_clock: bool) -> When {
     let Ok(timestamp) = Timestamp::from_millisecond(ms) else {
         return When::default();
     };
     let here = timestamp.to_zoned_datetime(TimeZone::system());
-    let clock = here.strftime("%-I:%M %p").to_string();
+    let clock = clock(&here, long_clock);
     let date = here.date();
     let said = match date {
         _ if date == today => format!("Today at {clock}"),
@@ -650,6 +677,7 @@ mod tests {
             admin: false,
             accent: "#7c8cff".into(),
             today: jiff::civil::date(2026, 12, 15),
+            long_clock: false,
         };
         log.rows(&mut shown)
     }
@@ -768,11 +796,37 @@ mod tests {
     }
 
     #[test]
-    fn mentions_are_whole_names() {
-        assert!(mentions("hi @Zoë!", "zoë"));
-        assert!(mentions("@zoë", "zoë"));
-        assert!(!mentions("hi @zoëy", "zoë"));
-        assert!(!mentions("zoë", "zoë"));
+    fn messages_call_whom_they_name() {
+        let me = user(1, "zoë");
+        let names = HashMap::from([(1, "zoë"), (2, "max"), (3, "zoë.b")]);
+        let names = names
+            .into_iter()
+            .map(|(id, name)| (UserId(id), name.to_owned()));
+        let names = names.collect();
+        let is_called = |author, body: &str| {
+            let mut message = message(1, author, 0);
+            message.body = body.to_owned();
+            calls(&message, &me, &names)
+        };
+        for body in ["hi @Zoë!", "@zoë", "@max and @zoë.", "**@zoë**: look"] {
+            assert!(is_called(2, body), "{body}");
+            // (Nobody calls themselves.)
+            assert!(!is_called(1, body), "{body}");
+        }
+        for body in [
+            "hi @zoëy",
+            "zoë",
+            "@max",
+            "@zoë.b",
+            "`@zoë`",
+            "https://x.y/@zoë",
+        ] {
+            assert!(!is_called(2, body), "{body}");
+        }
+    }
+
+    #[test]
+    fn sizes_are_short() {
         assert_eq!(size(999), "999 bytes");
         assert_eq!(size(25_000_000), "25.0 MB");
     }
@@ -833,6 +887,7 @@ mod tests {
             "mail me@zoe.com",
             "`@Zoe`",
             "[@Zoe](https://x.y/@Zoe)",
+            "https://x.y/?u=@Zoe",
             "@Zoey",
             "@max",
             "no one",
@@ -844,11 +899,9 @@ mod tests {
             "hi @Zoe",
             "**@Zoe**",
             "*hey @Zoe*, `code` and [a link](https://x.y)",
+            "@Zoe: https://x.y/a_b_c",
         ] {
-            assert!(
-                StyledText::from_markdown(&mark(body).unwrap()).is_ok(),
-                "{body}"
-            );
+            assert!(with_links(&mark(body).unwrap()).is_some(), "{body}");
         }
         // Where they are once it shows.
         let shown = |body: &str| {
@@ -862,7 +915,27 @@ mod tests {
             shown("**hé** *@Zoe*, `code` and\n\n@zoe.b: @ZOE."),
             ["@Zoe", "@zoe.b", "@ZOE"]
         );
+        assert_eq!(shown("[a @link](https://x.y/a) www.x.org @Zoe"), ["@Zoe"]);
+        assert_eq!(shown("# https://x.y\n\n@Zoe"), ["@Zoe"]);
         assert_eq!(shown("no @one"), [""; 0]);
+    }
+
+    #[test]
+    fn answers_show_what_links_show() {
+        let quoted = |body: &str| {
+            quote(&Reply {
+                id: MessageId(1),
+                author: Some(user(1, "zoë")),
+                snippet: snippet(body),
+            })
+        };
+        assert_eq!(quoted("**see** [the map](https://x.y/a)!"), "see the map!");
+        assert_eq!(quoted("see https://x.y/a"), "see https://x.y/a");
+        // Cut off, too.
+        let long = format!("see [the map](https://x.y/{}) or not", "a".repeat(200));
+        assert_eq!(quoted(&long), "see the map");
+        let long = format!("(see) {}", "a".repeat(200));
+        assert_eq!(quoted(&long), snippet(&long));
     }
 
     #[test]
@@ -891,14 +964,17 @@ mod tests {
     #[test]
     fn times_say_how_long_ago() {
         let today = jiff::civil::date(2026, 12, 15);
-        let at = |day, hour| {
+        let shown = |day, hour, long_clock| {
             let then = jiff::civil::date(2026, 12, day).at(hour, 5, 0, 0);
             let then = then.to_zoned_datetime(TimeZone::system()).unwrap();
-            when(then.timestamp().as_millisecond(), today)
+            when(then.timestamp().as_millisecond(), today, long_clock)
         };
+        let at = |day, hour| shown(day, hour, false);
         assert_eq!(at(14, 19).said, "Yesterday at 7:05 PM");
         assert_eq!(at(15, 0).said, "Today at 12:05 AM");
         assert_eq!(at(3, 9).said, "12/03/2026 9:05 AM");
         assert_eq!(at(3, 9).day, "December 3, 2026");
+        assert_eq!(shown(15, 19, true).said, "Today at 19:05");
+        assert_eq!(shown(15, 0, true).clock, "0:05");
     }
 }

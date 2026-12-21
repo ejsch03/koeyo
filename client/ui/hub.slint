@@ -1,6 +1,5 @@
-// The server: what it is, what its owner can change, and how the app looks.
+// The server: what it is, and what its owner can change.
 
-import { Slider } from "std-widgets.slint";
 import { Theme, Avatar, Field, Icon, Icons, LinkButton, MenuLine, PrimaryButton, Sheet, SmallButton, Tip } from "parts.slint";
 
 export struct LookRow {
@@ -22,6 +21,13 @@ export global Updates {
     // It's the user who installs it (a Flatpak): installing shows where it is.
     in property <bool> by-hand;
     callback install();
+    // Looks for a newer one now, rather than when it's time to; and how that goes, or went.
+    callback look();
+    in property <bool> looking;
+    in property <string> said;
+    in property <bool> failed;
+    // Why this koeyo isn't updated, if it isn't.
+    in property <string> why-not;
 }
 
 // Someone who was banned.
@@ -53,7 +59,6 @@ export global Hub {
     // While a picture is being made ready.
     in property <bool> busy;
     in-out property <bool> shown;
-    in-out property <bool> looks-shown;
     in property <[LookRow]> looks;
     in property <int> look;
     // How strong its colors are, in percent.
@@ -121,7 +126,8 @@ component Hidden inherits HorizontalLayout {
     }
 }
 
-component Section inherits Text {
+// What a few settings are about.
+export component Section inherits Text {
     color: Theme.faint;
     font-size: 11px;
     font-weight: 700;
@@ -349,152 +355,6 @@ export component ServerPanel inherits Rectangle {
                 danger: true;
                 clicked => { Hub.log-out(); }
             }
-        }
-    }
-}
-
-// Where the user picks how the app looks, and how large it is.
-export component LooksPanel inherits Rectangle {
-    // How high it can be.
-    in property <length> room;
-    callback close;
-
-    height: min(content.preferred-height, room);
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: Theme.line;
-    background: Theme.panel;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: Theme.shadow;
-    init => { keys.focus(); }
-
-    keys := FocusScope {
-        key-pressed(event) => {
-            if (event.text == Key.Escape) {
-                root.close();
-                return accept;
-            }
-            reject
-        }
-    }
-    TouchArea { }
-    content := VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
-        HorizontalLayout {
-            Text {
-                text: "Theme and size";
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 600;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            SmallButton { icon: Icons.cross; tip: "Close"; clicked => { root.close(); } }
-        }
-        // (What's below stays in view, however little room there is.)
-        looks := Flickable {
-            vertical-stretch: 1;
-            mouse-drag-pan-enabled: false;
-            min-height: 0px;
-            preferred-height: self.content-height;
-            max-height: self.content-height;
-            content-width: self.width;
-            content-height: ceil(Hub.looks.length / 3) * 60px;
-            for look[i] in Hub.looks: Rectangle {
-                x: mod(i, 3) * (looks.width / 3);
-                y: floor(i / 3) * 60px;
-                width: looks.width / 3 - 8px;
-                height: 52px;
-                border-radius: 9px;
-                background: look.base;
-                border-width: i == Hub.look ? 2px : 1px;
-                border-color: i == Hub.look ? Theme.accent : pick.has-hover ? Theme.dim : Theme.line;
-                clip: true;
-                pick := Tip {
-                    tip: "Use " + look.name;
-                    mouse-cursor: pointer;
-                    clicked => { Hub.choose-look(i); }
-                }
-                Rectangle { x: 0px; y: 0px; width: 22px; height: 100%; background: look.panel; }
-                Rectangle {
-                    x: 30px;
-                    y: 10px;
-                    width: parent.width - 40px;
-                    height: 6px;
-                    border-radius: 3px;
-                    background: look.raised;
-                }
-                Rectangle { x: 30px; y: 22px; width: 18px; height: 6px; border-radius: 3px; background: look.accent; }
-                Text {
-                    x: 30px;
-                    y: 31px;
-                    width: parent.width - 34px;
-                    text: look.name;
-                    color: look.text;
-                    font-size: 11px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-            }
-        }
-        HorizontalLayout {
-            height: 28px;
-            spacing: 12px;
-            intensity := Text { text: "Intensity"; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
-            Slider {
-                horizontal-stretch: 1;
-                minimum: 0;
-                maximum: 200;
-                value: Hub.intensity;
-                accessible-label: "How strong the theme's colors are";
-                changed(value) => { Hub.set-intensity(round(value / 5) * 5); }
-            }
-            Text {
-                width: 44px;
-                text: Hub.intensity + " %";
-                color: Theme.dim;
-                font-size: 13px;
-                vertical-alignment: center;
-                horizontal-alignment: right;
-            }
-        }
-        HorizontalLayout {
-            height: 28px;
-            spacing: 12px;
-            Text {
-                // (As wide as the one above, for both sliders to start there.)
-                width: intensity.preferred-width;
-                text: "Size";
-                color: Theme.text;
-                font-size: 13px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            Slider {
-                horizontal-stretch: 1;
-                minimum: 50;
-                maximum: 200;
-                step: 10;
-                value <=> Hub.scale;
-                accessible-label: "How large everything is";
-                // (Not while it's pulled: it would move away from the mouse.)
-                released(value) => { Hub.choose-scale(round(value / 10) * 10); }
-            }
-            Text {
-                width: 44px;
-                text: round(Hub.scale / 10) * 10 + " %";
-                color: Theme.dim;
-                font-size: 13px;
-                vertical-alignment: center;
-                horizontal-alignment: right;
-            }
-        }
-        Text {
-            text: "Ctrl and + or − do that too. With Ctrl and 0, it's 100 % again.";
-            color: Theme.faint;
-            font-size: 12px;
-            wrap: word-wrap;
         }
     }
 }

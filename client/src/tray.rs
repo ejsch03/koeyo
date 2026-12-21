@@ -1,21 +1,23 @@
-//! Closing the window only hides it. The icon beside the clock brings it back, or quits, and so
-//! does starting koeyo again: that shows the one that's hidden. (Where nothing shows the icon, as
-//! on GNOME without an extension, closing the window quits.)
+//! Closing the window only hides it, and so does minimizing it, if that's what the user wants. The
+//! icon beside the clock brings it back, or quits, and so does starting koeyo again: that shows the
+//! one that's hidden. (Where nothing shows the icon, as on GNOME without an extension, closing the
+//! window quits.)
 
-use crate::{AppWindow, Tray};
+use crate::{AppWindow, Prefs, Tray};
 use anyhow::Result;
 use imp::Hidden;
 use slint::{CloseRequestResponse, ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use tracing::warn;
 
-pub use imp::{drawing, show_hidden};
+pub use imp::{drawing, has_tray, show_hidden};
 
 /// How often a hidden one looks whether it was told.
 const LOOK: Duration = Duration::from_millis(200);
 
-/// Puts the icon there, for as long as what's returned is.
-pub fn start(window: &AppWindow) -> Result<Tray> {
+/// Puts the icon there, for as long as what's returned is. `now_hidden` is whether the window is
+/// hidden at first.
+pub fn start(window: &AppWindow, now_hidden: bool) -> Result<Tray> {
     let tray = Tray::new()?;
     tray.set_logo(logo(imp::icon_size()));
     window.set_logo(logo(64));
@@ -32,12 +34,8 @@ pub fn start(window: &AppWindow) -> Result<Tray> {
     tray.on_quit(|| {
         let _ = slint::quit_event_loop();
     });
-    window.window().on_close_requested(move || {
-        // Without the icon, nothing would show that koeyo still runs, nor quit it.
-        if !imp::has_tray() {
-            let _ = slint::quit_event_loop();
-            return CloseRequestResponse::HideWindow;
-        }
+    // Has whoever starts koeyo again show this one, from when it's hidden.
+    let wait = Rc::new(move || {
         // (Not at once, as it ends what calls it.)
         let show = show.clone();
         let show = move || Timer::single_shot(Duration::ZERO, show.clone());
@@ -45,7 +43,31 @@ pub fn start(window: &AppWindow) -> Result<Tray> {
             Ok(now) => *hidden.borrow_mut() = Some(now),
             Err(e) => warn!("only the icon can show this again: {e:#}"),
         }
+    });
+    if now_hidden {
+        wait();
+    }
+    let (weak, closed) = (window.as_weak(), wait.clone());
+    window.window().on_close_requested(move || {
+        let stays = weak
+            .upgrade()
+            .is_some_and(|window| window.global::<Prefs>().get_stays());
+        // Without the icon, nothing would show that koeyo still runs, nor quit it.
+        match stays && imp::has_tray() {
+            true => closed(),
+            false => drop(slint::quit_event_loop()),
+        }
         CloseRequestResponse::HideWindow
+    });
+    let weak = window.as_weak();
+    window.global::<Prefs>().on_hide(move || {
+        let Some(window) = weak.upgrade().filter(|_| imp::has_tray()) else {
+            return;
+        };
+        wait();
+        if let Err(e) = window.hide() {
+            warn!("can't hide the window: {e}");
+        }
     });
     let (weak, icon) = (window.as_weak(), tray.as_weak());
     window.on_room_changed(move || {

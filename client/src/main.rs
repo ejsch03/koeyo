@@ -2,9 +2,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
+mod badge;
 mod chime;
 mod crowd;
 mod jukebox;
+mod links;
 mod log;
 mod logo;
 mod media;
@@ -46,14 +49,15 @@ fn main() -> Result<()> {
     // (Before the window is there. Windows goes by the program instead.)
     slint::set_xdg_app_id(APP_ID)?;
     let mut network = net::start()?;
-    app::start(
+    let hidden = app::start(
         &window,
         network.commands(),
         network.events(),
         settings::path(),
+        autostart::is_now(),
     );
-    let _tray = tray::start(&window)?;
-    // (The app shows the window.)
+    let _tray = tray::start(&window, hidden)?;
+    // (The app shows the window, unless it's hidden at first.)
     slint::run_event_loop()?;
     window.hide()?;
     network.stop();

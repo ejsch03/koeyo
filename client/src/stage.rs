@@ -15,7 +15,8 @@ use koeyo_screen::{
     watch,
 };
 use slint::{
-    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel, Weak,
+    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel, Weak,
+    platform::{Key, WindowEvent},
 };
 use std::{
     rc::Rc,
@@ -468,7 +469,20 @@ impl Stage {
             }
             watch::Event::Holds(holds) => {
                 // (It may have ended meanwhile.)
-                window.global::<Lending>().set_holds(holds && watched.lent);
+                let holds = holds && watched.lent;
+                window.global::<Lending>().set_holds(holds);
+                if holds {
+                    // The window may never hear of their release. (Not at once, as this may be
+                    // because of one.)
+                    Timer::single_shot(Duration::ZERO, move || {
+                        for key in [Key::Control, Key::Shift, Key::Alt, Key::Meta] {
+                            let text = key.into();
+                            window
+                                .window()
+                                .dispatch_event(WindowEvent::KeyReleased { text });
+                        }
+                    });
+                }
             }
         }
     }

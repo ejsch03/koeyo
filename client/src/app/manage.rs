@@ -6,7 +6,7 @@ use super::{
     files::{self, Whose},
 };
 use crate::{
-    About, AppWindow, Ask, BanRow, Hub, PersonRow, Places, Theme, log,
+    About, AppWindow, Ask, BanRow, Hub, PersonRow, Places, Tab, Theme, log,
     net::Command,
     pictures::PERSON,
     places,
@@ -451,8 +451,7 @@ impl App {
         let Some(chat) = &self.chat else { return };
         let window = self.window();
         if user == chat.me.id {
-            window.set_picture_shown(true);
-            return;
+            return self.open_settings(Tab::Account);
         }
         let session = chat.rooms.session_of(user).map(|member| member.session);
         // What the bot needs comes first: it can't do anything without.

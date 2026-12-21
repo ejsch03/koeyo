@@ -391,6 +391,10 @@ impl Session<'_> {
                 let done = shared.rename(&seat.user(), &name).await;
                 self.settle(done).await?;
             }
+            ToServer::ChangePassword(password) => {
+                let done = self.change_password(password, seat, shared).await;
+                self.outbox.tell(&ToClient::PasswordChanged(done)).await?;
+            }
             ToServer::Kick(user) => {
                 let done = shared.remove_user(&seat.user(), user, Status::Kicked).await;
                 self.settle(done).await?;
@@ -490,6 +494,27 @@ impl Session<'_> {
                 bail!("logged in twice");
             }
         }
+        Ok(())
+    }
+
+    /// The user gets another password, which their other clients have to log in with.
+    async fn change_password(
+        &self,
+        password: NewPassword,
+        seat: &Seat<'_>,
+        shared: &Shared,
+    ) -> Result<(), Refusal> {
+        let (user, from) = (seat.user(), self.connection.remote_address().ip());
+        let changed = shared
+            .auth
+            .change_password(&shared.db, from, user.id, password, &self.token);
+        changed.await.map_err(|e| {
+            error!("can't change a password: {e:#}");
+            Refusal::ServerError
+        })??;
+        info!("{} changed their password", user.name);
+        let why = "Your password was changed: log in with the new one.";
+        shared.voice.remove_but(shared, user.id, Some(seat.id), why);
         Ok(())
     }
 

@@ -48,8 +48,50 @@ impl Default for ScreenSettings {
     }
 }
 
-/// The loudest that someone can be, in percent.
+/// The loudest that someone can be, and chimes, in percent.
 pub const LOUDEST: u32 = 200;
+
+/// What to multiply a sound with that's to be this loud, in percent.
+pub fn level(percent: u32) -> f32 {
+    let volume = percent.min(LOUDEST) as f32 / 100.0;
+    // Half of it sounds half as loud like this.
+    if volume < 1.0 {
+        volume * volume
+    } else {
+        volume
+    }
+}
+
+/// What the user chose in the settings that isn't about anything else here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    /// How loud chimes are, in percent, up to [`LOUDEST`]. There are none at 0.
+    pub chimes: u32,
+    /// Times are from 0:00 to 23:59, rather than AM and PM.
+    pub long_clock: bool,
+    /// GIFs only move while the mouse is on them.
+    pub still: bool,
+    /// Opened because the computer started (see [`crate::autostart`]), koeyo is hidden at first.
+    pub starts_hidden: bool,
+    /// Closing the window only hides it.
+    pub stays: bool,
+    /// Minimizing it hides it, too.
+    pub minimizes: bool,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            chimes: 100,
+            long_clock: false,
+            still: false,
+            starts_hidden: true,
+            stays: true,
+            minimizes: false,
+        }
+    }
+}
 
 /// How someone sounds to the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,15 +117,9 @@ pub const BOT_VOLUME: u32 = 25;
 impl Person {
     /// What to multiply their voice with.
     pub fn level(self) -> f32 {
-        if self.muted {
-            return 0.0;
-        }
-        let volume = self.volume.min(LOUDEST) as f32 / 100.0;
-        // Half of it sounds half as loud like this.
-        if volume < 1.0 {
-            volume * volume
-        } else {
-            volume
+        match self.muted {
+            true => 0.0,
+            false => level(self.volume),
         }
     }
 }
@@ -96,6 +132,7 @@ pub struct Settings {
     pub name: String,
     pub audio: Audio,
     pub screen: ScreenSettings,
+    pub preferences: Preferences,
     /// How the app looks (see [`crate::theme`]).
     pub theme: String,
     /// How large everything is, in percent, unless it's as it comes (see [`crate::zoom`]).

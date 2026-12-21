@@ -33,10 +33,11 @@ pub enum Chime {
 
 const RATE: u32 = 48_000;
 
-/// Plays it on these speakers (or the system's), on a thread of its own.
-pub fn play(chime: Chime, speakers: Option<String>) {
+/// Plays it on these speakers (or the system's), on a thread of its own. `level` is what it's
+/// multiplied with.
+pub fn play(chime: Chime, level: f32, speakers: Option<String>) {
     let spawned = thread::Builder::new().name("chime".into()).spawn(move || {
-        if let Err(e) = play_now(chime, speakers.as_deref()) {
+        if let Err(e) = play_now(chime, level, speakers.as_deref()) {
             debug!("no chime: {e:#}");
         }
     });
@@ -45,7 +46,7 @@ pub fn play(chime: Chime, speakers: Option<String>) {
     }
 }
 
-fn play_now(chime: Chime, speakers: Option<&str>) -> anyhow::Result<()> {
+fn play_now(chime: Chime, level: f32, speakers: Option<&str>) -> anyhow::Result<()> {
     let device = voice::speakers(speakers)?;
     let channels = device.default_output_config()?.channels();
     let sound = Arc::new(sound(chime));
@@ -64,7 +65,7 @@ fn play_now(chime: Chime, speakers: Option<&str>) -> anyhow::Result<()> {
             let count = frames.len();
             for (i, frame) in frames.enumerate() {
                 let sample = playing.get(start + i).copied().unwrap_or(0.0);
-                frame.fill(sample);
+                frame.fill(sample * level);
             }
             played.store(start + count, Relaxed);
         },

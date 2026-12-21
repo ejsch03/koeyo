@@ -1,0 +1,202 @@
+//! The settings that the user opens at the bottom left: what they choose there is done and kept.
+
+use super::{
+    App, choice,
+    files::{self, Whose},
+    look_for_devices,
+};
+use crate::{
+    AppWindow, Prefs, Tab, autostart,
+    chime::Chime,
+    settings::{LOUDEST, Preferences},
+};
+use koeyo_common::proto::*;
+use slint::ComponentHandle;
+use std::{cell::RefCell, rc::Rc};
+use tracing::warn;
+
+pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
+    let prefs = window.global::<Prefs>();
+    let on = app.clone();
+    prefs.on_choose_picture(move || files::choose_picture(on.clone(), Whose::Mine));
+    let on = app.clone();
+    prefs.on_remove_picture(move || on.borrow().tell(ToServer::SetPicture(None)));
+    let on = app.clone();
+    prefs.on_change_password(move || on.borrow().change_password());
+
+    let on = app.clone();
+    prefs.on_look_for_devices(move || look_for_devices(on.clone()));
+    let on = app.clone();
+    prefs.on_choose_microphone(move |index| {
+        let mut app = on.borrow_mut();
+        app.settings.audio.microphone = choice(&app.microphones, index);
+        app.set_audio();
+    });
+    let on = app.clone();
+    prefs.on_choose_speakers(move |index| {
+        let mut app = on.borrow_mut();
+        app.settings.audio.speakers = choice(&app.speakers, index);
+        app.set_audio();
+    });
+    let on = app.clone();
+    prefs.on_set_keep_noise(move |keep| {
+        let mut app = on.borrow_mut();
+        app.settings.audio.keep_noise = keep;
+        app.window().global::<Prefs>().set_keep_noise(keep);
+        app.set_audio();
+    });
+    let on = app.clone();
+    prefs.on_set_chimes(move |percent| {
+        let mut app = on.borrow_mut();
+        let percent = u32::try_from(percent).unwrap_or(0).min(LOUDEST);
+        app.prefer(|prefs| prefs.chimes = percent);
+        // To hear how loud that is.
+        app.chime(Chime::Came);
+    });
+
+    let on = app.clone();
+    prefs.on_set_long_clock(move |long| {
+        let mut app = on.borrow_mut();
+        app.prefer(|prefs| prefs.long_clock = long);
+        app.refresh();
+    });
+    let on = app.clone();
+    prefs.on_set_still(move |still| on.borrow_mut().prefer(|prefs| prefs.still = still));
+
+    let on = app.clone();
+    prefs.on_set_opens_at_start(move |opens| on.borrow().open_at_start(opens));
+    let on = app.clone();
+    prefs.on_set_starts_hidden(move |hidden| {
+        on.borrow_mut().prefer(|prefs| prefs.starts_hidden = hidden);
+    });
+    let on = app.clone();
+    prefs.on_set_stays(move |stays| on.borrow_mut().prefer(|prefs| prefs.stays = stays));
+    let on = app.clone();
+    prefs.on_set_minimizes(move |minimizes| {
+        on.borrow_mut().prefer(|prefs| prefs.minimizes = minimizes);
+    });
+}
+
+/// Shows what the user chose.
+pub fn show(window: &AppWindow, chosen: &Preferences) {
+    let prefs = window.global::<Prefs>();
+    prefs.set_chimes(chosen.chimes.min(LOUDEST) as f32);
+    prefs.set_long_clock(chosen.long_clock);
+    prefs.set_still(chosen.still);
+    prefs.set_starts_hidden(chosen.starts_hidden);
+    prefs.set_stays(chosen.stays);
+    prefs.set_minimizes(chosen.minimizes);
+}
+
+/// Shows what's as the system has it.
+pub fn show_system(window: &AppWindow) {
+    let prefs = window.global::<Prefs>();
+    prefs.set_can_share(koeyo_screen::SUPPORTED);
+    prefs.set_can_open_at_start(autostart::is_possible());
+    prefs.set_opens_at_start(autostart::is_on());
+    // (Linux doesn't tell apps, or not all of them.)
+    prefs.set_can_tell_minimized(cfg!(windows));
+}
+
+impl App {
+    /// Changes what the user chose, which is kept.
+    fn prefer(&mut self, change: impl FnOnce(&mut Preferences)) {
+        change(&mut self.settings.preferences);
+        self.save();
+        show(&self.window(), &self.settings.preferences);
+    }
+
+    pub(super) fn open_settings(&self, tab: Tab) {
+        let window = self.window();
+        let prefs = window.global::<Prefs>();
+        prefs.set_tab(tab);
+        prefs.set_shown(true);
+    }
+
+    fn open_at_start(&self, opens: bool) {
+        let window = self.window();
+        if let Err(e) = autostart::set(opens) {
+            warn!("can't change what's opened at the start: {e:#}");
+            window.set_notice(format!("That can't be changed: {e:#}.").into());
+        }
+        window
+            .global::<Prefs>()
+            .set_opens_at_start(autostart::is_on());
+    }
+
+    /// The user wants another password, which they typed twice.
+    fn change_password(&self) {
+        let window = self.window();
+        let prefs = window.global::<Prefs>();
+        if self.chat.is_none() || prefs.get_password_busy() {
+            return;
+        }
+        let [old, new, again] = [
+            prefs.get_old_password(),
+            prefs.get_new_password(),
+            prefs.get_new_again(),
+        ];
+        match check_change(&old, &new, &again) {
+            Ok(()) => {
+                prefs.set_password_note("".into());
+                prefs.set_password_busy(true);
+                self.tell(ToServer::ChangePassword(NewPassword {
+                    old: old.into(),
+                    new: new.into(),
+                }));
+            }
+            Err(why) => self.password_note(&why, true),
+        }
+    }
+
+    /// What the server says to that.
+    pub(super) fn password_changed(&self, done: Result<(), Refusal>) {
+        let window = self.window();
+        let prefs = window.global::<Prefs>();
+        prefs.set_password_busy(false);
+        match done {
+            Ok(()) => {
+                prefs.invoke_forget_passwords();
+                self.password_note("Your password is changed.", false);
+            }
+            Err(why) => self.password_note(&why.to_string(), true),
+        }
+    }
+
+    fn password_note(&self, note: &str, wrong: bool) {
+        let window = self.window();
+        let prefs = window.global::<Prefs>();
+        prefs.set_password_note(note.into());
+        prefs.set_password_wrong(wrong);
+    }
+}
+
+/// Whether what's typed may change the password, or what's wrong with it. (Whether the old one is
+/// right, the server knows.)
+fn check_change(old: &str, new: &str, again: &str) -> Result<(), String> {
+    if old.is_empty() {
+        return Err("Type the password you have now, too.".into());
+    }
+    check_password(new).map_err(|why| why.to_string())?;
+    if new != again {
+        return Err("The new password isn't the same both times.".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_password_is_typed_twice() {
+        let wrong = |old, new, again| check_change(old, new, again).unwrap_err();
+        assert!(wrong("", "battery staple", "battery staple").contains("have now"));
+        assert!(wrong("correct horse", "short", "short").contains("at least"));
+        assert!(wrong("correct horse", "battery staple", "battery stable").contains("both times"));
+        assert_eq!(
+            check_change("correct horse", "battery staple", "battery staple"),
+            Ok(())
+        );
+    }
+}

@@ -3,7 +3,7 @@
 
 use super::{App, Attachment, is_typing};
 use crate::{
-    AppWindow, Emoji, GifRow, Hub, Pending, Talk, Viewer, log,
+    AppWindow, Emoji, GifRow, Hub, Pending, Prefs, Talk, Viewer, log,
     media::{self, Key},
     net::Command,
     pictures,
@@ -81,14 +81,14 @@ pub fn choose_picture(app: Rc<RefCell<App>>, whose: Whose) {
     let window = app.borrow().window();
     let hub = window.global::<Hub>();
     let busy = match whose {
-        Whose::Mine => window.get_picture_busy(),
+        Whose::Mine => window.global::<Prefs>().get_picture_busy(),
         Whose::Server | Whose::Bot => hub.get_busy(),
     };
     if busy {
         return;
     }
     let set_busy = move |window: &AppWindow, busy: bool| match whose {
-        Whose::Mine => window.set_picture_busy(busy),
+        Whose::Mine => window.global::<Prefs>().set_picture_busy(busy),
         Whose::Server | Whose::Bot => window.global::<Hub>().set_busy(busy),
     };
     set_busy(&window, true);

@@ -3,11 +3,12 @@
 
 mod files;
 mod manage;
+mod options;
 mod setup;
 
 use crate::{
-    AppWindow, CommandRow, Crowd, Devices, Hub, Lending, MessageRow, Named, Page, Places, Scale,
-    Talk, Tips, Tunes,
+    AppWindow, CommandRow, Crowd, Devices, Hub, Lending, MessageRow, Named, Page, Places, Prefs,
+    Scale, Talk, Tips, Tunes, badge,
     chime::{self, Chime},
     crowd::People,
     jukebox::{self, Jukebox},
@@ -15,9 +16,9 @@ use crate::{
     media::{self, Decoded, Media},
     net::{self, Command, Event, Login},
     pictures::{BADGE, ICON, LARGE, MEMBER, Pictures},
-    places::{Around, Layout},
+    places::{Around, Calls, Layout},
     rooms::Rooms,
-    settings::{LOUDEST, Settings},
+    settings::{self, LOUDEST, Settings},
     stage::{Stage, is_used},
     theme, tray, voice,
     zoom::Zoom,
@@ -31,7 +32,10 @@ use slint::{
     ComponentHandle, Model, ModelRc, ModelTracker, SharedString, Timer, TimerMode, VecModel, Weak,
     winit_030::{
         EventResult, WinitWindowAccessor,
-        winit::event::{ElementState, MouseButton, WindowEvent},
+        winit::{
+            event::{ElementState, Ime, MouseButton, WindowEvent},
+            platform::scancode::PhysicalKeyExtScancode,
+        },
     },
 };
 use std::{
@@ -80,6 +84,8 @@ struct App {
     media_of: String,
     /// A newer koeyo's installer, once it's fetched and checked.
     update: Option<crate::update::Ready>,
+    /// Messages that name the user in channels that they haven't looked at since.
+    calls: Calls,
     /// Whom the person panel is about.
     person: Option<Who>,
     /// Whether the user wants to be heard and to hear, in whatever voice channel.
@@ -270,8 +276,9 @@ fn zoom_to(percent: u32) {
     });
 }
 
-/// Shows the window for the first time, the way it's to be from the start.
-async fn show(window: AppWindow, zoom: Rc<Zoom>, look: theme::Look) {
+/// Shows the window for the first time, the way it's to be from the start. Or makes it ready for
+/// that, if it's `hidden` at first.
+async fn show(window: AppWindow, zoom: Rc<Zoom>, look: theme::Look, hidden: bool) {
     // (Before, Windows has nothing to have a size, nor a bar that takes colors.)
     #[cfg(windows)]
     {
@@ -281,7 +288,7 @@ async fn show(window: AppWindow, zoom: Rc<Zoom>, look: theme::Look) {
         zoom.open();
         theme::title_bar(&window, &look);
     }
-    if let Err(e) = window.show() {
+    if !hidden && let Err(e) = window.show() {
         error!("can't show the window: {e}");
         let _ = slint::quit_event_loop();
     }
@@ -297,13 +304,15 @@ async fn show(window: AppWindow, zoom: Rc<Zoom>, look: theme::Look) {
     }
 }
 
-/// Shows the window, and connects it with the network.
+/// Shows the window, and connects it with the network. `at_start` is whether that's because the
+/// computer started. Returns whether the window is hidden, then.
 pub fn start(
     window: &AppWindow,
     commands: UnboundedSender<Command>,
     mut events: UnboundedReceiver<Event>,
     path: Option<PathBuf>,
-) {
+    at_start: bool,
+) -> bool {
     let settings = path
         .as_deref()
         .map_or_else(|| Ok(Settings::default()), Settings::load);
@@ -313,7 +322,13 @@ pub fn start(
     });
     window.set_address(settings.address.as_str().into());
     window.set_name(settings.name.as_str().into());
-    window.set_keep_noise(settings.audio.keep_noise);
+    window
+        .global::<Prefs>()
+        .set_keep_noise(settings.audio.keep_noise);
+    options::show(window, &settings.preferences);
+    options::show_system(window);
+    // (Without the icon beside the clock, nothing would tell that it runs.)
+    let hidden = at_start && settings.preferences.starts_hidden && tray::has_tray();
     window.global::<Hub>().set_looks(theme::rows());
     let updates = window.global::<crate::Updates>();
     updates.set_version(crate::update::version().into());
@@ -323,17 +338,33 @@ pub fn start(
     theme::apply(window, look, intensity);
     let zoom = Rc::new(Zoom::new(window, settings.scale()));
     window.global::<Hub>().set_scale(settings.scale() as f32);
-    let shown = show(window.clone_strong(), zoom.clone(), look.at(intensity));
+    let shown = show(
+        window.clone_strong(),
+        zoom.clone(),
+        look.at(intensity),
+        hidden,
+    );
     slint::spawn_local(shown).expect("this is the window's thread");
-    let (weak, hears) = (window.as_weak(), zoom.clone());
+    let (weak, hears, keys) = (window.as_weak(), zoom.clone(), commands.clone());
     window.window().on_winit_window_event(move |_, event| {
+        if let Some(window) = weak.upgrade()
+            && is_for_sharer(&window, event, &keys)
+        {
+            return EventResult::PreventDefault;
+        }
         if hears.hear(event, zoom_to) {
             return EventResult::PreventDefault;
         }
         match event {
             // What's beside the window's own content goes along with that.
             WindowEvent::Resized(_) => {
-                Timer::single_shot(Duration::ZERO, || with_app(|app| app.stage.place()));
+                let weak = weak.clone();
+                Timer::single_shot(Duration::ZERO, move || {
+                    with_app(|app| app.stage.place());
+                    if let Some(window) = weak.upgrade() {
+                        hide_minimized(&window);
+                    }
+                });
             }
             WindowEvent::RedrawRequested => tray::drawing(),
             // Text takes these and tells nobody. (Once the window itself knows where that was.)
@@ -372,6 +403,7 @@ pub fn start(
         path,
         entry: None,
         chat: None,
+        calls: Calls::new(),
         person: None,
         muted: false,
         deafened: false,
@@ -382,7 +414,8 @@ pub fn start(
         opening: HashSet::new(),
         saving: HashMap::new(),
         next_tag: 0,
-        reconnects: 0,
+        // (The computer may not have a network yet: it's tried again, as if it had been lost.)
+        reconnects: usize::from(at_start),
         reconnect: Timer::default(),
         toast: Timer::default(),
         frames: Timer::default(),
@@ -441,6 +474,52 @@ pub fn start(
         }
     })
     .expect("this is the window's thread");
+    hidden
+}
+
+/// What's typed while the user controls what someone shares is for them, and nothing here. (The
+/// window doesn't hear of it then, or shouldn't: see `koeyo_screen`'s `control/take.rs`.) Whether
+/// that's what it is.
+fn is_for_sharer(
+    window: &AppWindow,
+    event: &WindowEvent,
+    commands: &UnboundedSender<Command>,
+) -> bool {
+    let lending = window.global::<Lending>();
+    let (lent, holds) = (lending.get_lent(), lending.get_holds());
+    match event {
+        // (Those that winit makes up as the window comes to the front weren't pressed for this.)
+        WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } if lent => {
+            let is_pressed = event.state == ElementState::Pressed;
+            if !event.repeat
+                && let Some(scan) = event.physical_key.to_scancode()
+            {
+                let _ = commands.send(Command::Typed(scan, !is_pressed));
+            }
+            // (What's released may have been pressed before.)
+            holds && is_pressed
+        }
+        WindowEvent::Ime(Ime::Preedit(..) | Ime::Commit(_)) => holds,
+        _ => false,
+    }
+}
+
+/// Whether the user sees the messages of the channel that shows, as far as koeyo can tell.
+fn looks_at_chat(window: &AppWindow) -> bool {
+    window.get_chat_seen() && is_used(window)
+}
+
+/// Hides the window beside the clock once it's minimized, if that's what the user wants.
+fn hide_minimized(window: &AppWindow) {
+    let prefs = window.global::<Prefs>();
+    let shown = window.window();
+    if prefs.get_minimizes() && shown.is_visible() && shown.is_minimized() {
+        prefs.invoke_hide();
+    }
 }
 
 /// What the user does with the window's own properties.
@@ -476,26 +555,6 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     window.on_toggle_mute(move || on.borrow_mut().toggle_mute());
     let on = app.clone();
     window.on_toggle_deafen(move || on.borrow_mut().toggle_deafen());
-    let on = app.clone();
-    window.on_show_audio(move || look_for_devices(on.clone()));
-    let on = app.clone();
-    window.on_choose_microphone(move |index| {
-        let mut app = on.borrow_mut();
-        app.settings.audio.microphone = choice(&app.microphones, index);
-        app.set_audio();
-    });
-    let on = app.clone();
-    window.on_choose_speakers(move |index| {
-        let mut app = on.borrow_mut();
-        app.settings.audio.speakers = choice(&app.speakers, index);
-        app.set_audio();
-    });
-    let on = app.clone();
-    window.on_set_keep_noise(move |keep| {
-        let mut app = on.borrow_mut();
-        app.settings.audio.keep_noise = keep;
-        app.set_audio();
-    });
     let on = app.clone();
     window.on_watch(move |session| on.borrow_mut().watch(session));
     let on = app.clone();
@@ -606,10 +665,6 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     window.on_set_share_game(move |game| {
         on.borrow_mut().change(|stage| stage.set_share_game(game));
     });
-    let on = app.clone();
-    window.on_choose_picture(move || files::choose_picture(on.clone(), files::Whose::Mine));
-    let on = app.clone();
-    window.on_remove_picture(move || on.borrow().tell(ToServer::SetPicture(None)));
     let on = app.clone();
     window.on_edited(move |typed, cursor| on.borrow_mut().suggest(&typed, cursor as usize));
     let talk = window.global::<Talk>();
@@ -750,17 +805,21 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     tunes.on_seek(move |fraction| on.borrow_mut().seek(fraction));
 
-    // A newer koeyo, once it's ready.
-    crate::update::watch(|ready| {
-        let _ = slint::invoke_from_event_loop(move || with_app(|app| app.update_ready(ready)));
+    // Newer koeyos, as they're looked for.
+    let updates = window.global::<crate::Updates>();
+    let looks = crate::update::watch(|state| {
+        let _ = slint::invoke_from_event_loop(move || with_app(|app| app.update_is(state)));
     });
+    match looks {
+        Ok(looks) => updates.on_look(move || looks.now()),
+        Err(why) => updates.set_why_not(why.into()),
+    }
     let on = app.clone();
-    window
-        .global::<crate::Updates>()
-        .on_install(move || on.borrow().install_update());
+    updates.on_install(move || on.borrow().install_update());
 
     files::wire(window, app);
     manage::wire(window, app);
+    options::wire(window, app);
     setup::wire(window, app);
 }
 
@@ -797,9 +856,9 @@ fn look_for_devices(app: Rc<RefCell<App>>) {
         };
         let mut app = app.borrow_mut();
         let (window, audio) = (app.window(), &app.settings.audio);
-        window.set_microphones(devices_row(&mut microphones, audio.microphone.as_deref()));
-        window.set_speakers(devices_row(&mut speakers, audio.speakers.as_deref()));
-        window.set_keep_noise(audio.keep_noise);
+        let prefs = window.global::<Prefs>();
+        prefs.set_microphones(devices_row(&mut microphones, audio.microphone.as_deref()));
+        prefs.set_speakers(devices_row(&mut speakers, audio.speakers.as_deref()));
         app.microphones = microphones.into_iter().map(|(id, _)| id).collect();
         app.speakers = speakers.into_iter().map(|(id, _)| id).collect();
     })
@@ -925,7 +984,9 @@ impl App {
             self.media.forget(slot);
         }
         (self.entry, self.chat) = (None, None);
+        self.calls.clear();
         let window = self.window();
+        badge::show(&window, 0);
         window.set_page(Page::Form);
         window.set_busy(false);
         window.set_busy_text("".into());
@@ -934,16 +995,16 @@ impl App {
         window.set_draft("".into());
         window.set_room("".into());
         window.set_trouble("".into());
-        window.set_audio_shown(false);
-        window.set_picture_shown(false);
         window.set_bot_shown(false);
         window.set_suggestions(ModelRc::default());
         window.set_error(error.into());
         let hub = window.global::<Hub>();
         hub.set_shown(false);
-        hub.set_looks_shown(false);
         hub.set_voice(0);
         window.global::<crate::Ask>().set_shown(false);
+        let prefs = window.global::<Prefs>();
+        prefs.invoke_close();
+        prefs.set_password_busy(false);
         let talk = window.global::<Talk>();
         talk.set_replying("".into());
         talk.set_editing(false);
@@ -1224,6 +1285,7 @@ impl App {
         let was_resuming = self.entry.as_ref().is_some_and(|entry| entry.resuming);
         let address = self.settings.address.clone();
         let can_resume = self.settings.token(&address).is_some();
+        let calls = std::mem::take(&mut self.calls);
         self.back(why);
         let lost = was_in || was_resuming && self.reconnects > 0;
         let wait = RECONNECTS.get(self.reconnects).copied();
@@ -1232,6 +1294,8 @@ impl App {
             return;
         };
         self.reconnects += 1;
+        // (It's the same server: nobody looked at them.)
+        self.calls = calls;
         let window = self.window();
         window.set_busy(true);
         window.set_busy_text(format!("Reconnecting in {wait} s…").into());
@@ -1527,6 +1591,7 @@ impl App {
         if !loaded {
             self.load();
         }
+        self.see();
         self.show_places();
         if music {
             self.show_tunes();
@@ -1649,15 +1714,17 @@ impl App {
 
     /// Plays a chime, unless the user doesn't want to hear anything.
     fn chime(&self, chime: Chime) {
-        if !self.deafened {
-            chime::play(chime, self.settings.audio.speakers.clone());
+        let level = settings::level(self.settings.preferences.chimes);
+        if !self.deafened && level > 0.0 {
+            chime::play(chime, level, self.settings.audio.speakers.clone());
         }
     }
 
     /// Each second.
     fn tick(&mut self) {
+        let was_seen = self.see();
         let Some(chat) = &self.chat else { return };
-        if !chat.active.is_empty() {
+        if was_seen || !chat.active.is_empty() {
             self.show_places();
         }
         self.show_voice();
@@ -1762,14 +1829,27 @@ impl App {
     /// Shows the channels on the left.
     fn show_places(&self) {
         let Some(chat) = &self.chat else { return };
-        chat.layout.show(&Around {
+        let calls = chat.layout.show(&Around {
             rooms: &chat.rooms,
             logs: &chat.logs,
+            calls: &self.calls,
             current: chat.current,
             active: &chat.active,
             muted: &chat.muted,
             now: Instant::now(),
         });
+        badge::show(&self.window(), calls);
+    }
+
+    /// Nothing in the channel that shows is news anymore, if the user looks at it. Whether
+    /// something was.
+    fn see(&mut self) -> bool {
+        let current = self.chat.as_ref().and_then(|chat| chat.current);
+        current.is_some_and(|channel| {
+            self.calls.contains_key(&channel)
+                && looks_at_chat(&self.window())
+                && self.calls.remove(&channel).is_some()
+        })
     }
 
     /// Shows who's on the server.
@@ -1787,6 +1867,32 @@ impl App {
             &playing,
             &chat.nicknames,
         );
+    }
+
+    /// Shows what looking for a newer koeyo is at, or what came of it.
+    fn update_is(&mut self, state: crate::update::State) {
+        use crate::update::State;
+        let window = self.window();
+        let updates = window.global::<crate::Updates>();
+        updates.set_looking(matches!(state, State::Looking | State::Fetching(_)));
+        updates.set_failed(matches!(state, State::Failed(_)));
+        let said = match state {
+            State::Looking => "Looking for a newer one…".into(),
+            State::Fetching(version) => format!("Getting koeyo {version}…"),
+            State::Newest => {
+                self.update = None;
+                updates.set_ready(false);
+                let long_clock = self.settings.preferences.long_clock;
+                let now = log::clock(&jiff::ZonedDateTime::now(), long_clock);
+                format!("This is the newest one. (Looked at {now}.)")
+            }
+            State::Ready(ready) => {
+                self.update_ready(ready);
+                "There's a newer one.".into()
+            }
+            State::Failed(why) => why,
+        };
+        updates.set_said(said.into());
     }
 
     /// A newer koeyo was fetched and checked.
@@ -1880,6 +1986,7 @@ impl App {
             admin: chat.me.role >= Role::Admin,
             accent,
             today: jiff::ZonedDateTime::now().date(),
+            long_clock: self.settings.preferences.long_clock,
         };
         let log = chat.logs.entry(channel).or_default();
         let rows = match all {
@@ -1959,8 +2066,15 @@ impl App {
         match message {
             ToClient::Posted(message) => {
                 let id = message.channel;
+                let is_seen = chat.current == Some(id) && looks_at_chat(&window);
+                let calls = !is_seen && log::calls(&message, &chat.me, &chat.people.names());
+                let number = message.id;
                 let log = chat.logs.entry(id).or_default();
                 let change = log.posted(message);
+                let calls = calls && change != Change::None;
+                if calls {
+                    self.calls.entry(id).or_default().insert(number);
+                }
                 if chat.current != Some(id) {
                     if change != Change::None {
                         log.unread = true;
@@ -1980,6 +2094,9 @@ impl App {
                     Change::Changed => self.show_all(),
                 }
                 window.invoke_follow();
+                if calls {
+                    self.show_places();
+                }
             }
             ToClient::History {
                 channel,
@@ -2070,7 +2187,8 @@ impl App {
                         // (It's what they log in with, too.)
                         let name = chat.me.name.clone();
                         window.set_name(name.as_str().into());
-                        window.set_picture_shown(false);
+                        // (Another one may have been taken.)
+                        window.set_notice("".into());
                         self.toast(&format!("You go by {name} now, also to log in."));
                         self.settings.name = name;
                         self.save();
@@ -2102,6 +2220,7 @@ impl App {
             ToClient::MusicSetup { has, wanted } => self.music_setup(has, wanted),
             ToClient::SpotifyPage(page) => self.spotify_page(&page),
             ToClient::MusicSetUp(done) => self.music_set_up(done),
+            ToClient::PasswordChanged(done) => self.password_changed(done),
             ToClient::Picture { id, content } => {
                 if self.pictures.borrow_mut().arrived(id, content) {
                     self.show_everything();
@@ -2196,6 +2315,8 @@ impl App {
                 }
             }
             ToClient::Deleted { channel, message } => {
+                let calls = self.calls.get_mut(&channel);
+                let called = calls.is_some_and(|calls| calls.remove(&message));
                 let log = chat.logs.entry(channel).or_default();
                 if log.deleted(message) && chat.current == Some(channel) {
                     let row = chat
@@ -2213,6 +2334,9 @@ impl App {
                         self.end_edit();
                     }
                     self.refresh();
+                }
+                if called {
+                    self.show_places();
                 }
             }
             ToClient::Gifs { words, found } => self.found_gifs(words, found),
