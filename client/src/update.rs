@@ -61,9 +61,10 @@ const KEY: [u8; 32] = [
     0x51, 0x81, 0x37, 0x63, 0x3b, 0xb0, 0x6e, 0x0a, 0x9b, 0xf6, 0xd9, 0x2e, 0xef, 0xf2, 0x61, 0x6d,
 ];
 
-/// How long after starting it looks first, and then how often.
-const FIRST: Duration = Duration::from_secs(20);
-const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long after starting it looks first (at once), and then how often: those who have koeyo
+/// open hear of a new one soon.
+const FIRST: Duration = Duration::ZERO;
+const EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// How large what's fetched is at most.
 const MOST_MANIFEST: usize = 16 << 10;

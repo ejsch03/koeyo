@@ -6,6 +6,14 @@
 //! such as Ctrl+Alt+Delete. When another window gets in front, nothing stays pressed, and it goes
 //! on once the app is back.
 //!
+//! Keys are heard two ways: by a hook, which comes before everything else and keeps Alt+Tab and
+//! the Windows key from doing anything, and as the app's own windows would hear them (raw input),
+//! for when Windows doesn't call the hook. On one viewer's PC (Windows 11, build 26300) it never
+//! called any keyboard hook while the window in front was the hooking app's own, which is just
+//! when it's needed here, though it did otherwise, and it called the mouse's either way. There,
+//! Alt+Tab and the Windows key still do what they do. Meanwhile the app's own windows don't hear
+//! of keys, nor do other apps' shortcuts.
+//!
 //! A thread of its own does it, so it waits for nothing that the app does.
 
 use super::{MARK, keys::*};
@@ -54,8 +62,7 @@ const LOOK: Duration = Duration::from_millis(50);
 
 /// The hooks are made anew this often, and when the mouse and keyboard become the sharer's.
 /// Windows quietly drops one that it once found too slow, and another app's that came later
-/// may keep what's typed from this one: the newest is first to hear of it. (A viewer's keys
-/// once went on to the app's own chat instead, while the mouse was caught.)
+/// may keep what's typed from this one: the newest is first to hear of it.
 const REHOOK: Duration = Duration::from_secs(1);
 
 enum Order {
@@ -102,6 +109,7 @@ impl Controller {
                 at: (0, 0),
                 newest: None,
                 keyboard: None,
+                typing: None,
                 hooked: None,
             };
             if let Err(e) = run(hands, &inbox, &wakes) {
@@ -164,8 +172,12 @@ fn run(hands: Hands, inbox: &Receiver<Order>, waker: &Waker) -> Result<()> {
     }
     HANDS.set(Some(hands));
     let keyboard = Hook::new(WH_KEYBOARD_LL, on_key).context("catching the keyboard")?;
+    let typing = (Listening::start(KEYBOARD))
+        .inspect_err(|e| tracing::warn!("can't hear what's typed: {e:#}"))
+        .ok();
     with(|hands| {
         hands.keyboard = Some(keyboard);
+        hands.typing = typing;
         hands.hooked = Some(Instant::now());
     });
     loop {
@@ -241,7 +253,7 @@ extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: that's what it is, for this hook.
         let key = unsafe { *(l.0 as *const KBDLLHOOKSTRUCT) };
-        if key.dwExtraInfo != MARK && with(|hands| hands.key(&key)) == Some(true) {
+        if key.dwExtraInfo != MARK && with(|hands| hands.key(&Key::hooked(&key))) == Some(true) {
             return LRESULT(1);
         }
     }
@@ -258,6 +270,45 @@ extern "system" fn on_mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
     }
     unsafe { CallNextHookEx(None, code, w, l) }
+}
+
+/// What's heard of a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Key {
+    name: VIRTUAL_KEY,
+    scan: u32,
+    extended: bool,
+    up: bool,
+}
+
+/// Raw input's "too much at once", and what it calls the keys that it makes up as parts of
+/// others (Pause's second half, the Shift before Print Screen).
+const NO_KEY: u16 = 0xff;
+
+impl Key {
+    /// As the hook hears it.
+    fn hooked(key: &KBDLLHOOKSTRUCT) -> Self {
+        Self {
+            name: VIRTUAL_KEY(key.vkCode as u16),
+            scan: key.scanCode,
+            extended: key.flags.contains(LLKHF_EXTENDED),
+            up: key.flags.contains(LLKHF_UP),
+        }
+    }
+
+    /// As the app's windows would hear it, if it's a key.
+    fn raw(keyboard: &RAWKEYBOARD) -> Option<Self> {
+        if keyboard.MakeCode == NO_KEY || keyboard.VKey == NO_KEY {
+            return None;
+        }
+        let flags = u32::from(keyboard.Flags);
+        Some(Self {
+            name: VIRTUAL_KEY(keyboard.VKey),
+            scan: keyboard.MakeCode.into(),
+            extended: flags & RI_KEY_E0 != 0,
+            up: flags & RI_KEY_BREAK != 0,
+        })
+    }
 }
 
 /// What the thread works with.
@@ -281,8 +332,10 @@ struct Hands {
     at: (u16, u16),
     /// The number of what they said.
     newest: Option<u32>,
-    /// What catches the keyboard, once the thread runs.
+    /// What catches the keyboard, once the thread runs...
     keyboard: Option<Hook>,
+    /// ...and what hears it as the app's windows would.
+    typing: Option<Listening>,
     /// When the hooks were made anew last, if they're not to be made anew at once.
     hooked: Option<Instant>,
 }
@@ -357,6 +410,17 @@ impl Hands {
         if let Some(at_work) = &mut self.at_work {
             at_work.mouse.renew();
         }
+        // (In case the app's own windows took that back.)
+        self.keep_keys();
+    }
+
+    /// Keys aren't typed into the app's own windows while they're the sharer's.
+    fn keep_keys(&self) {
+        if let Some(typing) = &self.typing
+            && let Err(e) = typing.listen(self.at_work.is_some())
+        {
+            tracing::warn!("can't hear what's typed: {e}");
+        }
     }
 
     /// The mouse and the keyboard are the sharer's now, or the viewer's again.
@@ -395,6 +459,7 @@ impl Hands {
             let _ = unsafe { ClipCursor(None) };
             self.canvas.look(None);
         }
+        self.keep_keys();
     }
 
     /// Where the picture is on the screen, and what of it shows.
@@ -478,23 +543,22 @@ impl Hands {
         self.canvas.look(Some(look));
     }
 
-    /// Takes what a hook tells of a key. Returns whether nothing here is to get it.
-    fn key(&mut self, key: &KBDLLHOOKSTRUCT) -> bool {
+    /// Takes what's heard of a key. Returns whether nothing here is to get it. (It may be heard
+    /// both ways: the second time, it's nothing new.)
+    fn key(&mut self, key: &Key) -> bool {
         if !self.is_ready() {
             return false;
         }
         let is_at_work = self.at_work.is_some();
         // With AltGr, Windows makes up a Ctrl, which the sharer's does by itself.
-        if key.scanCode & 0x200 != 0 {
+        if key.scan & 0x200 != 0 {
             return is_at_work;
         }
-        let extended = key.flags.contains(LLKHF_EXTENDED);
-        let name = VIRTUAL_KEY(key.vkCode as u16);
-        let Some(usage) = usage(name, key.scanCode, extended) else {
+        let Some(usage) = usage(key.name, key.scan, key.extended) else {
             return is_at_work;
         };
         let now = Instant::now();
-        if key.flags.contains(LLKHF_UP) {
+        if key.up {
             self.down.remove(&usage);
             self.sender.press(Press::Key(usage), false, now);
             self.send();
@@ -596,40 +660,43 @@ fn pointer_at() -> Option<POINT> {
     Some(at)
 }
 
-/// Mice, as Windows has them.
+/// Mice and keyboards, as Windows has them.
 const MOUSE: RAWINPUTDEVICE = RAWINPUTDEVICE {
     usUsagePage: 1,
     usUsage: 2,
     dwFlags: RIDEV_INPUTSINK,
     hwndTarget: HWND(std::ptr::null_mut()),
 };
+const KEYBOARD: RAWINPUTDEVICE = RAWINPUTDEVICE {
+    usUsage: 6,
+    ..MOUSE
+};
 
-/// Follows the mouse's own motion, however the pointer moves: for games that take the mouse. The
-/// pointer stays where it is.
-struct Motion {
+/// Hears what all mice or all keyboards do, until it's dropped: then whoever in this app heard of
+/// them before does again. (An app has one that does, of each kind.)
+struct Listening {
+    /// One of this thread's, which only hears of that.
     window: HWND,
-    /// Who followed it before: an app has one that does.
+    kind: RAWINPUTDEVICE,
     before: Option<RAWINPUTDEVICE>,
-    kept_at: RECT,
 }
 
-impl Motion {
-    fn start() -> Result<Self> {
+impl Listening {
+    fn start(kind: RAWINPUTDEVICE) -> Result<Self> {
         static CLASS: OnceLock<u16> = OnceLock::new();
-        let at = pointer_at().unwrap_or_default();
-        unsafe {
+        let window = unsafe {
             let module = GetModuleHandleW(None)?;
             CLASS.get_or_init(|| {
                 RegisterClassW(&WNDCLASSW {
-                    lpfnWndProc: Some(on_motion),
+                    lpfnWndProc: Some(on_input),
                     hInstance: module.into(),
-                    lpszClassName: w!("koeyo motion"),
+                    lpszClassName: w!("koeyo input"),
                     ..Default::default()
                 })
             });
-            let window = CreateWindowExW(
+            CreateWindowExW(
                 WINDOW_EX_STYLE(0),
-                w!("koeyo motion"),
+                w!("koeyo input"),
                 None,
                 WINDOW_STYLE(0),
                 0,
@@ -640,58 +707,88 @@ impl Motion {
                 None,
                 Some(module.into()),
                 None,
-            )?;
-            let motion = Self {
-                window,
-                before: follower(),
-                kept_at: RECT {
-                    left: at.x,
-                    top: at.y,
-                    right: at.x + 1,
-                    bottom: at.y + 1,
-                },
-            };
-            follow(RAWINPUTDEVICE {
-                hwndTarget: window,
-                ..MOUSE
-            })?;
-            Ok(motion)
-        }
+            )?
+        };
+        let listening = Self {
+            window,
+            kind,
+            before: registered(kind),
+        };
+        listening.listen(false)?;
+        Ok(listening)
+    }
+
+    /// Hears of it from now on, and whether the app's windows also do: they don't, if `alone`,
+    /// and then neither do other apps' shortcuts, if it's keyboards.
+    fn listen(&self, alone: bool) -> windows::core::Result<()> {
+        let keyboards = self.kind.usUsage == KEYBOARD.usUsage;
+        let alone = match (alone, keyboards) {
+            (false, _) => RAWINPUTDEVICE_FLAGS(0),
+            (true, false) => RIDEV_NOLEGACY,
+            (true, true) => RIDEV_NOLEGACY | RIDEV_NOHOTKEYS,
+        };
+        register(RAWINPUTDEVICE {
+            dwFlags: self.kind.dwFlags | alone,
+            hwndTarget: self.window,
+            ..self.kind
+        })
     }
 }
 
-impl Drop for Motion {
+impl Drop for Listening {
     fn drop(&mut self) {
         let nobody = RAWINPUTDEVICE {
             dwFlags: RIDEV_REMOVE,
-            ..MOUSE
+            ..self.kind
         };
-        let _ = follow(nobody);
+        let _ = register(nobody);
         if let Some(before) = self.before {
-            let _ = follow(before);
+            let _ = register(before);
         }
         let _ = unsafe { DestroyWindow(self.window) };
     }
 }
 
-fn follow(how: RAWINPUTDEVICE) -> windows::core::Result<()> {
+fn register(how: RAWINPUTDEVICE) -> windows::core::Result<()> {
     unsafe { RegisterRawInputDevices(&[how], size_of::<RAWINPUTDEVICE>() as u32) }
 }
 
-/// Who follows the mouse's motion in this app now.
-fn follower() -> Option<RAWINPUTDEVICE> {
+/// Who in this app hears of what devices of this kind do now.
+fn registered(kind: RAWINPUTDEVICE) -> Option<RAWINPUTDEVICE> {
     let mut all = [RAWINPUTDEVICE::default(); 16];
     let mut room = all.len() as u32;
     let size = size_of::<RAWINPUTDEVICE>() as u32;
     let count = unsafe { GetRegisteredRawInputDevices(Some(all.as_mut_ptr()), &mut room, size) };
     let there = all.get(..count as usize)?;
-    let is_mouse = |device: &&RAWINPUTDEVICE| {
-        (device.usUsagePage, device.usUsage) == (MOUSE.usUsagePage, MOUSE.usUsage)
+    let is_it = |device: &&RAWINPUTDEVICE| {
+        (device.usUsagePage, device.usUsage) == (kind.usUsagePage, kind.usUsage)
     };
-    there.iter().find(is_mouse).copied()
+    there.iter().find(is_it).copied()
 }
 
-extern "system" fn on_motion(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+/// Follows the mouse's own motion, however the pointer moves: for games that take the mouse. The
+/// pointer stays where it is.
+struct Motion {
+    _listening: Listening,
+    kept_at: RECT,
+}
+
+impl Motion {
+    fn start() -> Result<Self> {
+        let at = pointer_at().unwrap_or_default();
+        Ok(Self {
+            _listening: Listening::start(MOUSE)?,
+            kept_at: RECT {
+                left: at.x,
+                top: at.y,
+                right: at.x + 1,
+                bottom: at.y + 1,
+            },
+        })
+    }
+}
+
+extern "system" fn on_input(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if message == WM_INPUT {
         let mut input = RAWINPUT::default();
         let mut size = size_of::<RAWINPUT>() as u32;
@@ -710,6 +807,14 @@ extern "system" fn on_motion(window: HWND, message: u32, w: WPARAM, l: LPARAM) -
             {
                 with(|hands| hands.moved(mouse.lLastX, mouse.lLastY));
             }
+        } else if got != u32::MAX && input.header.dwType == RIM_TYPEKEYBOARD.0 {
+            // SAFETY: that's what it is, for keyboards.
+            let keyboard = unsafe { input.data.keyboard };
+            if keyboard.ExtraInformation as usize != MARK
+                && let Some(key) = Key::raw(&keyboard)
+            {
+                with(|hands| hands.key(&key));
+            }
         }
     }
     unsafe { DefWindowProcW(window, message, w, l) }
@@ -724,6 +829,9 @@ mod tests {
         input::{Action, InputReceiver},
     };
     use std::sync::Mutex;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        VK_CONTROL, VK_PAUSE, VK_RCONTROL, VK_RSHIFT, VK_SHIFT,
+    };
 
     #[derive(Default)]
     struct Kept(Mutex<Vec<Bytes>>);
@@ -776,19 +884,78 @@ mod tests {
             look: Look::Pictured,
             at: (0, 0),
             newest: None,
-            // (Nothing here is hooked: these tests don't pump what Windows would call.)
+            // (Nothing here is hooked or heard: these tests don't pump what Windows would call.)
             keyboard: None,
+            typing: None,
             hooked: None,
         };
         (hands, surface)
     }
 
-    fn key(scan: u32, up: bool) -> KBDLLHOOKSTRUCT {
-        KBDLLHOOKSTRUCT {
+    fn key(scan: u32, up: bool) -> Key {
+        Key::hooked(&KBDLLHOOKSTRUCT {
             scanCode: scan,
             flags: KBDLLHOOKSTRUCT_FLAGS(if up { LLKHF_UP.0 } else { 0 }),
             ..Default::default()
-        }
+        })
+    }
+
+    #[test]
+    fn keys_can_be_kept_from_the_app() {
+        let typing = Listening::start(KEYBOARD).unwrap();
+        let flags = || registered(KEYBOARD).map(|it| (it.dwFlags, it.hwndTarget));
+        assert_eq!(flags(), Some((RIDEV_INPUTSINK, typing.window)));
+        typing.listen(true).unwrap();
+        let alone = RIDEV_INPUTSINK | RIDEV_NOLEGACY | RIDEV_NOHOTKEYS;
+        assert_eq!(flags(), Some((alone, typing.window)));
+        typing.listen(false).unwrap();
+        assert_eq!(flags(), Some((RIDEV_INPUTSINK, typing.window)));
+        drop(typing);
+        assert_eq!(flags(), None);
+    }
+
+    #[test]
+    fn keys_are_the_same_either_way() {
+        let hooked = |name: VIRTUAL_KEY, scan, flags| {
+            Key::hooked(&KBDLLHOOKSTRUCT {
+                vkCode: name.0.into(),
+                scanCode: scan,
+                flags: KBDLLHOOKSTRUCT_FLAGS(flags),
+                ..Default::default()
+            })
+        };
+        let raw = |name: VIRTUAL_KEY, scan, flags: u32| {
+            Key::raw(&RAWKEYBOARD {
+                MakeCode: scan,
+                Flags: flags as u16,
+                VKey: name.0,
+                ..Default::default()
+            })
+        };
+        // What it means, and whether it's released.
+        let meant = |key: Key| (usage(key.name, key.scan, key.extended), key.up);
+        let a = VIRTUAL_KEY(u16::from(b'A'));
+        assert_eq!(raw(a, 0x1e, 0), Some(hooked(a, 0x1e, 0)));
+        // The right Ctrl and Shift, released: raw input doesn't say which they are by name, nor
+        // that the Shift is extended.
+        let up = LLKHF_UP.0 | LLKHF_EXTENDED.0;
+        let right = meant(hooked(VK_RCONTROL, 0x1d, up));
+        assert_eq!(right, (Some(RIGHT_CONTROL), true));
+        let raw_right = raw(VK_CONTROL, 0x1d, RI_KEY_BREAK | RI_KEY_E0);
+        assert_eq!(raw_right.map(meant), Some(right));
+        let right = meant(hooked(VK_RSHIFT, 0x36, up));
+        assert_eq!(right, (Some(RIGHT_SHIFT), true));
+        assert_eq!(raw(VK_SHIFT, 0x36, RI_KEY_BREAK).map(meant), Some(right));
+        // Too much at once.
+        assert_eq!(raw(a, NO_KEY, 0), None);
+        // Pause is two, of which the first counts, as the one the hook hears.
+        let pause = raw(VK_PAUSE, 0x1d, RI_KEY_E1).unwrap();
+        let hooked_pause = meant(hooked(VK_PAUSE, 0x45, 0));
+        assert!(hooked_pause.0.is_some());
+        assert_eq!(meant(pause), hooked_pause);
+        assert_eq!(raw(VIRTUAL_KEY(NO_KEY), 0x45, 0), None);
+        // Print Screen comes after a made-up Shift.
+        assert_eq!(raw(VIRTUAL_KEY(NO_KEY), 0x2a, RI_KEY_E0), None);
     }
 
     #[test]

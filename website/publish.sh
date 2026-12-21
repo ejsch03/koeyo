@@ -53,8 +53,15 @@ if [ "${1:-}" != --dry-run ]; then
     fi
 fi
 
-# Builds are numbered by when they were made: a newer one is an update.
+# Builds are numbered by when they were made: a newer one is an update. It's numbered after the
+# newest one all the same, which may have been made while a clock was ahead (0.2.5's was, by five
+# hours): otherwise those who have that one would never get this one.
 KOEYO_BUILD=$(date +%s)
+newest=$(curl -sfL "https://github.com/$repo/releases/latest/download/update.json" |
+    sed -n 's/.*"build": *\([0-9]*\).*/\1/p' || true)
+if [ -n "$newest" ] && [ "$KOEYO_BUILD" -le "$newest" ]; then
+    KOEYO_BUILD=$((newest + 1))
+fi
 export KOEYO_BUILD
 
 # The client mustn't need a runtime that not everyone has installed, nor tell where it was built.
