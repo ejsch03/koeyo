@@ -34,8 +34,10 @@ export global Prefs {
         self.asked += 1;
     }
     public function draw-soon() { self.draw-in(1ms); }
-    // Once the window rests: it's pulled, or its colors are changing.
+    // Once it rests: the window's size, or the theme's intensity.
     public function draw-later() { self.draw-in(150ms); }
+    // The theme changed.
+    callback recolored();
 
     // While the user's picture is being made ready.
     in property <bool> picture-busy;
@@ -206,7 +208,7 @@ component Switch inherits Rectangle {
             background: root.on ? (touch.has-hover ? Theme.accent.brighter(8%) : Theme.accent) : (touch.has-hover ? Theme.raised.brighter(20%) : Theme.raised);
             border-width: focus.has-focus ? 2px : root.on ? 0px : 1px;
             border-color: focus.has-focus ? Theme.text : Theme.faint.with-alpha(60%);
-            animate background { duration: 90ms; }
+            animate background { duration: Theme.fade; }
             Rectangle {
                 x: root.on ? parent.width - self.width - 4px : 4px;
                 width: 14px;
@@ -888,7 +890,7 @@ export component SettingsPage inherits Rectangle {
     changed width => { Prefs.draw-later(); }
     changed height => { Prefs.draw-later(); }
     private property <color> look: Theme.base.mix(Theme.accent, 50%).mix(Theme.text, 50%);
-    changed look => { Prefs.draw-later(); }
+    changed look => { Prefs.recolored(); }
 
     init => { keys.focus(); }
 

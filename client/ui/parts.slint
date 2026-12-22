@@ -28,6 +28,9 @@ export global Theme {
     out property <color> inset: light ? panel.darker(3%) : panel.darker(18%);
     // Shadows, darker on dark themes.
     out property <color> shadow: light ? #00000030 : #00000070;
+    // How long colors take to change. (The theme's all change at once.)
+    in property <bool> changing;
+    out property <duration> fade: changing ? 0ms : 90ms;
 }
 
 // The hint that shows under what the pointer rests on, a moment after.
@@ -121,7 +124,7 @@ export component PrimaryButton inherits Rectangle {
     height: 42px;
     border-radius: 9px;
     background: !enabled ? Theme.raised : touch.pressed ? Theme.accent.darker(15%) : touch.has-hover ? Theme.accent.brighter(8%) : Theme.accent;
-    animate background { duration: 90ms; }
+    animate background { duration: Theme.fade; }
     border-width: focus.has-focus ? 2px : 0px;
     border-color: Theme.text;
     accessible-role: button;
@@ -336,7 +339,7 @@ export component IconToggle inherits Rectangle {
     border-width: focus.has-focus ? 1px : 0px;
     border-color: Theme.accent;
     background: off ? Theme.danger.with-alpha(touch.has-hover ? 24% : 16%) : touch.has-hover ? Theme.raised : transparent;
-    animate background { duration: 90ms; }
+    animate background { duration: Theme.fade; }
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { root.clicked(); }
@@ -493,7 +496,7 @@ export component Avatar inherits Rectangle {
         border-radius: root.corner;
         border-width: 2px;
         border-color: root.ring;
-        animate border-color { duration: 80ms; }
+        animate border-color { duration: Theme.fade; }
     }
 }
 

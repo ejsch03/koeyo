@@ -1,7 +1,8 @@
 //! How the app looks: koeyo's own colors, one of the themes that Squint has, or a very dark one.
 
 use crate::{AppWindow, Hub, LookRow, Theme};
-use slint::{Color, ComponentHandle, ModelRc, VecModel};
+use slint::{Color, ComponentHandle, ModelRc, Timer, VecModel};
+use std::time::Duration;
 #[cfg(windows)]
 use windows::Win32::{
     Foundation::COLORREF,
@@ -9,6 +10,9 @@ use windows::Win32::{
         DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
     },
 };
+
+/// By then, the window is drawn in the colors of another theme.
+const DRAWN: Duration = Duration::from_millis(50);
 
 #[derive(Clone)]
 pub struct Look {
@@ -367,6 +371,14 @@ pub fn apply(window: &AppWindow, look: &Look, percent: u32) {
     window.global::<Hub>().set_intensity(percent as i32);
     let look = &look.at(percent);
     let theme = window.global::<Theme>();
+    // All of it changes at once: what fades when it's hovered doesn't now.
+    theme.set_changing(true);
+    let weak = window.as_weak();
+    Timer::single_shot(DRAWN, move || {
+        if let Some(window) = weak.upgrade() {
+            window.global::<Theme>().set_changing(false);
+        }
+    });
     theme.set_base(color(look.base));
     theme.set_panel(color(look.panel));
     theme.set_raised(color(look.raised));

@@ -2358,6 +2358,7 @@ impl App {
                         self.end_edit();
                     }
                     self.refresh();
+                    window.invoke_follow_shorter();
                 }
                 if called {
                     self.show_places();

@@ -822,7 +822,7 @@ component QuickReaction inherits Rectangle {
     horizontal-stretch: 1;
     border-radius: 9px;
     background: touch.has-hover ? Theme.accent.with-alpha(24%) : Theme.raised.with-alpha(70%);
-    animate background { duration: 90ms; }
+    animate background { duration: Theme.fade; }
     accessible-role: button;
     accessible-label: "React with " + root.emoji;
     accessible-action-default => { root.clicked(); }

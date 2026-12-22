@@ -3,7 +3,7 @@ import { About, PersonPanel, PersonRow, PersonSize } from "person.slint";
 import { Lending, LiveBadge, Picker, SharingNote, SourceRow, StreamView, ViewerRow } from "screens.slint";
 import { Theme, Tips, TipBubble, Avatar, BotBadge, Divider, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, Scale, SmallButton, Tip } from "parts.slint";
 import { Talk, Named, Emoji, MessageRow, CommandRow, Composer, DropPlace, MessageItem, PictureViewer, Viewer } from "chat.slint";
-import { Places, PlaceItem, PlaceRow, MemberRow } from "places.slint";
+import { Places, PlaceItem, PlacesGround, PlaceRow, MemberRow } from "places.slint";
 import { Crowd, CrowdList, CrowdRow } from "crowd.slint";
 import { Tunes, TunesPanel, TuneRow, NowPlayingCard, FloatingTunes } from "tunes.slint";
 import { Hub, Ask, AskDialog, BanRow, LookRow, ServerPanel, Updates } from "hub.slint";
@@ -267,6 +267,10 @@ component Chat inherits Rectangle {
     private property <bool> following: true;
     // For a moment after the newest was shown, rows that get their size don't move it away.
     private property <bool> settling;
+    // Until the list knows how long it is without a message that's gone.
+    private property <bool> shortened;
+    // What the newest message has below it, and rows that get their size may be off by that.
+    private property <length> footroom: 12px;
 
     public function show-newest() {
         following = true;
@@ -277,6 +281,10 @@ component Chat inherits Rectangle {
     }
     public function follow() {
         if (following) { show-newest(); }
+    }
+    // A message is gone. If that leaves nothing further down, the user is at the end now.
+    public function follow-shorter() {
+        if (following) { show-newest(); } else { shortened = true; }
     }
     // The user did something that makes the channel longer: they're to see its end once it's
     // there, wherever they are now.
@@ -396,9 +404,15 @@ component Chat inherits Rectangle {
                     content-height: max(places.preferred-height, self.height);
                     // (A drag with the mouse moves a channel; the wheel scrolls.)
                     mouse-drag-pan-enabled: false;
+                    PlacesGround {
+                        width: parent.width;
+                        height: max(places.preferred-height, parent.height);
+                    }
                     places := VerticalLayout {
                         alignment: start;
                         padding: 8px;
+                        // (There's always some of the ground to right-click.)
+                        padding-bottom: Places.admin ? 36px : 8px;
                         spacing: 2px;
                         for place[index] in Places.rows: PlaceItem {
                             place: place;
@@ -408,15 +422,6 @@ component Chat inherits Rectangle {
                                 root.beside = true;
                                 root.pick(place.id);
                                 root.focus-text();
-                            }
-                        }
-                        if Places.admin: HorizontalLayout {
-                            padding-top: 10px;
-                            alignment: start;
-                            LinkButton {
-                                text: "+ Add a category";
-                                tip: "Group channels under a new heading";
-                                clicked => { Places.add-category(); }
                             }
                         }
                     }
@@ -679,6 +684,7 @@ component Chat inherits Rectangle {
                                 // back at the bottom.
                                 root.following = self.content-y + self.content-height <= self.visible-height + 4px;
                                 if (!root.following) { root.settling = false; }
+                                root.shortened = false;
                                 // Early enough that the user doesn't have to wait at the top.
                                 if (root.more && -self.content-y < self.visible-height) { root.load-older(); }
                             }
@@ -687,7 +693,7 @@ component Chat inherits Rectangle {
                                 // (The oldest can be seen below what floats over them.)
                                 headroom: i == 0 && !root.more && root.player-there ? player.faded : 0px;
                                 // (The newest keeps some distance from the text box.)
-                                footroom: i == root.messages.length - 1 ? 12px : 0px;
+                                footroom: i == root.messages.length - 1 ? root.footroom : 0px;
                                 // (Beside the author's picture, and not quite to the edge.)
                                 room: max(100px, list.width - 100px);
                                 above: list.absolute-position.y + (root.player-there ? player.covered : 0px);
@@ -703,7 +709,12 @@ component Chat inherits Rectangle {
                         changed room => { root.follow(); }
                         changed across => { root.follow(); }
                         changed content => {
-                            if (root.settling) { root.show-newest(); }
+                            if (root.settling) {
+                                root.show-newest();
+                            } else if (root.shortened) {
+                                root.shortened = false;
+                                if (list.content-y + list.content-height <= list.visible-height + root.footroom + 4px) { root.show-newest(); }
+                            }
                         }
                         if root.messages.length == 0: VerticalLayout {
                             padding-top: root.player-there ? player.covered : 0px;
@@ -1061,6 +1072,7 @@ export component AppWindow inherits Window {
 
     public function show-newest() { chat.show-newest(); }
     public function follow() { chat.follow(); }
+    public function follow-shorter() { chat.follow-shorter(); }
     public function follow-next() { chat.follow-next(); }
     public function keep-place(added: int) { chat.keep-place(added); }
     public function focus-text() { chat.focus-text(); }

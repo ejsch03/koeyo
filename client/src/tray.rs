@@ -115,7 +115,11 @@ mod imp {
     };
 
     /// What there is in Windows while a koeyo is hidden, for another to tell it to show itself.
-    const SHOW: PCWSTR = w!("Local\\koeyo, show yourself");
+    /// (Tests leave alone the one that's used on this computer.)
+    const SHOW: PCWSTR = match cfg!(test) {
+        true => w!("Local\\koeyo in a test, show yourself"),
+        false => w!("Local\\koeyo, show yourself"),
+    };
 
     /// How long nobody sees the window at most while it waits to be drawn.
     const DRAWN: Duration = Duration::from_millis(400);
@@ -236,7 +240,7 @@ mod imp {
         #[test]
         fn another_one_is_told() {
             let told = Rc::new(RefCell::new(0));
-            assert!(!show_hidden(), "a koeyo is hidden on this computer");
+            assert!(!show_hidden(), "another test is at it");
             let counts = told.clone();
             let hidden = Hidden::new(move || *counts.borrow_mut() += 1).unwrap();
             assert!(show_hidden());
@@ -271,7 +275,11 @@ mod imp {
             path.push("app");
             path.push(app);
         }
-        Some(path.join("koeyo-show"))
+        // (Tests leave alone the one that's used on this computer.)
+        Some(path.join(match cfg!(test) {
+            true => "koeyo-test-show",
+            false => "koeyo-show",
+        }))
     }
 
     /// Shows the koeyo that's hidden, if there is one: whoever starts it again means that one.
@@ -377,7 +385,7 @@ mod imp {
 
         #[test]
         fn another_one_is_told() {
-            assert!(!show_hidden(), "a koeyo is hidden on this computer");
+            assert!(!show_hidden(), "another test is at it");
             let address = address().unwrap();
             let listener = UnixListener::bind(&address).unwrap();
             listener.set_nonblocking(true).unwrap();

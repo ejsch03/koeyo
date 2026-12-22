@@ -64,8 +64,8 @@ that a shared screen doesn't give them away.
 The server's owner is the account named in `KOEYO_OWNER`, which they make like anyone else.
 They name the server, give it and the music bot their pictures (click the server's name), rename
 the bot (there, or by clicking it), make others admins, and kick or ban them (click someone).
-Admins add, rename and remove categories and channels (right-click one, or "Add a category" under
-them), arrange them (drag one where it should be, into another category too), delete any message,
+Admins add, rename and remove categories and channels (right-click one, or the empty space below
+them to add a category), arrange them (drag one where it should be, into another category too), delete any message,
 disconnect anyone from voice, the bot too, and log the bot in to Spotify. The list on the right
 shows who's what, the bots last.
 

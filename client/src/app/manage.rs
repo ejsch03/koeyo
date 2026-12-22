@@ -14,7 +14,7 @@ use crate::{
     theme::{self, LOOKS},
 };
 use koeyo_common::proto::*;
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
 
 /// What the question in the middle of the window is for.
@@ -166,6 +166,14 @@ impl App {
             Ok(message) => {
                 self.asked = None;
                 ask.set_shown(false);
+                // Who deletes the newest message goes on from the one before.
+                if let ToServer::Delete(id) = message
+                    && let Some(chat) = &self.chat
+                    && let Some(newest) = chat.message_rows.iter().last()
+                    && newest.id == id.0 as i32
+                {
+                    window.invoke_follow_next();
+                }
                 self.tell(message);
             }
         }

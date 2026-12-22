@@ -12,11 +12,21 @@ use crate::{
 };
 use koeyo_common::proto::*;
 use slint::ComponentHandle;
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use tracing::warn;
 
 /// How long the settings wait for a picture of what's watched, in milliseconds.
 const PATIENCE: i64 = 150;
+
+/// While the theme's intensity is pulled, its changes are no further apart than this.
+const PULLED: Duration = Duration::from_millis(200);
+
+/// What's behind the settings follows that all the while, unless drawing it takes longer.
+const SMOOTH: Duration = Duration::from_millis(60);
 
 pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let prefs = window.global::<Prefs>();
@@ -30,8 +40,26 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     prefs.on_draw_backdrop(move || {
         let app = on.borrow();
         let (window, watched) = (app.window(), app.stage.looked());
-        drop(app);
+        drop(app); // for what drawing the window calls
         backdrop::show(&window, watched.as_ref());
+    });
+    // At once, for the theme to change everywhere at the same time.
+    let (weak, last) = (window.as_weak(), Cell::new(None::<(Instant, Duration)>));
+    prefs.on_recolored(move || {
+        let window = weak.unwrap();
+        let prefs = window.global::<Prefs>();
+        let began = Instant::now();
+        let took = match last.get() {
+            Some((at, took)) if took > SMOOTH && began.duration_since(at) < PULLED => {
+                prefs.invoke_draw_later();
+                took
+            }
+            _ => {
+                prefs.invoke_draw_backdrop();
+                began.elapsed()
+            }
+        };
+        last.set(Some((Instant::now(), took)));
     });
     let on = app.clone();
     prefs.on_choose_picture(move || files::choose_picture(on.clone(), Whose::Mine));

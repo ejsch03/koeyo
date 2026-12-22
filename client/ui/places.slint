@@ -183,6 +183,38 @@ component MemberItem inherits Rectangle {
     }
 }
 
+component AddCategory inherits MenuLine {
+    text: "Add a category";
+    icon: Icons.plus;
+}
+
+// Behind the channels, where there are none: admins right-click it.
+export component PlacesGround inherits TouchArea {
+    private property <length> menu-x;
+    private property <length> menu-y;
+
+    enabled: Places.admin;
+    pointer-event(event) => {
+        if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+            root.menu-x = self.mouse-x;
+            root.menu-y = self.mouse-y;
+            menu.show();
+        }
+    }
+    menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 230px;
+        close-policy: close-on-click-outside;
+        Sheet {
+            VerticalLayout {
+                padding: 6px;
+                AddCategory { clicked => { Places.add-category(); menu.close(); } }
+            }
+        }
+    }
+}
+
 // What can be done with a channel, or by admins with a category.
 // (Each of its lines does what it does before it closes it: closed, it forgets its place.)
 component PlaceMenu inherits PopupWindow {
@@ -204,6 +236,7 @@ component PlaceMenu inherits PopupWindow {
                 icon: Icons.speaker;
                 clicked => { Places.add-channel(root.place.id, true); root.close(); }
             }
+            if root.place.kind == 0: AddCategory { clicked => { Places.add-category(); root.close(); } }
             if root.place.kind != 0: MenuLine {
                 text: root.place.muted ? "Unmute channel" : "Mute channel";
                 icon: Icons.bell;
@@ -351,7 +384,7 @@ export component PlaceItem inherits VerticalLayout {
         height: 34px;
         border-radius: 7px;
         background: root.place.current ? Theme.raised : text-touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
-        animate background { duration: 90ms; }
+        animate background { duration: Theme.fade; }
         accessible-role: tab;
         accessible-label: root.place.name + (root.place.calls == 1 ? ", 1 message mentions you" : root.place.calls > 1 ? ", " + root.place.calls + " messages mention you" : root.place.unread ? ", new messages" : "") + (root.place.muted ? ", muted" : "");
         accessible-item-selected: root.place.current;
@@ -420,7 +453,7 @@ export component PlaceItem inherits VerticalLayout {
         height: 34px;
         border-radius: 7px;
         background: voice-touch.has-hover && !root.place.here ? Theme.raised.with-alpha(50%) : transparent;
-        animate background { duration: 90ms; }
+        animate background { duration: Theme.fade; }
         accessible-role: button;
         accessible-label: (root.place.here ? "In voice channel " : "Join voice channel ") + root.place.name;
         accessible-action-default => { Places.join(root.place.id); }
