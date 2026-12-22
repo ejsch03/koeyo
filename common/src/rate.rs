@@ -134,6 +134,9 @@ const DRAIN_MARGIN_US: u32 = 1_000;
 /// After congestion the bitrate settles at this share of the video that got through.
 const BACKOFF: f64 = 0.85;
 
+/// What's queued by then drains in about this long: it's how late pictures are until it did.
+const DRAINS_IN_US: f64 = 300_000.0;
+
 /// How long a lower bitrate gets to take effect before it's lowered again, on top of
 /// the queueing delay: packets already queued arrive late regardless.
 const HOLD_US: u64 = 200_000;
@@ -153,10 +156,14 @@ const APP_LIMITED: f64 = 0.5;
 
 /// Packet loss above this counts as congestion too: some links drop packets instead of
 /// queueing them. Less is left to error correction.
-const LOSS_CONGESTION: f32 = 0.10;
+const LOSS_CONGESTION: f64 = 0.10;
 
 /// Packet loss above this keeps the bitrate from rising.
-const LOSS_HOLD: f32 = 0.02;
+const LOSS_HOLD: f64 = 0.02;
+
+/// What one report says of losses counts for this share: with a low bitrate, it's about so few
+/// packets that one of them looks like many.
+const LOSS_WEIGHT: f64 = 0.1;
 
 /// While the network's capacity is unknown, the bitrate rises by this share of itself
 /// per second.
@@ -165,12 +172,17 @@ const GROWTH: f64 = 0.15;
 /// Before it's known to be too much for the first time, it doubles every second.
 const FIRST_GROWTH: f64 = 1.0;
 
-/// Near the capacity measured at the last congestion, the bitrate rises by this share
-/// of that capacity per second instead, to approach it gently.
-const PROBE: f64 = 0.05;
+/// Once the queue of a congestion drained, the bitrate is near the capacity measured then after
+/// so many seconds. It gets there fast, stays for longest, and then rises faster and faster, for
+/// as long as that isn't too much: the network may carry more by now.
+const BACK_AFTER: f64 = 2.0;
 
-/// The bitrate counts as near the last capacity below this multiple of it.
-const NEAR: f64 = 1.1;
+/// That's this share of it. Any nearer, and pictures that are larger than others wait for each
+/// other.
+const NEAR: f64 = 0.95;
+
+/// However fast it rises then, it's by no more than this share of itself per second.
+const MOST_GROWTH: f64 = 0.6;
 
 /// Report intervals longer than this (no video for a while) count as this long.
 const MAX_STEP_US: u64 = 500_000;
@@ -204,8 +216,10 @@ pub struct RateControl {
     queue_us: u32,
     /// The share of video in what was last sent.
     video_share: f64,
-    /// The last loss report was over [`LOSS_HOLD`].
-    lossy: bool,
+    /// For how many seconds the bitrate has been rising since then.
+    rising: f64,
+    /// The share of packets that gets lost, lately.
+    loss: f64,
     /// No bitrate was too much so far.
     starting: bool,
     /// The latest reports, covering [`WINDOW_US`].
@@ -240,7 +254,8 @@ impl RateControl {
             updated: None,
             queue_us: 0,
             video_share: 0.9,
-            lossy: false,
+            rising: 0.0,
+            loss: 0.0,
             starting: true,
             samples: VecDeque::new(),
         }
@@ -276,9 +291,17 @@ impl RateControl {
 
     /// Handles a packet loss report, at `now_us`.
     pub fn loss(&mut self, now_us: u64, loss: f32) {
-        self.lossy = loss > LOSS_HOLD;
-        if loss > LOSS_CONGESTION && now_us >= self.hold_until {
-            self.lower(now_us, self.target * (1.0 - 0.5 * f64::from(loss)));
+        // (A viewer may say anything.)
+        let loss = if loss.is_nan() {
+            0.0
+        } else {
+            f64::from(loss.clamp(0.0, 1.0))
+        };
+        self.loss += (loss - self.loss) * LOSS_WEIGHT;
+        if self.loss > LOSS_CONGESTION && now_us >= self.hold_until {
+            self.lower(now_us, self.target * (1.0 - 0.5 * self.loss));
+            // What it carried when there was a queue says nothing about this.
+            self.capacity = None;
         }
     }
 
@@ -315,7 +338,7 @@ impl RateControl {
                 self.target = self.target.max(settle.min(self.max));
             }
             // At first, nobody knows whether it's lost for being too much.
-            if !self.lossy || self.starting {
+            if !self.is_lossy() || self.starting {
                 self.raise(elapsed);
             }
             return;
@@ -345,8 +368,8 @@ impl RateControl {
             false => arrived(needed).max(arrived(usize::MAX)),
         } * self.video_share;
         self.capacity = Some(capacity);
-        // Low enough to drain the queue within about a second, then settle higher.
-        let drain = (BACKOFF - f64::from(report.queue_us) / 1e6).max(0.5);
+        // Low enough to drain the queue soon, then settle higher.
+        let drain = (BACKOFF - f64::from(report.queue_us) / DRAINS_IN_US).max(0.4);
         self.lower(now_us, drain * capacity);
         self.settle = Some(BACKOFF * capacity);
         self.hold_until += u64::from(report.queue_us);
@@ -416,9 +439,14 @@ impl RateControl {
         received < SATURATED * sent
     }
 
+    fn is_lossy(&self) -> bool {
+        self.loss > LOSS_HOLD
+    }
+
     fn lower(&mut self, now_us: u64, to: f64) {
         self.target = to.min(self.target).max(self.min);
         self.starting = false;
+        self.rising = 0.0;
         self.hold_until = now_us + HOLD_US;
     }
 
@@ -430,13 +458,22 @@ impl RateControl {
             return;
         }
         let secs = elapsed_us as f64 / 1e6;
-        let step = match self.capacity {
-            Some(capacity) if self.target < capacity * NEAR => PROBE * capacity * secs,
-            _ if self.starting && !self.lossy => FIRST_GROWTH * self.target * secs,
-            _ => GROWTH * self.target * secs,
+        let growth = match self.capacity {
+            Some(capacity) => {
+                self.rising += secs;
+                let to = capacity * back(self.rising);
+                (to / self.target - 1.0).clamp(0.0, MOST_GROWTH * secs)
+            }
+            None if self.starting && !self.is_lossy() => FIRST_GROWTH * secs,
+            None => GROWTH * secs,
         };
-        self.target = (self.target + step).min(self.max);
+        self.target = (self.target * (1.0 + growth)).min(self.max);
     }
+}
+
+/// How many times the capacity the bitrate may be, after rising for so many `seconds`.
+fn back(seconds: f64) -> f64 {
+    NEAR + (NEAR - BACKOFF) * (seconds / BACK_AFTER - 1.0).powi(3)
 }
 
 #[cfg(test)]
@@ -742,8 +779,23 @@ mod tests {
         // The link is fast again: back up to the configured bitrate in seconds.
         link.saturate(100.0, 2000, queue);
         assert!(mbps(&link.rate) > low, "{:?}", link.rate);
-        link.saturate(100.0, 10_000, 0.0);
+        link.saturate(100.0, 6000, 0.0);
         assert_eq!(link.rate.bitrate(), 16_000_000);
+    }
+
+    #[test]
+    fn most_of_a_slow_link_is_used() {
+        // 10 Mbps for a minute, for a stream that would take 20.
+        let mut link = Link::new(20_000_000);
+        let mut queue = link.saturate(10.0, 5000, 0.0);
+        let (mut used, mut late) = (0.0, 0);
+        for _ in 0..1200 {
+            queue = link.saturate(10.0, 50, queue);
+            used += mbps(&link.rate) * 1.1 / 10.0 / 1200.0;
+            late += u32::from(queue > 30.0);
+        }
+        assert!(used > 0.9, "{used}");
+        assert!(late < 60, "{late} reports of a long queue");
     }
 
     #[test]
@@ -772,21 +824,43 @@ mod tests {
     #[test]
     fn heavy_loss_counts_as_congestion() {
         let mut rate = RateControl::new(20_000_000);
-        rate.loss(0, 0.2);
-        assert!((mbps(&rate) - 18.0).abs() < 0.01, "{rate:?}");
-        // Moderate loss is left to error correction, but the bitrate doesn't rise.
-        rate.loss(500 * MS, 0.05);
-        assert!((mbps(&rate) - 18.0).abs() < 0.01, "{rate:?}");
-        let report = Congestion {
-            queue_us: 0,
-            received_kbps: 18_000,
+        let mut now = 0;
+        let mut report = |rate: &mut RateControl, loss: f32, times: usize| {
+            for _ in 0..times {
+                now += INTERVAL.as_micros() as u64;
+                rate.loss(now, loss);
+                let report = Congestion {
+                    queue_us: 0,
+                    received_kbps: (mbps(rate) * 1100.0) as u32,
+                };
+                let sent = sent(mbps(rate));
+                rate.congestion(now, report, sent);
+            }
+            mbps(rate)
         };
-        rate.congestion(600 * MS, report, sent(18.0));
-        rate.congestion(700 * MS, report, sent(18.0));
-        assert!((mbps(&rate) - 18.0).abs() < 0.01, "{rate:?}");
-        rate.loss(1000 * MS, 0.0);
-        rate.congestion(1100 * MS, report, sent(18.0));
-        assert!(mbps(&rate) > 18.0, "{rate:?}");
+        // One in five, though not if that's only for a moment.
+        assert_eq!(report(&mut rate, 0.2, 3), 20.0);
+        let lowered = report(&mut rate, 0.2, 10);
+        assert!((13.0..19.0).contains(&lowered), "{lowered}");
+        // Moderate loss is left to error correction, but the bitrate doesn't rise.
+        report(&mut rate, 0.05, 40);
+        let now = mbps(&rate);
+        assert_eq!(report(&mut rate, 0.05, 20), now);
+        assert!(report(&mut rate, 0.0, 40) > now, "{rate:?}");
+        for nonsense in [f32::NAN, -1.0, f32::INFINITY] {
+            report(&mut rate, nonsense, 1);
+        }
+        assert!(report(&mut rate, 0.0, 200) > now, "{rate:?}");
+    }
+
+    #[test]
+    fn a_few_lost_packets_are_no_congestion() {
+        // Three packets between two reports, and one in thirty gets lost.
+        let mut rate = RateControl::new(2_000_000);
+        for i in 0..400 {
+            rate.loss(i * 50 * MS, if i % 10 == 9 { 1.0 / 3.0 } else { 0.0 });
+        }
+        assert_eq!(rate.bitrate(), 2_000_000);
     }
 
     #[test]

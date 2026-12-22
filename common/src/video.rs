@@ -19,7 +19,7 @@ use crate::{
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use reed_solomon_simd::{ReedSolomonDecoder, ReedSolomonEncoder};
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, mem};
+use std::{collections::VecDeque, iter, mem};
 
 /// The longest packet, as a datagram, that fits wherever QUIC works at all.
 pub const MAX_PACKET: usize = 1160;
@@ -507,13 +507,32 @@ fn fit(count: usize, recovery: usize, most: usize) -> usize {
 /// What's known of the packets that get lost on the way to a viewer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LossEstimate {
-    /// The share that gets lost. It rises at once, and falls slowly.
-    pub loss: f32,
-    /// Packets in a row that arrived, as far as reports tell.
-    clean: u64,
+    /// What the last few seconds' reports say, and those of the last second.
+    lately: Losses<200>,
+    now: Losses<20>,
     /// Packets sent since the last report that told of losses: the next one is about them, more
     /// or less.
     unjudged: u64,
+}
+
+/// What reports say, each weighing half as much once there were `HALF` more.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Losses<const HALF: u32> {
+    reports: f64,
+    sent: f64,
+    lost: f64,
+    /// Of what got lost between two reports, squared.
+    squares: f64,
+}
+
+impl<const HALF: u32> Losses<HALF> {
+    fn add(&mut self, sent: f64, lost: f64) {
+        let keep = (-1.0 / f64::from(HALF)).exp2();
+        self.reports = self.reports * keep + 1.0;
+        self.sent = self.sent * keep + sent;
+        self.lost = self.lost * keep + lost;
+        self.squares = self.squares * keep + lost * lost;
+    }
 }
 
 impl LossEstimate {
@@ -528,59 +547,109 @@ impl LossEstimate {
         let loss = if loss.is_nan() {
             0.0
         } else {
-            loss.clamp(0.0, 1.0)
+            f64::from(loss.clamp(0.0, 1.0))
         };
-        self.loss = match loss >= self.loss {
-            true => loss,
-            false => self.loss + (loss - self.loss) * 0.2,
+        let sent = mem::take(&mut self.unjudged).max(1) as f64;
+        // (There's no less than one, if any.)
+        let lost = if loss > 0.0 {
+            (loss * sent).max(1.0)
+        } else {
+            0.0
         };
-        let judged = mem::take(&mut self.unjudged);
-        self.clean = match loss > 0.0 {
-            true => 0,
-            false => self.clean.saturating_add(judged),
-        };
+        self.lately.add(sent, lost);
+        self.now.add(sent, lost);
     }
 
-    /// How many packets for recovery a picture of `count` packets needs: the fewest with which
-    /// less than one in a thousand can't be put together, but no more than half as many.
-    ///
-    /// That's one at least until the network has shown that it loses next to nothing.
+    /// The chance of a packet to get lost, as far as is known.
+    pub fn share(&self) -> f64 {
+        // As if half a packet of the first 500 got lost: until a network has shown what it does,
+        // it's neither the best nor a bad one.
+        let lately = (self.lately.lost + 0.5) / (self.lately.sent + 500.0);
+        // What gets lost once is no reason to think that it goes on like that.
+        let now = (self.now.lost - self.in_a_row()) / self.now.sent.max(1.0);
+        lately.max(now).min(0.5)
+    }
+
+    /// How many packets get lost in a row, on average. (Then what's lost between two reports
+    /// differs more than it would by chance.)
+    fn in_a_row(&self) -> f64 {
+        const MOST: f64 = 10.0;
+        /// As if there had been one time that so many did.
+        const AT_FIRST: f64 = 1.5;
+        let Losses {
+            reports,
+            lost,
+            squares,
+            ..
+        } = self.lately;
+        let squares = squares + AT_FIRST * (2.0 * AT_FIRST - 1.0);
+        let spread = squares / (lost + AT_FIRST) - lost / reports.max(1.0);
+        f64::midpoint(spread, 1.0).clamp(1.0, MOST)
+    }
+
+    /// How many packets for recovery a picture of `count` packets gets: as many as are worth it.
+    /// Each takes bytes that pictures could have, and makes it less likely that the picture has to
+    /// wait until something is sent again.
     pub fn recovery(&self, count: usize) -> usize {
-        /// The chance of losing a picture that's fine.
-        const FINE: f64 = 0.001;
-        let loss = f64::from(self.loss).min(0.5);
-        // If it were more than this, so many in a row would come less than once in 20 times.
-        let unproven = (3.0 / self.clean as f64).min(1.0);
-        if count == 0 || more_lost(count, 0, loss.max(unproven)) <= FINE {
+        /// Having to wait is as bad as so many pictures that take twice as much.
+        const WAITING: f64 = 15.0;
+        /// Small pictures take little however many go with them.
+        const SMALL: f64 = 10.0;
+        if count == 0 {
             return 0;
         }
-        let enough = |recovery| more_lost(count + recovery, recovery, loss) <= FINE;
-        let (mut least, mut most) = (1, (count / 2).max(1));
-        while least < most {
-            let middle = (least + most) / 2;
-            match enough(middle) {
-                true => most = middle,
-                false => least = middle + 1,
+        let each = 1.0 / (count as f64).max(SMALL);
+        let (loss, in_a_row) = (self.share(), self.in_a_row());
+        // (Those for recovery get lost too. Usually, there are twice as many as will be lost.)
+        let packets = count as f64 * (1.0 + 2.0 * loss);
+        let mut best = (0, f64::INFINITY);
+        let most = (count / 2).max(1);
+        for (recovery, waits) in more_lost(packets, loss, in_a_row)
+            .enumerate()
+            .take(most + 1)
+        {
+            let takes = recovery as f64 * each;
+            if takes >= best.1 {
+                break; // it only gets worse
+            }
+            let cost = takes + WAITING * waits;
+            if cost < best.1 {
+                best = (recovery, cost);
             }
         }
-        least
+        best.0
     }
 }
 
-/// The chance that more than `few` of `packets` get lost, if each does with a chance of `loss`.
-fn more_lost(packets: usize, few: usize, loss: f64) -> f64 {
-    if loss >= 1.0 {
-        return 1.0;
-    }
-    let kept = 1.0 - loss;
-    // The chances that exactly 0, 1, 2... do, each from the one before.
-    let mut exactly = kept.powi(packets as i32);
-    let mut up_to = exactly;
-    for i in 0..few.min(packets) {
-        exactly *= (packets - i) as f64 / (i + 1) as f64 * loss / kept;
+/// The chances that more than 0, 1, 2... of `packets` get lost, if each does with a chance of
+/// `loss`, and so many `in_a_row` on average.
+///
+/// So it begins as often as chance has it, and goes on as long: a Pólya-Aeppli distribution.
+fn more_lost(packets: f64, loss: f64, in_a_row: f64) -> impl Iterator<Item = f64> {
+    /// What chances are multiplied by while they're too small to be numbers.
+    const LARGE: f64 = 1e100;
+    // (It may have begun before the first of them.)
+    let begins = (packets + in_a_row - 1.0) * loss / in_a_row;
+    let goes_on = 1.0 - 1.0 / in_a_row;
+    // The chances that as many do as the last time, one less, and as many or less.
+    let (mut exactly, mut before, mut up_to) = (1.0, 0.0, 1.0);
+    let mut scale = -begins;
+    let mut lost = 0.0;
+    iter::from_fn(move || {
+        let more = 1.0 - up_to * f64::exp(scale);
+        let next = (begins * (1.0 - goes_on) + 2.0 * goes_on * lost) * exactly
+            - goes_on * goes_on * f64::max(lost - 1.0, 0.0) * before;
+        lost += 1.0;
+        (before, exactly) = (exactly, (next / lost).max(0.0));
         up_to += exactly;
-    }
-    (1.0 - up_to).max(0.0)
+        if exactly > LARGE {
+            for chance in [&mut before, &mut exactly, &mut up_to] {
+                *chance /= LARGE;
+            }
+            scale += LARGE.ln();
+        }
+        Some(more.max(0.0))
+    })
 }
 
 /// Pictures that can't be put together: the first and the last. Those between are as good as
@@ -609,7 +678,7 @@ pub struct Report {
 const FULL: u32 = 60_000;
 
 /// ...and no more than this share for other reasons.
-const MOST_WHILE_FULL: f32 = 0.02;
+const MOST_WHILE_FULL: f32 = 0.005;
 
 impl Report {
     /// The share of packets that get lost whatever is sent, which recovery is for. It would only

@@ -133,12 +133,14 @@ there hear a chime, and choose to watch. Nothing is captured while nobody does.
   its encryption as well, but not what makes up for losses) comes to 4.5 % of them.
 - **The server** passes packets on as they are. It keeps the last few, to send them again to
   those who miss one, which is faster than asking the one who shares (`server/src/stream.rs`).
-- **Lost packets** mostly don't need that: as many more as are likely to get lost are sent with
-  each picture, and any of them make up for any others (`common/src/video.rs`). Should a picture
-  be lost for good, the next one is made from an older one that did arrive, which takes no
-  keyframe.
-- **The bitrate** follows what each viewer's connection takes (`common/src/rate.rs`). When that's
-  too little, the pictures get smaller before they get blurry or fewer. A viewer whose connection
+- **Lost packets** mostly don't need that: a few more go with each picture, any of which make up
+  for any others (`common/src/video.rs`). How many weighs what they take against how often a
+  picture would have to wait, by how many packets get lost on the way to a viewer, and whether
+  they do so in a row: none where nothing gets lost. Should a picture be lost for good, the next
+  one is made from an older one that did arrive, which takes no keyframe.
+- **The bitrate** follows what each viewer's connection takes (`common/src/rate.rs`): when it was
+  too much, it's soon back at a little less than that, stays there, and then looks for more. When
+  that's too little, the pictures get smaller before they get blurry or fewer. A viewer whose connection
   takes less than others', or who wants a smaller picture, gets an encoding of their own
   (`screen/src/share`).
 - **Sound** is that of the window's app, or all there is except koeyo's (`screen/src/sound.rs`),

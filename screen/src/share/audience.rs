@@ -236,7 +236,8 @@ impl Audience {
     pub fn sound_loss(&self) -> f32 {
         let viewers = self.viewers();
         let heard = viewers.iter().filter(|viewer| viewer.wishes.sound);
-        heard.map(|viewer| viewer.loss.loss).fold(0.0, f32::max)
+        let losses = heard.map(|viewer| viewer.loss.share());
+        losses.fold(0.0, f64::max) as f32
     }
 }
 

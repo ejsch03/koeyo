@@ -511,11 +511,61 @@ fn come_in_time(form: Form) {
     assert!(at(&late, 0.9) <= 31, "{}", at(&late, 0.9));
     assert!(at(&late, 0.999) <= 100, "{}", at(&late, 0.999));
     // With many, there's recovery.
-    let mut estimate = LossEstimate::default();
-    estimate.report(0.06);
-    let late = watch(0.03, trip, estimate, 5);
+    // (They get lost on both ways.)
+    let late = watch(0.03, trip, after(&[(40, 0.06)]), 5);
     assert!(at(&late, 0.95) <= 31, "{}", at(&late, 0.95));
     assert!(at(&late, 0.999) <= 120, "{}", at(&late, 0.999));
+}
+
+#[test]
+fn losses_in_a_row_take_more_recovery() {
+    // One in a hundred, evenly, or five at a time.
+    let evenly = after(&[(200, 0.01)]);
+    let mut at_once = LossEstimate::default();
+    for i in 0..200 {
+        at_once.sent(100);
+        at_once.report(if i % 5 == 0 { 0.05 } else { 0.0 });
+    }
+    assert!((evenly.share() - at_once.share()).abs() < 0.002);
+    let [few, many] = [evenly, at_once].map(|estimate| estimate.recovery(35));
+    assert!((2..=5).contains(&few), "{few}");
+    assert!(many > few + 2, "{many}");
+}
+
+#[test]
+fn chances_of_losses_are_right() {
+    // As they come, by trying.
+    for (packets, loss, in_a_row) in [(40, 0.02, 1.0), (40, 0.05, 3.0), (400, 0.03, 2.0)] {
+        let mut dice = Dice(77);
+        const TIMES: usize = 40_000;
+        let mut more = vec![0; packets];
+        let mut is_lost = false;
+        for _ in 0..TIMES {
+            let lost = (0..packets).filter(|_| {
+                let chance = match is_lost {
+                    true => 1.0 - 1.0 / in_a_row,
+                    false => loss / in_a_row / (1.0 - loss),
+                };
+                is_lost = dice.chance(chance);
+                is_lost
+            });
+            for more in &mut more[..lost.count()] {
+                *more += 1;
+            }
+        }
+        let chances = more_lost(packets as f64, loss, in_a_row);
+        for (few, (chance, more)) in chances.zip(more).enumerate().take(packets / 4) {
+            let seen = f64::from(more) / TIMES as f64;
+            assert!(
+                (chance - seen).abs() < 0.04,
+                "{few} of {packets}: {chance}, not {seen}"
+            );
+        }
+    }
+    // However many there are.
+    let chance = |packets: f64, few| more_lost(packets, 0.3, 2.0).nth(few).unwrap();
+    assert!(chance(15_000.0, 4000) > 0.999);
+    assert!(chance(15_000.0, 5000) < 0.001);
 }
 
 #[test]
@@ -579,28 +629,43 @@ fn slow_is_not_missing() {
     );
 }
 
+/// What's known after so many reports of 100 packets each, one group after another, with such
+/// losses.
+fn after(reports: &[(usize, f32)]) -> LossEstimate {
+    let mut estimate = LossEstimate::default();
+    for &(count, loss) in reports {
+        for _ in 0..count {
+            estimate.sent(100);
+            estimate.report(loss);
+        }
+    }
+    estimate
+}
+
 #[test]
 fn recovery_is_as_much_as_it_takes() {
-    let mut estimate = LossEstimate::default();
-    let [few, some, many] = [1, 30, 300];
-    // At first, one is there in case.
-    assert_eq!([few, some, many].map(|n| estimate.recovery(n)), [1, 1, 1]);
-    assert_eq!(estimate.recovery(0), 0);
-    // Once it's clear that nothing gets lost, there's none.
-    for _ in 0..100 {
-        estimate.sent(1500);
-        estimate.report(0.0);
-    }
-    assert_eq!(estimate.recovery(some), 0);
-    estimate.report(0.05);
-    let recovery = [few, some, many].map(|n| estimate.recovery(n));
-    assert_eq!(recovery[0], 1);
-    assert!((5..=8).contains(&recovery[1]), "{recovery:?}");
-    assert!((25..=40).contains(&recovery[2]), "{recovery:?}");
-    // It doesn't go at once when the losses stop.
-    estimate.report(0.0);
-    assert!(estimate.recovery(some) >= 4);
+    let of = |estimate: LossEstimate| [1, 3, 30, 300].map(|n| estimate.recovery(n));
+    // At first, there's some in case. (Those that take little wait for what gets lost.)
+    let [one, few, some, many] = of(LossEstimate::default());
+    assert_eq!((one, few), (0, 0));
+    assert!((1..=3).contains(&some) && (3..=9).contains(&many));
+    assert_eq!(LossEstimate::default().recovery(0), 0);
+    // Once it's clear that next to nothing gets lost, there's none.
+    let clean = after(&[(400, 0.0)]);
+    assert_eq!(of(clean)[..3], [0; 3]);
+    // One that gets lost doesn't change that.
+    assert_eq!(of(after(&[(400, 0.0), (1, 0.01), (20, 0.0)]))[..3], [0; 3]);
+    // Many do, all of a sudden.
+    let [one, few, some, many] = of(after(&[(400, 0.0), (30, 0.05)]));
+    assert_eq!((one, few), (1, 1));
+    assert!((4..=12).contains(&some), "{some}");
+    assert!((22..=45).contains(&many), "{many}");
+    // It doesn't go at once when the losses stop, but in some seconds.
+    let ended = |ago| of(after(&[(400, 0.0), (100, 0.05), (ago, 0.0)]))[2];
+    assert!(ended(10) >= 3, "{}", ended(10));
+    assert_eq!(ended(2000), 0);
     for nonsense in [f32::NAN, -1.0, 9.0, f32::INFINITY] {
+        let mut estimate = clean;
         estimate.report(nonsense);
         assert!(estimate.recovery(some) <= some / 2);
     }

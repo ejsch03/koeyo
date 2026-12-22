@@ -526,10 +526,9 @@ mod tests {
             (packets[0].0.tight, longest.unwrap())
         };
         assert_eq!(sent(0), (false, 1140));
-        // (There's one for recovery at first, so all are as large as each other.)
-        assert_eq!(sent(1300), (true, 1252));
+        assert_eq!(sent(1300), (true, 1286));
         // It's a little less on the way to the server.
-        assert_eq!(sent(1452), (true, 1252));
+        assert_eq!(sent(1452), (true, 1386));
         assert_eq!(sent(1159), (false, 1140));
         let number = broadcast.next() - 1;
         assert_eq!(audience.with(VIEWER, |viewer| viewer.sent), Some(number));
@@ -605,6 +604,7 @@ mod tests {
             broadcast.follow();
         }
         let bitrate = broadcast.target();
-        assert!((1_000_000..4_500_000).contains(&bitrate), "{bitrate}");
+        // (It's told to send far less than arrives, for what's queued to drain.)
+        assert!((800_000..4_500_000).contains(&bitrate), "{bitrate}");
     }
 }

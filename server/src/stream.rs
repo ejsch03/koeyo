@@ -683,8 +683,7 @@ mod tests {
         sharer.0.take();
         pass(&mut stream, &picture(0, 200, 1, 20, 5));
         let (good, bad) = (good.video().len(), bad.video().len());
-        // (One, until it's clear that nothing gets lost at all.)
-        assert!(good == 21 && bad == 25, "{good}, {bad}");
+        assert!(good == 20 && bad == 25, "{good}, {bad}");
     }
 
     #[test]
