@@ -724,6 +724,7 @@ component Chat inherits Rectangle {
                             width: list.visible-width;
                             visible: root.player-there;
                             room: parent.height;
+                            beside: root.player-there && root.wide;
                         }
                     }
                     VerticalLayout {

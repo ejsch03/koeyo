@@ -481,32 +481,49 @@ component NowPlaying inherits Rectangle {
 }
 
 // What the bot plays, over the top of the music channel's messages, for while what's watched has
-// the panel's place. Messages fade out as they go under it.
+// the panel's place. Messages fade out as they go under it. In a column beside what's watched,
+// what's next is there too, and all but the newest messages are in the dark.
 export component FloatingTunes inherits Rectangle {
     // How high the messages are that it's over.
     in property <length> room;
-    // How much of them it covers, and how far down they aren't quite there yet.
-    out property <length> covered: card.y + card.height;
-    out property <length> faded: covered + fade;
+    // Whether they're in a column beside what's watched, rather than below it.
+    in property <bool> beside;
+    // How much of them can't be seen, and how far down they aren't quite there yet.
+    out property <length> covered: queued ? max(card-end, faded - 60px) : card-end;
+    out property <length> faded: queued ? max(card-end + fade, room - newest) : card-end + fade;
     private property <bool> broad: root.width >= 480px;
-    private property <bool> slim: room < (broad ? 300px : 440px);
+    private property <bool> slim: room < (broad ? 300px : beside ? 520px : 440px);
     private property <length> margin: slim ? 8px : 12px;
     private property <length> fade: slim ? 20px : 44px;
+    private property <length> card-end: card.y + card.height;
+    // So much is left to the newest messages, and to the list of what's next. It's there if some
+    // of it can be seen.
+    private property <length> newest: clamp(room * 32%, 120px, 230px);
+    private property <length> queue-room: room - newest - fade - margin - playing.height - heading;
+    private property <length> heading: 36px;
+    private property <bool> queued: beside && queue-room >= 70px;
 
     height: faded;
     Rectangle {
         y: 0px;
-        height: card.y + card.height / 2;
+        height: root.queued ? root.card-end : card.y + card.height / 2;
         background: Theme.base;
     }
-    Rectangle {
+    if !root.queued: Rectangle {
         y: card.y + card.height / 2;
         height: parent.height - self.y;
         background: @linear-gradient(180deg, Theme.base 0%, Theme.base.with-alpha(0%) 100%);
     }
+    // (It's dark for most of the way, however short the list is.)
+    if root.queued: Rectangle {
+        property <float> dark: max(0, (root.covered - root.card-end) / max(self.height, 1px));
+        y: root.card-end;
+        height: parent.height - self.y;
+        background: @linear-gradient(180deg, Theme.base 0%, Theme.base.with-alpha(96%) self.dark * 100%, Theme.base.with-alpha(0%) 100%);
+    }
     // The shade that it casts, darkest right below it.
     Rectangle {
-        y: root.covered - root.fade;
+        y: root.card-end - root.fade;
         height: 2 * root.fade;
         background: @linear-gradient(180deg, Theme.shadow.with-alpha(0%) 0%, Theme.shadow 50%, Theme.shadow.with-alpha(0%) 100%);
     }
@@ -518,12 +535,52 @@ export component FloatingTunes inherits Rectangle {
     card := Rectangle {
         y: root.margin;
         width: min(parent.width - 2 * root.margin, 720px);
-        height: playing.height;
+        height: playing.height + (root.queued ? root.heading + next.height : 0px);
         border-radius: 12px;
         background: Theme.panel;
         playing := NowPlaying {
+            y: 0px;
             broad: root.broad;
             slim: root.slim;
+        }
+        next := Rectangle {
+            property <length> all: Tunes.queue.length * 54px + 6px;
+            y: playing.height + root.heading;
+            height: Tunes.queue.length == 0 ? 44px : min(self.all, root.queue-room);
+            if root.queued: Rectangle {
+                HorizontalLayout {
+                    y: -root.heading;
+                    height: root.heading;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: "Up next";
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text { text: Tunes.summary; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+                }
+                // (At its end, the wheel doesn't go on to the messages.)
+                TouchArea {
+                    scroll-event => { accept }
+                }
+                if Tunes.queue.length > 0: QueueList {
+                    x: 6px;
+                    y: 0px;
+                    width: parent.width - 12px;
+                    height: parent.height - 6px;
+                }
+                if Tunes.queue.length == 0: Text {
+                    y: 4px;
+                    text: "Nothing's queued. /play adds something.";
+                    color: Theme.faint;
+                    font-size: 12px;
+                }
+            }
         }
         Rectangle {
             border-radius: 12px;
