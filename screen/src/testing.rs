@@ -17,6 +17,8 @@ pub struct Scene {
     pub texture: ID3D11Texture2D,
     size: (u32, u32),
     pixels: Vec<[u8; 4]>,
+    /// Other noise in each picture, which takes as many bits as there are.
+    pub grain: bool,
 }
 
 impl Scene {
@@ -26,34 +28,29 @@ impl Scene {
             texture: gpu.texture(DXGI_FORMAT_B8G8R8A8_UNORM, size, None).unwrap(),
             size,
             pixels: vec![[0; 4]; (size.0 * size.1) as usize],
+            grain: false,
         }
     }
 
     pub fn draw(&mut self, time: u32) {
         let (width, height) = self.size;
-        let half = width / 2;
-        for y in 0..height {
-            let row = &mut self.pixels[(y * width) as usize..][..width as usize];
-            let line = y + time * 2;
-            for x in 0..half {
-                // Letters of 6x10 pixels in lines of 16.
-                let (column, line_at) = (x / 8, line / 16);
-                let letter = column
-                    .wrapping_mul(2_654_435_761)
-                    .wrapping_add(line_at.wrapping_mul(0x9e37_79b1))
-                    >> 3;
-                let dot = (x % 8) / 2 + (line % 16) / 2 * 3;
-                let ink = x % 8 < 6 && line % 16 < 10 && letter >> (dot % 16) & 1 == 1;
-                row[x as usize] = if ink { [30, 30, 30, 255] } else { [245; 4] };
+        let grain = self.grain;
+        // On all cores: it's a lot for one, without optimization.
+        let cores = thread::available_parallelism().map_or(1, usize::from);
+        let rows = (height as usize).div_ceil(cores);
+        thread::scope(|scope| {
+            let parts = self.pixels.chunks_mut(rows * width as usize);
+            for (first, part) in (0..).step_by(rows).zip(parts) {
+                scope.spawn(move || {
+                    for (y, row) in (first..).zip(part.chunks_exact_mut(width as usize)) {
+                        draw_row(row, y, time);
+                        if grain {
+                            add_grain(row, y, time);
+                        }
+                    }
+                });
             }
-            for x in half..width {
-                let wave = |a: u32, b: u32, c: u32| {
-                    let t = (x * a + y * b + time * c) as f32 / 160.0;
-                    (t.sin() * 100.0 + 128.0) as u8
-                };
-                row[x as usize] = [wave(1, 2, 3), wave(2, 1, 2), wave(1, 1, 5), 255];
-            }
-        }
+        });
         unsafe {
             let pixels = self.pixels.as_ptr().cast();
             let context = &self.gpu.context;
@@ -68,6 +65,41 @@ impl Scene {
             (16.0 + (0.299 * r + 0.587 * g + 0.114 * b) * 219.0 / 255.0).round() as u8
         };
         self.pixels.iter().map(luma).collect()
+    }
+}
+
+fn draw_row(row: &mut [[u8; 4]], y: u32, time: u32) {
+    let width = row.len() as u32;
+    let half = width / 2;
+    let line = y + time * 2;
+    for x in 0..half {
+        // Letters of 6x10 pixels in lines of 16.
+        let (column, line_at) = (x / 8, line / 16);
+        let letter = column
+            .wrapping_mul(2_654_435_761)
+            .wrapping_add(line_at.wrapping_mul(0x9e37_79b1))
+            >> 3;
+        let dot = (x % 8) / 2 + (line % 16) / 2 * 3;
+        let ink = x % 8 < 6 && line % 16 < 10 && letter >> (dot % 16) & 1 == 1;
+        row[x as usize] = if ink { [30, 30, 30, 255] } else { [245; 4] };
+    }
+    for x in half..width {
+        let wave = |a: u32, b: u32, c: u32| {
+            let t = (x * a + y * b + time * c) as f32 / 160.0;
+            (t.sin() * 100.0 + 128.0) as u8
+        };
+        row[x as usize] = [wave(1, 2, 3), wave(2, 1, 2), wave(1, 1, 5), 255];
+    }
+}
+
+fn add_grain(row: &mut [[u8; 4]], y: u32, time: u32) {
+    let mut random = (y * 7919 + time).wrapping_mul(2_654_435_761) | 1;
+    for pixel in row {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        let noise = (random >> 26) as u8;
+        *pixel = pixel.map(|color| color / 4 * 3 + noise);
     }
 }
 

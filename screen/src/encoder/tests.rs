@@ -72,6 +72,7 @@ fn a_still_picture_gets_good() {
 #[test]
 fn it_keeps_to_the_bitrate() {
     for (mut scene, mut encoder, gpu) in encoders(30_000_000) {
+        scene.grain = true;
         let mut id = 0;
         let mut second = |encoder: &mut Encoder| {
             let mut bytes = 0;
@@ -91,6 +92,31 @@ fn it_keeps_to_the_bitrate() {
         eprintln!("{}: {fast:.1}, {slow:.1} and {again:.1} Mbps", gpu.name);
         assert!(fast < 33.0 && slow < 6.0 && again < 22.0);
         assert!(fast > 15.0 && again > 13.0);
+    }
+}
+
+/// Bits that nobody would see are left to whoever else uses the network.
+#[test]
+fn what_is_easy_takes_little() {
+    for (mut scene, mut encoder, gpu) in encoders(30_000_000) {
+        if !gpu.is_nvidia {
+            continue; // others can't be told
+        }
+        let mut decoder = Decoder::new(&gpu).unwrap();
+        let (mut bytes, mut worst) = (0, f64::MAX);
+        for id in 0..60 {
+            scene.draw(id);
+            let (data, _) = encode(&mut encoder, id);
+            let picture = decoder.decode(&data).unwrap();
+            if id >= 30 {
+                bytes += data.len();
+                let luma = testing::luma(&gpu, &picture.texture.clone(), SIZE);
+                worst = testing::psnr(&scene.luma(), &luma).min(worst);
+            }
+        }
+        let mbps = bytes as f64 * 2.0 * 8.0 / 1e6;
+        eprintln!("{}: {mbps:.1} Mbps for {worst:.1} dB", gpu.name);
+        assert!(mbps < 8.0 && worst > 42.0, "{mbps} Mbps, {worst} dB");
     }
 }
 
@@ -205,7 +231,10 @@ fn another_picture_can_be_encoded_after_it() {
                 assert_eq!(depth == 0, i == 0);
                 assert_eq!(decoder.decode(&data).unwrap().size, size);
             }
-            assert!(took < Duration::from_millis(50), "{took:?}");
+            // Intel's takes 30 ms the first time, and twice that beside other tests. Starting over
+            // would take it 500.
+            let most = if gpu.is_nvidia { 50 } else { 100 };
+            assert!(took < Duration::from_millis(most), "{}: {took:?}", gpu.name);
         }
     }
 }

@@ -124,6 +124,10 @@ there hear a chime, and choose to watch. Nothing is captured while nobody does.
 - **Pictures** are encoded as HEVC on the GPU: by NVENC on NVIDIA's, and else by what Windows
   has for it (`screen/src/encoder`). The viewer's GPU decodes them and draws them straight to the
   window, as soon as they're there. They never get to the CPU uncompressed.
+- **What nobody would see** isn't sent: past the point where a picture gets no better to the eye
+  (a QP of 20), NVIDIA's encoder stops spending, and what scrolls takes little, as it's looked for
+  where it went. Of 20 Mbit/s, a page of code that scrolls takes 0.3, and a game that isn't
+  demanding 11.
 - **Packets** are as large as the connections on their way take, up to 1452 bytes, and mostly have 9
   bytes that say what they are. At 20 Mbit/s, all there is around the pictures (IP, UDP, QUIC and
   its encryption as well, but not what makes up for losses) comes to 4.5 % of them.
