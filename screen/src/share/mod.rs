@@ -300,9 +300,9 @@ impl Sharer {
                     if !picture.fits(frame.size) {
                         renditions.release();
                     }
-                    picture.take(&frame)?;
                     let now = Instant::now();
                     renditions.captured(now.checked_sub(frame.age).unwrap_or(now));
+                    picture.take(frame)?;
                 }
             } else if capture.has_ended() {
                 return Ok(Stop::Closed);

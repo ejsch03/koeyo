@@ -146,7 +146,8 @@ impl Waker {
 
 /// A captured picture.
 pub struct Frame {
-    /// `B8G8R8A8`, at least as large as the picture. It's there for as long as this is.
+    /// `B8G8R8A8`, at least as large as the picture. For as long as this is there, nothing
+    /// else is drawn to it.
     pub texture: ID3D11Texture2D,
     pub size: (u32, u32),
     /// How long ago it was on the screen.
@@ -179,8 +180,9 @@ unsafe impl Send for Capture {}
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
-/// One that's drawn to, and one that's read.
-const BUFFERS: i32 = 2;
+/// One that's drawn to, one that waits, and one that's kept for as long as it's the newest (see
+/// [`crate::share`]).
+const BUFFERS: i32 = 3;
 
 impl Capture {
     /// Pictures come once in `interval` at most. `waker` is woken for each, and when there will

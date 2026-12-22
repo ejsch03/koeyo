@@ -50,8 +50,9 @@ impl Out for Vec<u8> {
 /// The bitrate rises by at least one part in this many at a time.
 pub const LEAST_RISE: u32 = 50;
 
-/// The smallest picture encoded: NVENC takes none much smaller (129x33 on an RTX 3070).
-const LEAST_SIZE: (u32, u32) = (192, 128);
+/// The smallest picture encoded: NVENC takes none much narrower, and NVIDIA's decoders none that's
+/// lower (129 and 144 on an RTX 3070).
+pub(crate) const LEAST_SIZE: (u32, u32) = (192, 144);
 
 /// The size of the picture a `width`x`height` frame is encoded in. 4:2:0 video needs even
 /// dimensions, so an odd edge row or column is cropped; small windows get a black border.
@@ -79,12 +80,16 @@ pub fn references_kept(width: u32, height: u32) -> u32 {
     dpb_size - 1
 }
 
-/// What an encoder reads, and must let go of (see [`Encoder::rest`]) before it's gone.
+/// How many textures an encoder keeps ready to read again: as many as pictures come in, in turns
+/// (see `capture.rs`), and one more.
+const MOST_INPUTS: usize = 4;
+
+/// What an encoder is for.
 #[derive(Clone)]
 pub struct Source {
     /// The GPU it's on.
     pub gpu: Gpu,
-    /// `B8G8R8A8`, of this size.
+    /// What it reads first (see [`Encoder::encode`]).
     pub texture: ID3D11Texture2D,
     pub size: (u32, u32),
 }
@@ -128,7 +133,7 @@ impl Encoder {
         either!(self, e => e.fits(source))
     }
 
-    /// Lets go of what it reads, until it's reused.
+    /// Lets go of what it read, until it's reused.
     pub fn rest(&mut self) -> Result<()> {
         either!(self, e => e.rest())
     }
@@ -180,14 +185,22 @@ impl Encoder {
         either!(self, e => e.invalidate(first, last))
     }
 
-    /// Encodes the texture's current contents into `out`, as frame `id` (the id the
-    /// viewer will know it by). Then [`Encoder::release`].
+    /// Encodes what `texture` has now into `out`, as frame `id` (the id the viewer will know
+    /// it by). Then [`Encoder::release`].
+    ///
+    /// The texture is `B8G8R8A8`, and at least as large as the picture, which is in its top left
+    /// corner. The encoder keeps some that it read, until [`Encoder::rest`].
     ///
     /// Returns how many frames back it's predicted from (0 makes it a keyframe), see
     /// [`Header::depth`](koeyo_common::video::Header::depth), or `None` if the encoder
     /// produced no output.
-    pub fn encode(&mut self, out: &mut impl Out, id: u32) -> Result<Option<u8>> {
-        either!(self, e => e.encode(out, id))
+    pub fn encode(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        out: &mut impl Out,
+        id: u32,
+    ) -> Result<Option<u8>> {
+        either!(self, e => e.encode(texture, out, id))
     }
 }
 

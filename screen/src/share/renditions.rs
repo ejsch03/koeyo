@@ -335,7 +335,8 @@ impl Rendition {
         }
         let repaired = self.broadcast.prepare(encoder)?;
         let id = self.broadcast.next();
-        let bytes = match encoder.encode(&mut self.broadcast, id) {
+        let texture = picture.texture(copy.as_ref())?;
+        let bytes = match encoder.encode(texture, &mut self.broadcast, id) {
             Ok(Some(depth)) => {
                 let seen = self.dirty.then(|| self.seen.take()).flatten();
                 self.broadcast.send(depth, seen)?

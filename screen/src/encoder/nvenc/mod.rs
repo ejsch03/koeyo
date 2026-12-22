@@ -25,10 +25,14 @@ use std::{
 use tracing::{info, warn};
 
 use super::{
-    EncoderConfig, LEAST_RISE, Out, SLICES, Source, references::References, references_kept,
+    EncoderConfig, LEAST_RISE, MOST_INPUTS, Out, SLICES, Source, references::References,
+    references_kept,
 };
 use windows::{
-    Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+    Win32::{
+        Graphics::Direct3D11::ID3D11Texture2D,
+        System::LibraryLoader::{GetProcAddress, LoadLibraryW},
+    },
     core::{Interface, s, w},
 };
 
@@ -224,7 +228,8 @@ fn load() -> Result<Api> {
 pub struct Encoder {
     api: &'static sys::NV_ENCODE_API_FUNCTION_LIST,
     session: *mut c_void,
-    registered: sys::NV_ENC_REGISTERED_PTR,
+    /// The textures it read, and what NVENC knows them as. The last one comes last.
+    inputs: Vec<(ID3D11Texture2D, sys::NV_ENC_REGISTERED_PTR)>,
     /// The input the last frame was encoded from, still mapped (see [`Encoder::release`]).
     mapped: sys::NV_ENC_INPUT_PTR,
     bitstream: sys::NV_ENC_OUTPUT_PTR,
@@ -285,7 +290,7 @@ impl Encoder {
         let mut enc = Self {
             api,
             session,
-            registered: ptr::null_mut(),
+            inputs: Vec::new(),
             mapped: ptr::null_mut(),
             bitstream: ptr::null_mut(),
             width,
@@ -319,7 +324,7 @@ impl Encoder {
         enc.check_support()?;
         enc.initialize(cfg)?;
         enc.create_bitstream()?;
-        enc.register(source)?;
+        enc.input(&source.texture)?;
         enc.introduce();
         Ok(enc)
     }
@@ -363,13 +368,18 @@ impl Encoder {
         self.check(status, "nvEncUnmapInputResource")
     }
 
-    /// Lets go of what it reads, until it's reused.
+    /// Lets go of what it read, until it's reused.
     pub fn rest(&mut self) -> Result<()> {
         self.release()?;
-        let registered = mem::replace(&mut self.registered, ptr::null_mut());
-        if registered.is_null() {
-            return Ok(());
+        while !self.inputs.is_empty() {
+            self.forget_oldest()?;
         }
+        Ok(())
+    }
+
+    /// Lets go of the texture that wasn't read for the longest time.
+    fn forget_oldest(&mut self) -> Result<()> {
+        let (_texture, registered) = self.inputs.remove(0);
         let status =
             unsafe { (self.api.nvEncUnregisterResource.unwrap())(self.session, registered) };
         self.check(status, "nvEncUnregisterResource")
@@ -383,7 +393,7 @@ impl Encoder {
         set_rate(&mut self.config.rcParams, self.bitrate, self.fps);
         self.config.rcParams.multiPass = passes(source.size, self.fps);
         self.reconfigure(true)?;
-        self.register(source)?;
+        self.input(&source.texture)?;
         self.references = References::new(self.references.kept());
         self.qp = 51;
         self.slices = 0;
@@ -454,12 +464,23 @@ impl Encoder {
         Ok(true)
     }
 
-    /// Registers the texture every frame is read from.
-    fn register(&mut self, source: &Source) -> Result<()> {
+    /// What NVENC knows a texture as that frames are read from: it's told of each once.
+    fn input(&mut self, texture: &ID3D11Texture2D) -> Result<sys::NV_ENC_REGISTERED_PTR> {
+        let known = self.inputs.iter().position(|(known, _)| known == texture);
+        if let Some(known) = known {
+            let input = self.inputs.remove(known);
+            let registered = input.1;
+            self.inputs.push(input);
+            return Ok(registered);
+        }
+        if self.inputs.len() == MOST_INPUTS {
+            self.forget_oldest()?;
+        }
         let mut register: sys::NV_ENC_REGISTER_RESOURCE = unsafe { mem::zeroed() };
         register.version = REGISTER_RESOURCE_VER;
         register.resourceType = sys::NV_ENC_INPUT_RESOURCE_TYPE_DIRECTX;
-        register.resourceToRegister = source.texture.as_raw();
+        register.resourceToRegister = texture.as_raw();
+        // (It may be larger: this much of it is read.)
         register.width = self.width;
         register.height = self.height;
         register.bufferFormat = BGRA;
@@ -467,26 +488,28 @@ impl Encoder {
         let status =
             unsafe { (self.api.nvEncRegisterResource.unwrap())(self.session, &mut register) };
         self.check(status, "nvEncRegisterResource")?;
-        self.registered = register.registeredResource;
-        Ok(())
+        (self.inputs).push((texture.clone(), register.registeredResource));
+        Ok(register.registeredResource)
     }
 
-    /// Encodes the registered texture's current contents into `out`, as frame `id`
-    /// (the id the viewer will know it by). The texture stays mapped until
-    /// [`Encoder::release`]. Where the GPU can, `out` gets each slice as it's done (see
+    /// Encodes what `texture` has now into `out`, as frame `id` (the id the viewer will
+    /// know it by). It stays mapped until [`Encoder::release`]. Where the GPU can, `out` gets each slice as it's done (see
     /// [`Out::early`]).
     ///
     /// Returns how many frames back it's predicted from (0 makes it a keyframe), see
     /// [`Header::depth`](koeyo_common::video::Header::depth), or `None` if NVENC
     /// produced no output.
-    pub fn encode(&mut self, out: &mut impl Out, id: u32) -> Result<Option<u8>> {
-        if self.registered.is_null() {
-            bail!("no input texture registered");
-        }
+    pub fn encode(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        out: &mut impl Out,
+        id: u32,
+    ) -> Result<Option<u8>> {
         self.release()?;
+        let registered = self.input(texture)?;
         let mut map: sys::NV_ENC_MAP_INPUT_RESOURCE = unsafe { mem::zeroed() };
         map.version = MAP_INPUT_RESOURCE_VER;
-        map.registeredResource = self.registered;
+        map.registeredResource = registered;
         let status = unsafe { (self.api.nvEncMapInputResource.unwrap())(self.session, &mut map) };
         self.check(status, "nvEncMapInputResource")?;
         self.mapped = map.mappedResource;
@@ -860,8 +883,8 @@ impl Drop for Encoder {
             if !self.mapped.is_null() {
                 (self.api.nvEncUnmapInputResource.unwrap())(self.session, self.mapped);
             }
-            if !self.registered.is_null() {
-                (self.api.nvEncUnregisterResource.unwrap())(self.session, self.registered);
+            for (_, registered) in &self.inputs {
+                (self.api.nvEncUnregisterResource.unwrap())(self.session, *registered);
             }
             if !self.session.is_null() {
                 (self.api.nvEncDestroyEncoder.unwrap())(self.session);

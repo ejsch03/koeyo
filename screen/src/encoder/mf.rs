@@ -4,7 +4,7 @@
 //! They can't be told to leave out any picture that got lost, as NVENC can. But they keep some
 //! pictures for longer when told to, and go back to one of those when told to.
 
-use super::{EncoderConfig, LEAST_RISE, Out, Source, references::References};
+use super::{EncoderConfig, LEAST_RISE, MOST_INPUTS, Out, Source, references::References};
 use crate::{gpu::Gpu, start_com};
 use anyhow::{Context as _, Result, bail, ensure};
 use std::{
@@ -17,6 +17,7 @@ use std::{
 use tracing::{debug, info};
 use windows::{
     Win32::{
+        Foundation::RECT,
         Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_NV12, Dxgi::IDXGIDevice},
         Media::MediaFoundation::*,
         System::Com::CoTaskMemFree,
@@ -160,13 +161,13 @@ impl Encoder {
     }
 
     pub fn rest(&mut self) -> Result<()> {
-        self.converter.from = None;
+        self.converter.inputs.clear();
         Ok(())
     }
 
     pub fn reuse(&mut self, source: &Source, cfg: &EncoderConfig) -> Result<()> {
         ensure!(self.fits(source), "the encoder is for another size");
-        self.converter.read(source)?;
+        self.converter.read(&source.texture)?;
         self.wake();
         match cfg.bitrate == self.most {
             true => self.set_bitrate(cfg.bitrate, cfg.bitrate),
@@ -180,7 +181,7 @@ impl Encoder {
     /// nothing to do for a second or two, Intel's driver often takes half a second more for
     /// that, or for the next picture.
     fn wake(&mut self) {
-        match self.converter.convert(&self.gpu) {
+        match self.converter.convert() {
             Ok(_) => unsafe { self.gpu.context.Flush() },
             Err(e) => debug!("the GPU may be asleep: {e:#}"),
         }
@@ -260,8 +261,14 @@ impl Encoder {
         })
     }
 
-    pub fn encode(&mut self, out: &mut impl Out, id: u32) -> Result<Option<u8>> {
-        let texture = self.converter.convert(&self.gpu)?;
+    pub fn encode(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        out: &mut impl Out,
+        id: u32,
+    ) -> Result<Option<u8>> {
+        self.converter.read(texture)?;
+        let texture = self.converter.convert()?;
         let ready = self.wait(PATIENCE, |encoder| encoder.wants > 0)?;
         ensure!(ready, "the encoder takes no more pictures");
         let forced = std::mem::take(&mut self.force_keyframe);
@@ -587,7 +594,8 @@ struct Converter {
     context: ID3D11VideoContext,
     processors: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    from: Option<ID3D11VideoProcessorInputView>,
+    /// The textures it read. The last one comes last.
+    inputs: Vec<(ID3D11Texture2D, ID3D11VideoProcessorInputView)>,
     /// Taken in turns, as the encoder may still read the last one.
     to: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     next: usize,
@@ -617,6 +625,13 @@ impl Converter {
             const LIMITED: u32 = 1 << 4;
             let limited = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: LIMITED };
             context.VideoProcessorSetOutputColorSpace(&processor, &limited);
+            // (Textures may be larger.)
+            let whole = RECT {
+                right: width as i32,
+                bottom: height as i32,
+                ..Default::default()
+            };
+            context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&whole));
             (processors, processor)
         };
         let desc = crate::gpu::texture_desc(
@@ -647,38 +662,47 @@ impl Converter {
             context,
             processors,
             processor,
-            from: None,
+            inputs: Vec::new(),
             to,
             next: 0,
         };
-        converter.read(source)?;
+        converter.read(&source.texture)?;
         Ok(converter)
     }
 
     /// Reads that from now on.
-    fn read(&mut self, source: &Source) -> Result<()> {
+    fn read(&mut self, texture: &ID3D11Texture2D) -> Result<()> {
+        let known = self.inputs.iter().position(|(known, _)| known == texture);
+        if let Some(known) = known {
+            let input = self.inputs.remove(known);
+            self.inputs.push(input);
+            return Ok(());
+        }
         let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
             ..Default::default()
         };
+        let mut view = None;
         unsafe {
-            self.device.CreateVideoProcessorInputView(
-                &source.texture,
-                &self.processors,
-                &desc,
-                Some(&mut self.from),
-            )?;
+            let view = Some(&raw mut view);
+            (self.device).CreateVideoProcessorInputView(texture, &self.processors, &desc, view)?;
         }
+        if self.inputs.len() == MOST_INPUTS {
+            self.inputs.remove(0);
+        }
+        let view = view.context("there's no input")?;
+        self.inputs.push((texture.clone(), view));
         Ok(())
     }
 
-    fn convert(&mut self, _gpu: &Gpu) -> Result<ID3D11Texture2D> {
-        ensure!(self.from.is_some(), "there's nothing to encode");
+    /// What it read last, as the encoder takes it.
+    fn convert(&mut self) -> Result<ID3D11Texture2D> {
+        let (_, from) = self.inputs.last().context("there's nothing to encode")?;
         let (texture, view) = &self.to[self.next];
         self.next = (self.next + 1) % self.to.len();
         let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: true.into(),
-            pInputSurface: ManuallyDrop::new(self.from.clone()),
+            pInputSurface: ManuallyDrop::new(Some(from.clone())),
             ..Default::default()
         };
         let result = unsafe {

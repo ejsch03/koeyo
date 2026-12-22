@@ -123,7 +123,12 @@ there hear a chime, and choose to watch. Nothing is captured while nobody does.
 
 - **Pictures** are encoded as HEVC on the GPU: by NVENC on NVIDIA's, and else by what Windows
   has for it (`screen/src/encoder`). The viewer's GPU decodes them and draws them straight to the
-  window, as soon as they're there. They never get to the CPU uncompressed.
+  window, as soon as they're there. They never get to the CPU uncompressed. On an RTX 3070 with a
+  screen at 144 Hz, that takes 7 to 14 ms from screen to screen, and 3 to 5 % of a CPU core to
+  share (the network's part not counted).
+- **A game that keeps the GPU busy** makes everything else wait until its frame is done, so there's
+  nothing in the way that would: encoders read each picture from where Windows captured it. Next
+  to one at 83 frames a second, 81 of them arrive (57 at best while each was copied first).
 - **What nobody would see** isn't sent: past the point where a picture gets no better to the eye
   (a QP of 20), NVIDIA's encoder stops spending, and what scrolls takes little, as it's looked for
   where it went. Of 20 Mbit/s, a page of code that scrolls takes 0.3, and a game that isn't
@@ -147,10 +152,9 @@ there hear a chime, and choose to watch. Nothing is captured while nobody does.
   as Opus in stereo at 128 kbit/s.
 - **Game mode**, which the one who shares chooses, sends every picture that the screen shows
   (up to 240 a second), and has the GPU do koeyo's work before the game's
-  (`screen/src/share/head_start.rs`). A game that keeps the GPU busy otherwise makes each
-  picture wait for the game's frame. Sharing a window that took an RTX 3070 19 ms a frame, 47 of
-  its 53 frames a second went out instead of 39, and 20 ms from screen to screen instead of 28;
-  at 125 frames a second, 110 instead of 92. The game lost 1 to 3 % of its frames.
+  (`screen/src/share/head_start.rs`). That's of use to viewers who get smaller pictures, as the
+  GPU has to make those: in 720p, 40 of a game's 42 frames a second arrived instead of 22 at best.
+  The game lost 1 to 3 % of its frames.
 
 The one who shares sees who watches, and may give one of them **control**: that viewer then uses
 what's shared with their own mouse and keyboard, after "Take control" or Ctrl+Alt+Shift+Z.

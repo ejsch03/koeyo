@@ -34,10 +34,11 @@ fn encoders(bitrate: u32) -> Vec<(Scene, Encoder, Gpu)> {
     gpus.filter_map(encoder).collect()
 }
 
-fn encode(encoder: &mut Encoder, id: u32) -> (Vec<u8>, u8) {
+fn encode(encoder: &mut Encoder, scene: &Scene, id: u32) -> (Vec<u8>, u8) {
     let _busy = BUSY.read().unwrap();
     let mut data = Vec::new();
-    let depth = encoder.encode(&mut data, id).unwrap().unwrap();
+    let depth = encoder.encode(&scene.texture, &mut data, id);
+    let depth = depth.unwrap().unwrap();
     encoder.release().unwrap();
     (data, depth)
 }
@@ -50,7 +51,7 @@ fn a_still_picture_gets_good() {
         let mut good = None;
         let mut spent = 0.0;
         for id in 0..90 {
-            let (data, _) = encode(&mut encoder, id);
+            let (data, _) = encode(&mut encoder, &scene, id);
             let picture = decoder.decode(&data).unwrap();
             let texture = picture.texture.clone();
             spent += data.len() as f64 * 8.0 / f64::from(SIZE.0 * SIZE.1);
@@ -64,7 +65,7 @@ fn a_still_picture_gets_good() {
         eprintln!("{name}: {psnr:.1} dB after {after} pictures");
         assert!(psnr > 42.0, "{name}: {psnr} dB");
         // No more than it takes: nothing is filled up.
-        let (data, _) = encode(&mut encoder, 90);
+        let (data, _) = encode(&mut encoder, &scene, 90);
         assert!(data.len() < 10_000_000 / 8 / 60 * 11 / 10, "{}", data.len());
     }
 }
@@ -78,7 +79,7 @@ fn it_keeps_to_the_bitrate() {
             let mut bytes = 0;
             for i in 0..90 {
                 scene.draw(id * 5);
-                let (data, _) = encode(encoder, id);
+                let (data, _) = encode(encoder, &scene, id);
                 id += 1;
                 bytes += if i < 30 { 0 } else { data.len() };
             }
@@ -106,7 +107,7 @@ fn what_is_easy_takes_little() {
         let (mut bytes, mut worst) = (0, f64::MAX);
         for id in 0..60 {
             scene.draw(id);
-            let (data, _) = encode(&mut encoder, id);
+            let (data, _) = encode(&mut encoder, &scene, id);
             let picture = decoder.decode(&data).unwrap();
             if id >= 30 {
                 bytes += data.len();
@@ -130,7 +131,7 @@ fn another_bitrate_takes_no_keyframe() {
             encoder.set_bitrate(bitrate, MOST);
             for id in first..first + 10 {
                 scene.draw(id);
-                let (_, depth) = encode(&mut encoder, id);
+                let (_, depth) = encode(&mut encoder, &scene, id);
                 assert_eq!(depth == 0, id == 0, "{}: {id}, {bitrate}", gpu.name);
             }
         }
@@ -150,7 +151,8 @@ fn keyframes_are_never_left_out() {
                 scene.draw(id * 5);
                 let depth = {
                     let _busy = BUSY.read().unwrap();
-                    encoder.encode(&mut Vec::new(), id).unwrap()
+                    let nowhere = &mut Vec::new();
+                    encoder.encode(&scene.texture, nowhere, id).unwrap()
                 };
                 encoder.release().unwrap();
                 let depth = depth.unwrap_or_else(|| panic!("{}: {id}, {bitrate}", gpu.name));
@@ -176,7 +178,7 @@ fn losses_are_repaired() {
                 }
                 lost = None;
             }
-            let (data, depth) = encode(&mut encoder, id);
+            let (data, depth) = encode(&mut encoder, &scene, id);
             keyframes += u32::from(depth == 0);
             if id % 25 == 20 {
                 lost = Some(id);
@@ -227,7 +229,7 @@ fn another_picture_can_be_encoded_after_it() {
             let took = began.elapsed();
             drop(alone);
             for i in 0..10 {
-                let (data, depth) = encode(&mut encoder, id + i);
+                let (data, depth) = encode(&mut encoder, &scene, id + i);
                 assert_eq!(depth == 0, i == 0);
                 assert_eq!(decoder.decode(&data).unwrap().size, size);
             }
@@ -236,5 +238,54 @@ fn another_picture_can_be_encoded_after_it() {
             let most = if gpu.is_nvidia { 50 } else { 100 };
             assert!(took < Duration::from_millis(most), "{}: {took:?}", gpu.name);
         }
+    }
+}
+
+/// Captured ones come in a few textures by turns, which may be larger than what's encoded.
+#[test]
+fn pictures_may_come_from_any_texture() {
+    let size = (SIZE.0 - 2, SIZE.1 - 6);
+    for gpu in testing::gpus() {
+        let mut scenes: Vec<_> = (0..MOST_INPUTS + 2)
+            .map(|_| Scene::new(&gpu, SIZE))
+            .collect();
+        let source = Source {
+            gpu: gpu.clone(),
+            texture: scenes[0].texture.clone(),
+            size,
+        };
+        let cfg = EncoderConfig {
+            bitrate: 30_000_000,
+            fps: 60,
+        };
+        let busy = BUSY.read().unwrap();
+        let encoder = Encoder::new(&source, &cfg);
+        drop(busy);
+        let Ok(mut encoder) = encoder else {
+            continue; // as others say
+        };
+        let mut decoder = Decoder::new(&gpu).unwrap();
+        // By turns among a few, then all.
+        for id in 0..60 {
+            let turns = if id < 40 { 3 } else { scenes.len() };
+            let scene = &mut scenes[id as usize % turns];
+            scene.draw(id);
+            let (data, _) = encode(&mut encoder, scene, id);
+            let picture = decoder.decode(&data).unwrap();
+            assert_eq!(picture.size, size);
+            if id % 10 < 2 && id > 10 {
+                let texture = picture.texture.clone();
+                let luma = testing::luma(&gpu, &texture, size);
+                let whole = scene.luma();
+                let rows = whole.chunks(SIZE.0 as usize).take(size.1 as usize);
+                let seen: Vec<_> = rows
+                    .flat_map(|row| &row[..size.0 as usize])
+                    .copied()
+                    .collect();
+                let psnr = testing::psnr(&seen, &luma);
+                assert!(psnr > 32.0, "{}: {id}: {psnr}", gpu.name);
+            }
+        }
+        encoder.rest().unwrap();
     }
 }

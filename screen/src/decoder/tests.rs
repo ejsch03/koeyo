@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    encoder::{Encoder, EncoderConfig, Source},
+    encoder::{Encoder, EncoderConfig, LEAST_SIZE, Source},
     testing::{self, Scene},
 };
 use std::time::Instant;
@@ -11,7 +11,7 @@ use std::time::Instant;
 fn what_is_encoded_can_be_decoded() {
     for from in testing::gpus() {
         for to in testing::gpus() {
-            for size in [(1280, 720), (1918, 1078), (2560, 1440)] {
+            for size in [(1280, 720), (1918, 1078), (2560, 1440), LEAST_SIZE] {
                 round_trip(&from, &to, size);
             }
         }
@@ -51,7 +51,8 @@ fn round_trip(from: &Gpu, to: &Gpu, size: (u32, u32)) {
             skipped = None;
         }
         let began = Instant::now();
-        let depth = encoder.encode(&mut data, id).unwrap().unwrap();
+        let depth = encoder.encode(&scene.texture, &mut data, id);
+        let depth = depth.unwrap().unwrap();
         encoding += began.elapsed();
         encoder.release().unwrap();
         depths.push(depth);
