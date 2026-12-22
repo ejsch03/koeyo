@@ -20,3 +20,71 @@ fn pictures_fit_in() {
     assert_eq!(room.fit((0, 0)), room);
     assert_eq!(area(0, 0, 0, 0).fit((1920, 1080)), area(0, 0, 0, 0));
 }
+
+#[test]
+fn a_small_picture_tells_what_shows() {
+    for gpu in crate::testing::gpus() {
+        // Never shown.
+        let parent = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                None,
+                WS_POPUP,
+                0,
+                0,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let surface = Surface::new(parent).unwrap();
+        let mut painter = Painter::new(&gpu, &surface.canvas()).unwrap();
+        assert_eq!(painter.look().unwrap(), None);
+        // White on the left and black on the right, in a texture that's larger, and gray there.
+        let (size, room) = ((960, 540), (1024, 576));
+        let luma = (0..room.0 * room.1).map(|i| match (i % room.0, i / room.0) {
+            (x, y) if x >= size.0 || y >= size.1 => 128,
+            (x, _) if x < size.0 / 2 => 235,
+            _ => 16,
+        });
+        let nv12: Vec<u8> = luma.chain((0..room.0 * room.1 / 2).map(|_| 128)).collect();
+        let content = D3D11_SUBRESOURCE_DATA {
+            pSysMem: nv12.as_ptr().cast(),
+            SysMemPitch: room.0,
+            SysMemSlicePitch: 0,
+        };
+        let bind = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+        let desc = crate::gpu::texture_desc(DXGI_FORMAT_NV12, room, bind);
+        let texture = gpu.texture_for(&desc, Some(&content)).unwrap();
+        let color = Color {
+            full_range: false,
+            bt709: true,
+        };
+        painter
+            .paint(&Picture {
+                texture: &texture,
+                size,
+                color,
+            })
+            .unwrap();
+        let look = painter.look().unwrap().unwrap();
+        assert_eq!(look.size, (480, 270), "{}", gpu.name);
+        for (i, pixel) in look.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let x = i % 480;
+            if !(236..244).contains(&x) {
+                let [r, g, b] = [if x < 240 { 255 } else { 0 }; 3];
+                let off = [r, g, b].iter().zip(pixel).any(|(a, b)| b.abs_diff(*a) > 2);
+                assert!(!off, "{}, {x}, {}: {pixel:?}", gpu.name, i / 480);
+            }
+        }
+        // Painting goes on.
+        painter.repaint().unwrap();
+        drop((painter, surface));
+        unsafe { DestroyWindow(parent) }.unwrap();
+    }
+}

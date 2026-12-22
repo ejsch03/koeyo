@@ -24,7 +24,7 @@ pub mod sources {
     }
 
     /// A small picture: red, green, blue and alpha for each pixel.
-    #[derive(Clone, Debug)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Thumbnail {
         pub pixels: Vec<u8>,
         pub size: (u32, u32),
@@ -115,6 +115,7 @@ pub mod share {
 }
 
 pub mod watch {
+    use super::sources::Thumbnail;
     use std::time::Duration;
 
     #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +128,8 @@ pub mod watch {
         Failed(String),
         /// Whether the user's mouse and keyboard are the sharer's now.
         Holds(bool),
+        /// What shows, as a small picture that the app asked for.
+        Looks(Thumbnail),
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq)]

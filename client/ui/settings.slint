@@ -1,4 +1,5 @@
-// The settings: what the user decides for themselves, on a page over the whole window.
+// The settings: what the user decides for themselves, in the middle of the window. The rest of it
+// is blurred meanwhile.
 
 import { ComboBox, ScrollView, Slider } from "std-widgets.slint";
 import { Theme, Avatar, Field, Icon, Icons, LinkButton, PrimaryButton, Segments, SmallButton, Tip } from "parts.slint";
@@ -15,6 +16,26 @@ export enum Tab { account, voice, appearance, accessibility, keyboard, system, u
 export global Prefs {
     in-out property <bool> shown;
     in-out property <Tab> tab;
+    // Shows them, once what's behind them is drawn.
+    callback open();
+    in-out property <bool> opening;
+    // What's behind them: a picture of the window without them, blurred.
+    in-out property <image> backdrop;
+    callback draw-backdrop();
+    // While it's made, they aren't to be in it. (Nor hidden, which takes the keyboard from them.)
+    in property <bool> away;
+    // Whether it's to be drawn, and how soon. Whoever asks last says when.
+    in-out property <bool> draws;
+    in-out property <duration> draws-in;
+    in-out property <int> asked;
+    public function draw-in(in: duration) {
+        self.draws-in = in;
+        self.draws = true;
+        self.asked += 1;
+    }
+    public function draw-soon() { self.draw-in(1ms); }
+    // Once the window rests: it's pulled, or its colors are changing.
+    public function draw-later() { self.draw-in(150ms); }
 
     // While the user's picture is being made ready.
     in property <bool> picture-busy;
@@ -35,6 +56,7 @@ export global Prefs {
     }
     public function close() {
         self.shown = false;
+        self.backdrop = @image-url("");
         self.password-note = "";
         self.forget-passwords();
     }
@@ -857,15 +879,28 @@ export component SettingsPage inherits Rectangle {
     callback set-share-game(bool);
     callback close;
 
-    private property <bool> narrow: self.width < 800px;
+    private property <bool> narrow: panel.width < 800px;
     private property <Tab> tab: Prefs.tab;
     changed tab => { scroll.content-y = 0px; }
 
-    background: Theme.base;
+    // What's behind changes with the window, whose size also depends on how large everything is
+    // shown.
+    changed width => { Prefs.draw-later(); }
+    changed height => { Prefs.draw-later(); }
+    private property <color> look: Theme.base.mix(Theme.accent, 50%).mix(Theme.text, 50%);
+    changed look => { Prefs.draw-later(); }
+
     init => { keys.focus(); }
 
-    // What's behind it isn't to be clicked.
-    TouchArea { }
+    Image {
+        width: 100%;
+        height: 100%;
+        source: Prefs.backdrop;
+        image-fit: fill;
+    }
+    Rectangle { background: black.with-alpha(Theme.light ? 12% : 20%); }
+    // What's behind it isn't to be clicked, but closes it.
+    TouchArea { clicked => { root.close(); } }
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
@@ -874,119 +909,135 @@ export component SettingsPage inherits Rectangle {
             }
             reject
         }
-        HorizontalLayout {
-            Rectangle {
-                width: root.narrow ? 180px : 230px;
-                background: Theme.panel;
-                accessible-role: tab-list;
-                accessible-label: "Settings";
-                VerticalLayout {
-                    padding: 10px;
-                    padding-top: 0px;
-                    spacing: 2px;
-                    HorizontalLayout {
-                        height: 56px;
-                        padding-left: 10px;
-                        Text {
-                            text: "Settings";
-                            color: Theme.text;
-                            font-size: 18px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                    }
-                    TabButton { name: "Account"; icon: Icons.person; tab: Tab.account; }
-                    TabButton { name: "Voice & Video"; icon: Icons.microphone; tab: Tab.voice; }
-                    TabButton { name: "Appearance"; icon: Icons.palette; tab: Tab.appearance; }
-                    TabButton { name: "Accessibility"; icon: Icons.accessibility; tab: Tab.accessibility; }
-                    TabButton { name: "Keyboard"; icon: Icons.keyboard; tab: Tab.keyboard; }
-                    TabButton { name: "System"; icon: Icons.power; tab: Tab.system; }
-                    TabButton { name: "Updates"; icon: Icons.download; tab: Tab.updates; news: Updates.ready; }
-                    TabButton { name: "About"; icon: Icons.info; tab: Tab.about; }
-                    Rectangle { vertical-stretch: 1; }
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
+        panel := Rectangle {
+            width: min(root.width - 40px, clamp(root.width * 76%, 820px, 1080px));
+            height: min(root.height - 40px, clamp(root.height * 84%, 580px, 860px));
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Theme.line;
+            background: Theme.base;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: black.with-alpha(50%);
+            TouchArea { }
+            HorizontalLayout {
+                // (Within its line, and with its corners.)
+                padding: 1px;
                 Rectangle {
-                    height: 56px;
-                    HorizontalLayout {
-                        padding-left: root.narrow ? 20px : 32px;
-                        padding-right: 14px;
-                        Text {
-                            text: Prefs.tab == Tab.account ? "Account"
-                                : Prefs.tab == Tab.voice ? "Voice & Video"
-                                : Prefs.tab == Tab.appearance ? "Appearance"
-                                : Prefs.tab == Tab.accessibility ? "Accessibility"
-                                : Prefs.tab == Tab.keyboard ? "Keyboard"
-                                : Prefs.tab == Tab.system ? "System"
-                                : Prefs.tab == Tab.updates ? "Updates" : "About";
-                            color: Theme.text;
-                            font-size: 18px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            SmallButton { icon: Icons.cross; tip: "Close (Esc)"; clicked => { root.close(); } }
-                        }
-                    }
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
-                }
-                scroll := ScrollView {
-                    vertical-stretch: 1;
-                    content-width: self.visible-width;
-                    content-height: content.preferred-height;
-                    content := VerticalLayout {
-                        x: 0px;
-                        y: 0px;
-                        width: min(scroll.visible-width, 680px);
-                        padding: root.narrow ? 20px : 32px;
-                        padding-top: 20px;
-                        if Prefs.tab == Tab.account: AccountTab {
-                            name: root.name;
-                            picture: root.picture;
-                            initial: root.initial;
-                            tint: root.tint;
-                        }
-                        if Prefs.tab == Tab.voice: VoiceTab {
-                            trouble: root.trouble;
-                            fps: root.share-fps;
-                            bitrate: root.share-bitrate;
-                            with-sound: root.share-sound;
-                            game: root.share-game;
-                            set-fps(i) => { root.set-share-fps(i); }
-                            set-bitrate(i) => { root.set-share-bitrate(i); }
-                            set-sound(with) => { root.set-share-sound(with); }
-                            set-game(game) => { root.set-share-game(game); }
-                        }
-                        if Prefs.tab == Tab.appearance: AppearanceTab { }
-                        if Prefs.tab == Tab.accessibility: AccessibilityTab { }
-                        if Prefs.tab == Tab.keyboard: KeyboardTab { }
-                        if Prefs.tab == Tab.system: SystemTab { }
-                        if Prefs.tab == Tab.updates: UpdatesTab { }
-                        if Prefs.tab == Tab.about: AboutTab { logo: root.logo; }
-                    }
-                }
-                if root.notice != "": Rectangle {
-                    background: Theme.danger.with-alpha(14%);
-                    HorizontalLayout {
+                    width: root.narrow ? 180px : 230px;
+                    background: Theme.panel;
+                    border-top-left-radius: 13px;
+                    border-bottom-left-radius: 13px;
+                    accessible-role: tab-list;
+                    accessible-label: "Settings";
+                    VerticalLayout {
                         padding: 10px;
-                        padding-left: root.narrow ? 20px : 32px;
-                        padding-right: 14px;
-                        spacing: 10px;
-                        Text {
-                            text: root.notice;
-                            color: Theme.danger;
-                            font-size: 13px;
-                            wrap: word-wrap;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
+                        padding-top: 0px;
+                        spacing: 2px;
+                        HorizontalLayout {
+                            height: 56px;
+                            padding-left: 10px;
+                            Text {
+                                text: "Settings";
+                                color: Theme.text;
+                                font-size: 18px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
                         }
-                        VerticalLayout {
-                            alignment: center;
-                            SmallButton { icon: Icons.cross; tip: "Dismiss"; clicked => { root.notice = ""; } }
+                        TabButton { name: "Account"; icon: Icons.person; tab: Tab.account; }
+                        TabButton { name: "Voice & Video"; icon: Icons.microphone; tab: Tab.voice; }
+                        TabButton { name: "Appearance"; icon: Icons.palette; tab: Tab.appearance; }
+                        TabButton { name: "Accessibility"; icon: Icons.accessibility; tab: Tab.accessibility; }
+                        TabButton { name: "Keyboard"; icon: Icons.keyboard; tab: Tab.keyboard; }
+                        TabButton { name: "System"; icon: Icons.power; tab: Tab.system; }
+                        TabButton { name: "Updates"; icon: Icons.download; tab: Tab.updates; news: Updates.ready; }
+                        TabButton { name: "About"; icon: Icons.info; tab: Tab.about; }
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Rectangle {
+                        height: 56px;
+                        HorizontalLayout {
+                            padding-left: root.narrow ? 20px : 32px;
+                            padding-right: 14px;
+                            Text {
+                                text: Prefs.tab == Tab.account ? "Account"
+                                    : Prefs.tab == Tab.voice ? "Voice & Video"
+                                    : Prefs.tab == Tab.appearance ? "Appearance"
+                                    : Prefs.tab == Tab.accessibility ? "Accessibility"
+                                    : Prefs.tab == Tab.keyboard ? "Keyboard"
+                                    : Prefs.tab == Tab.system ? "System"
+                                    : Prefs.tab == Tab.updates ? "Updates" : "About";
+                                color: Theme.text;
+                                font-size: 18px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                SmallButton { icon: Icons.cross; tip: "Close (Esc)"; clicked => { root.close(); } }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                    }
+                    scroll := ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.visible-width;
+                        content-height: content.preferred-height;
+                        content := VerticalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: min(scroll.visible-width, 680px);
+                            padding: root.narrow ? 20px : 32px;
+                            padding-top: 20px;
+                            if Prefs.tab == Tab.account: AccountTab {
+                                name: root.name;
+                                picture: root.picture;
+                                initial: root.initial;
+                                tint: root.tint;
+                            }
+                            if Prefs.tab == Tab.voice: VoiceTab {
+                                trouble: root.trouble;
+                                fps: root.share-fps;
+                                bitrate: root.share-bitrate;
+                                with-sound: root.share-sound;
+                                game: root.share-game;
+                                set-fps(i) => { root.set-share-fps(i); }
+                                set-bitrate(i) => { root.set-share-bitrate(i); }
+                                set-sound(with) => { root.set-share-sound(with); }
+                                set-game(game) => { root.set-share-game(game); }
+                            }
+                            if Prefs.tab == Tab.appearance: AppearanceTab { }
+                            if Prefs.tab == Tab.accessibility: AccessibilityTab { }
+                            if Prefs.tab == Tab.keyboard: KeyboardTab { }
+                            if Prefs.tab == Tab.system: SystemTab { }
+                            if Prefs.tab == Tab.updates: UpdatesTab { }
+                            if Prefs.tab == Tab.about: AboutTab { logo: root.logo; }
+                        }
+                    }
+                    if root.notice != "": Rectangle {
+                        background: Theme.danger.with-alpha(14%);
+                        border-bottom-right-radius: 13px;
+                        HorizontalLayout {
+                            padding: 10px;
+                            padding-left: root.narrow ? 20px : 32px;
+                            padding-right: 14px;
+                            spacing: 10px;
+                            Text {
+                                text: root.notice;
+                                color: Theme.danger;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                SmallButton { icon: Icons.cross; tip: "Dismiss"; clicked => { root.notice = ""; } }
+                            }
                         }
                     }
                 }

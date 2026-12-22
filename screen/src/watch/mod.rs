@@ -42,6 +42,8 @@ enum Message {
     Datagram(Kind, Bytes, Instant),
     /// The window's size or place changed.
     Repaint,
+    /// The app wants a small picture of what shows.
+    Look,
 }
 
 /// A stream that's watched. It ends when this is dropped.
@@ -76,6 +78,7 @@ impl Watch {
             size: None,
             clock: None,
             tally: Tally::default(),
+            asked: false,
         };
         thread::Builder::new()
             .name("watch".into())
@@ -136,6 +139,11 @@ impl Watch {
     pub fn repaint(&self) {
         let _ = self.inbox.send(Message::Repaint);
     }
+
+    /// Asks for a small picture of what shows, which comes as [`Event::Looks`] if there is any.
+    pub fn look(&self) {
+        let _ = self.inbox.send(Message::Look);
+    }
 }
 
 /// The thread that does it.
@@ -150,6 +158,8 @@ struct Watcher {
     size: Option<(u32, u32)>,
     clock: Option<Clock>,
     tally: Tally,
+    /// The app wants a small picture of what shows.
+    asked: bool,
 }
 
 /// What was shown since it was told last.
@@ -253,6 +263,13 @@ impl Watcher {
             if repaint && !shown {
                 screen.painter.repaint()?;
             }
+            if std::mem::take(&mut self.asked) {
+                match screen.painter.look() {
+                    Ok(None) => {}
+                    Ok(Some(look)) => (self.tell)(Event::Looks(look)),
+                    Err(e) => tracing::warn!("no small picture of what shows: {e:#}"),
+                }
+            }
             let rtt = self.network.rtt().as_micros() as u64;
             let trip = self.clock.map_or(0, |clock| 2 * u64::from(clock.trip_us));
             let network = &self.network;
@@ -283,6 +300,7 @@ impl Watcher {
                 }
                 Message::Datagram(..) => {}
                 Message::Repaint => repaint = true,
+                Message::Look => self.asked = true,
             }
             next = self.messages.try_recv().ok();
         }

@@ -6,8 +6,9 @@ use crate::{
     control::cursor,
     decoder::{Color, Picture},
     gpu::Gpu,
+    kinds::sources::Thumbnail,
     lock,
-    shader::Program,
+    shader::{Program, whole},
 };
 use anyhow::{Context as _, Result};
 use koeyo_common::input::Look;
@@ -294,6 +295,14 @@ const HANDOVER: Duration = Duration::from_millis(500);
 /// Enough that drawing never waits for the screen.
 const BUFFERS: u32 = 3;
 
+/// How large a small picture of what shows is at most.
+const LOOK_SIZE: Area = Area {
+    x: 0,
+    y: 0,
+    width: 480,
+    height: 480,
+};
+
 impl Painter {
     pub fn new(gpu: &Gpu, canvas: &Canvas) -> Result<Self> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
@@ -388,7 +397,7 @@ impl Painter {
                         )
                         .context("resizing the picture")?;
                 }
-                let target = target(&self.gpu, &self.chain)?;
+                let target = target(&self.gpu, &unsafe { self.chain.GetBuffer(0) }?)?;
                 &self.target.insert((target, place.size)).0
             }
         };
@@ -417,15 +426,28 @@ impl Painter {
             .ok()
             .context("showing the picture")
     }
+
+    /// A small picture of what was shown last, if anything was.
+    pub fn look(&self) -> Result<Option<Thumbnail>> {
+        let Some(shown) = &self.shown else {
+            return Ok(None);
+        };
+        let fit = LOOK_SIZE.fit(shown.size);
+        let size = (fit.width.max(1) as u32, fit.height.max(1) as u32);
+        let texture = self.gpu.texture(DXGI_FORMAT_B8G8R8A8_UNORM, size, None)?;
+        let target = target(&self.gpu, &texture)?;
+        let context = &self.gpu.context;
+        unsafe { context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())])) };
+        let show = shown.show(size);
+        (self.program).draw(context, &target, whole(size), &shown.planes, &show);
+        self.gpu.thumbnail(&texture, size).map(Some)
+    }
 }
 
-/// What's drawn to next.
-fn target(gpu: &Gpu, chain: &IDXGISwapChain1) -> Result<ID3D11RenderTargetView> {
+/// For shaders to draw to the texture by.
+fn target(gpu: &Gpu, texture: &ID3D11Texture2D) -> Result<ID3D11RenderTargetView> {
     let mut target = None;
-    unsafe {
-        let buffer: ID3D11Texture2D = chain.GetBuffer(0)?;
-        (gpu.device).CreateRenderTargetView(&buffer, None, Some(&mut target))?;
-    }
+    unsafe { (gpu.device).CreateRenderTargetView(texture, None, Some(&mut target))? };
     target.context("CreateRenderTargetView returned nothing")
 }
 

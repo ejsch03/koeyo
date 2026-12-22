@@ -294,7 +294,7 @@ component Chat inherits Rectangle {
     }
     function open-account() {
         Prefs.tab = Tab.account;
-        Prefs.shown = true;
+        Prefs.open();
     }
     public function focus-text() { composer.focus-text(); }
     public function type(text: string) { composer.type(text); }
@@ -326,7 +326,7 @@ component Chat inherits Rectangle {
                 return accept;
             }
             if (event.modifiers.control && event.text == ",") {
-                Prefs.shown = true;
+                Prefs.open();
                 return accept;
             }
             // (Also when what's typed has no use for it.)
@@ -569,7 +569,7 @@ component Chat inherits Rectangle {
                             IconToggle {
                                 icon: Icons.gear;
                                 label: "Settings";
-                                clicked => { Prefs.shown = true; }
+                                clicked => { Prefs.open(); }
                             }
                         }
                     }
@@ -1069,6 +1069,18 @@ export component AppWindow inherits Window {
 
     changed page => {
         if (page == Page.chat) { chat.focus-text(); }
+        Prefs.draw-soon();
+    }
+    // What's behind the settings is drawn before they show, and when that changes.
+    property <int> asked: Prefs.asked;
+    changed asked => { if (Prefs.draws) { drawing.restart(); } }
+    drawing := Timer {
+        interval: Prefs.draws-in;
+        running: Prefs.draws;
+        triggered => {
+            Prefs.draws = false;
+            Prefs.draw-backdrop();
+        }
     }
 
     chat := Chat {
@@ -1174,7 +1186,7 @@ export component AppWindow inherits Window {
         leave => { root.leave(); }
     }
     if Prefs.shown: SettingsPage {
-        x: 0px;
+        x: Prefs.away ? root.width : 0px;
         y: 0px;
         width: root.width;
         height: root.height;

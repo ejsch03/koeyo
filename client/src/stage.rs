@@ -2,8 +2,8 @@
 //! network for it is up to [`crate::screens`].)
 
 use crate::{
-    AppWindow, Lending, SourceRow, ViewerRow, net::Command, rooms::Rooms, screens::Wanted,
-    settings::ScreenSettings,
+    AppWindow, Lending, Prefs, SourceRow, ViewerRow, backdrop, net::Command, rooms::Rooms,
+    screens::Wanted, settings::ScreenSettings,
 };
 use anyhow::Result;
 use koeyo_common::proto::*;
@@ -106,6 +106,8 @@ struct Watched {
     silent: u32,
     /// The sharer lets the user control it.
     lent: bool,
+    /// How it looked when it was asked last (see [`Stage::ask_look`]).
+    look: Option<Thumbnail>,
 }
 
 /// What the user shares.
@@ -259,6 +261,7 @@ impl Stage {
             size: None,
             silent: 0,
             lent: false,
+            look: None,
         });
         if let Some(surface) = &self.surface {
             surface.hide(); // what was shown before
@@ -358,16 +361,35 @@ impl Stage {
         self.command(Command::Hold(hold));
     }
 
-    /// Puts the picture where there's room for it.
-    pub fn place(&self) {
-        let size = self.watched.as_ref().and_then(|watched| watched.size);
-        let (Some(surface), Some(size)) = (&self.surface, size) else {
-            return;
+    /// Asks how the picture looks, for what's drawn behind the settings. Returns whether there
+    /// is one, which then comes in a moment.
+    pub fn ask_look(&mut self) -> bool {
+        let Some(watched) = &mut self.watched else {
+            return false;
         };
-        let window = self.window();
-        if window.get_stream_behind() {
-            return surface.hide(); // it would cover that
+        watched.look = None;
+        let any = watched.size.is_some();
+        if any {
+            self.command(Command::Look);
         }
+        any
+    }
+
+    /// How the picture looked then, and where it goes now.
+    pub fn looked(&self) -> Option<backdrop::Watched> {
+        let watched = self.watched.as_ref()?;
+        let look = watched.look.clone()?;
+        let (seen, picture) = self.areas(watched.size?);
+        Some(backdrop::Watched {
+            look,
+            seen,
+            picture,
+        })
+    }
+
+    /// Where the window has room for a picture of that size: what of it is seen, and all of it.
+    fn areas(&self, size: (u32, u32)) -> (Area, Area) {
+        let window = self.window();
         let scale = window.window().scale_factor();
         let pixels = |length: f32| (length * scale).round() as i32;
         let (left, top) = (window.get_stream_x(), window.get_stream_y());
@@ -385,9 +407,25 @@ impl Stage {
             height: picture.height - hidden,
             ..picture
         };
+        (seen, picture)
+    }
+
+    /// Puts the picture where there's room for it.
+    pub fn place(&self) {
+        let size = self.watched.as_ref().and_then(|watched| watched.size);
+        let (Some(surface), Some(size)) = (&self.surface, size) else {
+            return;
+        };
+        let window = self.window();
+        if window.get_stream_behind() {
+            return surface.hide(); // it would cover that
+        }
+        let (seen, picture) = self.areas(size);
         if surface.place(seen, picture) {
             self.command(Command::Repaint);
         }
+        let scale = window.window().scale_factor();
+        let pixels = |length: f32| (length * scale).round() as i32;
         let hole = window.get_person_shown().then(|| Area {
             x: pixels(window.get_person_x()),
             y: pixels(window.get_person_y()),
@@ -466,6 +504,14 @@ impl Stage {
             watch::Event::Failed(why) => {
                 watched.size = None;
                 self.cannot_show(&why);
+            }
+            watch::Event::Looks(look) => {
+                watched.look = Some(look);
+                // The settings waited for it.
+                let prefs = window.global::<Prefs>();
+                if prefs.get_opening() || prefs.get_shown() {
+                    prefs.invoke_draw_soon();
+                }
             }
             watch::Event::Holds(holds) => {
                 // (It may have ended meanwhile.)

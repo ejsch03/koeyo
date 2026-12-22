@@ -258,6 +258,13 @@ impl Screens {
         }
     }
 
+    /// Asks for a small picture of what's watched.
+    pub fn look(&self) {
+        if let Some(watched) = &self.watched {
+            watched.watch.look();
+        }
+    }
+
     /// How loud it's to be.
     pub fn set_volume(&self, volume: f32) {
         if let Some(watched) = &self.watched {

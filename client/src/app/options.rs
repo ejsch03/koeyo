@@ -6,7 +6,7 @@ use super::{
     look_for_devices,
 };
 use crate::{
-    AppWindow, Prefs, Tab, autostart,
+    AppWindow, Prefs, Tab, autostart, backdrop,
     chime::Chime,
     settings::{LOUDEST, Preferences},
 };
@@ -15,8 +15,24 @@ use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc};
 use tracing::warn;
 
+/// How long the settings wait for a picture of what's watched, in milliseconds.
+const PATIENCE: i64 = 150;
+
 pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let prefs = window.global::<Prefs>();
+    let on = app.clone();
+    prefs.on_open(move || {
+        let mut app = on.borrow_mut();
+        let tab = app.window().global::<Prefs>().get_tab();
+        app.open_settings(tab);
+    });
+    let on = app.clone();
+    prefs.on_draw_backdrop(move || {
+        let app = on.borrow();
+        let (window, watched) = (app.window(), app.stage.looked());
+        drop(app);
+        backdrop::show(&window, watched.as_ref());
+    });
     let on = app.clone();
     prefs.on_choose_picture(move || files::choose_picture(on.clone(), Whose::Mine));
     let on = app.clone();
@@ -106,11 +122,19 @@ impl App {
         show(&self.window(), &self.settings.preferences);
     }
 
-    pub(super) fn open_settings(&self, tab: Tab) {
+    /// Opens the settings, once what's behind them is drawn.
+    pub(super) fn open_settings(&mut self, tab: Tab) {
         let window = self.window();
         let prefs = window.global::<Prefs>();
         prefs.set_tab(tab);
-        prefs.set_shown(true);
+        if prefs.get_shown() || prefs.get_opening() {
+            return;
+        }
+        prefs.set_opening(true);
+        match self.stage.ask_look() {
+            true => prefs.invoke_draw_in(PATIENCE),
+            false => prefs.invoke_draw_soon(),
+        }
     }
 
     fn open_at_start(&self, opens: bool) {

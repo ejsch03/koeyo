@@ -1,5 +1,6 @@
 //! A GPU, to use with Direct3D 11.
 
+use crate::kinds::sources::Thumbnail;
 use anyhow::{Context as _, Result};
 use windows::{
     Win32::{
@@ -118,7 +119,19 @@ impl Gpu {
         texture.context("CreateTexture2D returned no texture")
     }
 
-    /// What's in a texture: rows of bytes, and how many each has. Slow, so it's for tests.
+    /// A small picture that was drawn to a texture, whose pixels are blue, green, red and alpha.
+    pub fn thumbnail(&self, texture: &ID3D11Texture2D, size: (u32, u32)) -> Result<Thumbnail> {
+        let (bytes, row) = self.read(texture)?;
+        let rows = bytes.chunks(row).take(size.1 as usize);
+        let pixels = rows.flat_map(|row| row[..size.0 as usize * 4].as_chunks::<4>().0);
+        Ok(Thumbnail {
+            pixels: pixels.flat_map(|&[b, g, r, _]| [r, g, b, 255]).collect(),
+            size,
+        })
+    }
+
+    /// What's in a texture: rows of bytes, and how many each has. Slow, so it's for tests and
+    /// small pictures.
     pub fn read(&self, texture: &ID3D11Texture2D) -> Result<(Vec<u8>, usize)> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };

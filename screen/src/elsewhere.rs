@@ -183,6 +183,10 @@ pub mod watch {
         pub fn repaint(&self) {
             match self.0 {}
         }
+
+        pub fn look(&self) {
+            match self.0 {}
+        }
     }
 }
 

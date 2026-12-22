@@ -89,6 +89,11 @@ Everyone may change their own name, picture and password, in the settings.
 ## Settings
 
 The gear at the bottom left opens them, beside what mutes and deafens; so does Ctrl and the comma.
+They float in the middle of the window, and Esc or a click beside them closes them. The rest of the
+window is blurred meanwhile, with what's being watched: as Slint has nothing for that,
+`client/src/backdrop.rs` takes a picture of the window as they open, and again when its size or the
+theme changes.
+
 They're kept on the computer, for whoever uses it (`client/src/settings.rs`), but for the account's.
 
 - **Account**: one's picture, name and password, and logging out. (One's picture in the corner opens

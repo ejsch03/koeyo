@@ -248,11 +248,5 @@ fn thumbnail(target: Target, most: (u32, u32)) -> Result<Thumbnail> {
     );
     let copy = Scaled::new(&gpu, frame.size, size)?;
     Scaler::new(&gpu)?.scale(&readable(&gpu, &frame.texture)?, &copy);
-    let (bytes, row) = gpu.read(copy.texture())?;
-    let rows = bytes.chunks(row).take(size.1 as usize);
-    let pixels = rows.flat_map(|row| row[..size.0 as usize * 4].as_chunks::<4>().0);
-    Ok(Thumbnail {
-        pixels: pixels.flat_map(|&[b, g, r, _]| [r, g, b, 255]).collect(),
-        size,
-    })
+    gpu.thumbnail(copy.texture(), size)
 }

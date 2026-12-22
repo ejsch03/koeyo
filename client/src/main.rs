@@ -3,6 +3,7 @@
 
 mod app;
 mod autostart;
+mod backdrop;
 mod badge;
 mod chime;
 mod crowd;

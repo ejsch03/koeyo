@@ -81,6 +81,8 @@ pub enum Command {
     Volume(f32),
     /// The size or the place of what shows it changed.
     Repaint,
+    /// Asks for a small picture of what shows ([`watch::Event::Looks`]).
+    Look,
     /// Ends the connection, or stops connecting.
     Leave,
     /// Ends the thread. [`Command::Leave`] has to come before it.
@@ -367,6 +369,7 @@ async fn stay(
                 Some(Command::Typed(scan, up)) => screens.typed(scan, up),
                 Some(Command::Volume(volume)) => screens.set_volume(volume),
                 Some(Command::Repaint) => screens.repaint(),
+                Some(Command::Look) => screens.look(),
                 Some(Command::Upload { tag, name, content }) => {
                     let (connection, events) = (connection.clone(), events.clone());
                     transfers.spawn(async move {
