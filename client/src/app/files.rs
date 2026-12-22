@@ -448,6 +448,9 @@ impl App {
             Ok(body) => {
                 window.set_notice("".into());
                 if body != found.body {
+                    if body.len() > found.body.len() {
+                        window.invoke_follow_next();
+                    }
                     self.tell(ToServer::Edit { message, body });
                 }
                 self.end_edit();
@@ -479,6 +482,7 @@ impl App {
     /// Reacts with `emoji`, or takes it back if the user did already.
     fn react(&mut self, message: MessageId, emoji: &str) {
         if self.toggle_reaction(message, emoji) == Some(true) {
+            self.window().invoke_follow_next();
             self.settings.reacted(emoji);
             self.save();
             self.show_favorites();
@@ -740,6 +744,7 @@ impl App {
         talk.set_gifs_shown(false);
         talk.set_replying("".into());
         self.tell(message);
+        window.invoke_follow_next();
         window.invoke_focus_text();
     }
 }

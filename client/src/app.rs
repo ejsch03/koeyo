@@ -2335,6 +2335,7 @@ impl App {
                 let log = chat.logs.entry(channel).or_default();
                 if log.reacted(message, reactions) && chat.current == Some(channel) {
                     self.refresh();
+                    window.invoke_follow();
                 }
             }
             ToClient::Deleted { channel, message } => {

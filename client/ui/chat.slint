@@ -894,8 +894,9 @@ export component MessageItem inherits Rectangle {
     // Between which heights of the window messages show.
     in property <length> above;
     in property <length> below;
-    // How much is free above it.
+    // How much is free above it, and below it.
     in property <length> headroom;
+    in property <length> footroom;
     callback link-clicked(string);
 
     // The pointer is on it or on its toolbar, or a menu of it is open.
@@ -1190,6 +1191,7 @@ export component MessageItem inherits Rectangle {
                 }
             }
         }
+        if root.footroom > 0px: Rectangle { height: root.footroom; }
     }
 
     menu := MessageMenu {

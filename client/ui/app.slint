@@ -278,6 +278,9 @@ component Chat inherits Rectangle {
     public function follow() {
         if (following) { show-newest(); }
     }
+    // The user did something that makes the channel longer: they're to see its end once it's
+    // there, wherever they are now.
+    public function follow-next() { following = true; }
     // To be called once this many older messages came before the others, which stay where
     // they are.
     public function keep-place(added: int) {
@@ -683,6 +686,8 @@ component Chat inherits Rectangle {
                                 message: message;
                                 // (The oldest can be seen below what floats over them.)
                                 headroom: i == 0 && !root.more && root.player-there ? player.faded : 0px;
+                                // (The newest keeps some distance from the text box.)
+                                footroom: i == root.messages.length - 1 ? 12px : 0px;
                                 // (Beside the author's picture, and not quite to the edge.)
                                 room: max(100px, list.width - 100px);
                                 above: list.absolute-position.y + (root.player-there ? player.covered : 0px);
@@ -757,8 +762,7 @@ component Chat inherits Rectangle {
                             complete(i) => { root.complete(i) }
                             post(body) => {
                                 if (root.post(body)) {
-                                    // Who posts wants to see it.
-                                    root.following = true;
+                                    root.follow-next();
                                     return true;
                                 }
                                 false
@@ -1057,6 +1061,7 @@ export component AppWindow inherits Window {
 
     public function show-newest() { chat.show-newest(); }
     public function follow() { chat.follow(); }
+    public function follow-next() { chat.follow-next(); }
     public function keep-place(added: int) { chat.keep-place(added); }
     public function focus-text() { chat.focus-text(); }
     public function write(text: string) { chat.write(text); }
