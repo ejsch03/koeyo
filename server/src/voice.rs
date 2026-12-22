@@ -333,6 +333,15 @@ impl Sessions {
         }
     }
 
+    /// Tells someone who shares how long packets may be to get to everyone who watches, if that's
+    /// news. (As the sessions are locked, it hears of it before the next one watches.)
+    fn tell_room(&self, sharer: SessionId, stream: &SharedStream) {
+        let room = stream.lock().unwrap().take_new_room();
+        if let (Some(room), Some(place)) = (room, self.place(sharer)) {
+            place.tell(ToClient::Room(room));
+        }
+    }
+
     /// A client watches nothing anymore.
     fn unwatch(&mut self, id: SessionId) {
         let place = self.place_mut(id);
@@ -540,6 +549,7 @@ impl<'a> Seat<'a> {
         }
         let line = self.connection.clone();
         (stream.lock().unwrap()).watch(self.id, line, wishes.sound);
+        sessions.tell_room(sharer, &stream);
         if let Some(place) = sessions.place(sharer) {
             let viewer = self.id;
             place.tell(ToClient::Watched { viewer, wishes });
@@ -594,7 +604,9 @@ impl<'a> Seat<'a> {
             let now = Instant::now();
             let allowed = match kind {
                 Kind::Voice => datagram.len() <= MAX_PACKET && voice.take(1.0, now),
-                Kind::Video | Kind::Sound | Kind::Clock => shared.take(datagram.len() as f32, now),
+                Kind::Video | Kind::Tight | Kind::Sound | Kind::Clock => {
+                    shared.take(datagram.len() as f32, now)
+                }
                 Kind::Report | Kind::Missing | Kind::Ping | Kind::Pointer => reports.take(1.0, now),
                 Kind::Input => datagram.len() <= MAX_INPUT && input.take(1.0, now),
                 Kind::Music => false,
@@ -616,14 +628,14 @@ impl<'a> Seat<'a> {
         match kind {
             Kind::Voice => self.say(&sessions, datagram),
             Kind::Music | Kind::Ping => {}
-            Kind::Video | Kind::Sound | Kind::Clock | Kind::Pointer => {
+            Kind::Video | Kind::Tight | Kind::Sound | Kind::Clock | Kind::Pointer => {
                 let Some(stream) = sessions.stream(self.id) else {
                     return;
                 };
                 drop(sessions);
                 let mut stream = stream.lock().unwrap();
                 match kind {
-                    Kind::Video => stream.video(datagram, content, now),
+                    Kind::Video | Kind::Tight => stream.video(kind, datagram, content, now),
                     Kind::Sound => stream.sound(datagram),
                     Kind::Pointer => stream.pointer(datagram),
                     _ => stream.clock(datagram),
@@ -635,13 +647,20 @@ impl<'a> Seat<'a> {
                     return;
                 };
                 drop(sessions);
-                let mut stream = stream.lock().unwrap();
+                let watched = stream;
+                let mut stream = watched.lock().unwrap();
                 if kind == Kind::Input {
                     stream.input(self.id, datagram);
                 } else if kind == Kind::Report {
                     let report = datagram::decode::<Report>(&content);
                     if let Some(report) = report.filter(|report| Some(report.to) == sharer) {
                         stream.report(self.id, datagram, &report);
+                        if stream.has_new_room() {
+                            // (Sessions are always locked first.)
+                            drop(stream);
+                            let sessions = self.shared.voice.sessions();
+                            sessions.tell_room(report.to, &watched);
+                        }
                     }
                 } else {
                     let missing = datagram::decode::<Missing>(&content);

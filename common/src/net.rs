@@ -6,17 +6,21 @@
 
 pub use crate::congestion::set_video;
 
-use crate::{congestion::WithFloor, proto::VERSION};
+use crate::{
+    congestion::WithFloor,
+    proto::{NEWEST, VERSION},
+};
 use bytes::Bytes;
 use quinn::{
     AckFrequencyConfig, ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig,
     IdleTimeout, ServerConfig, TokioRuntime, TransportConfig, VarInt,
-    crypto::rustls::{QuicClientConfig, QuicServerConfig},
+    crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig},
 };
+use quinn_proto::RandomConnectionIdGenerator;
 use rustls::{
     DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature},
+    crypto::{CryptoProvider, aws_lc_rs, verify_tls12_signature, verify_tls13_signature},
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
 };
 use sha2::{Digest, Sha256};
@@ -43,8 +47,15 @@ const VOICE_WAITING: usize = 64 * 1024;
 const SOCKET_BUFFER: usize = 4 * 1024 * 1024;
 
 /// Every so many packets are acknowledged, instead of every second one: there are thousands
-/// per second with video, and it's not QUIC that makes up for lost ones.
-const ACKNOWLEDGED: VarInt = VarInt::from_u32(10);
+/// per second with video, and it's not QUIC that makes up for lost ones. (With many more, files
+/// would wait for it: only so many packets may be on their way.)
+const ACKNOWLEDGED: VarInt = VarInt::from_u32(20);
+
+/// Each packet begins with an id of the connection, of so many bytes, which whoever gets it
+/// picked. QUIC's own have 8. A server tells all its connections apart by that; a client has one,
+/// or two for a moment, each with a few ids.
+const SERVER_ID: usize = 3;
+const CLIENT_ID: usize = 1;
 
 /// What the server closes a connection with whose user was taken off it.
 pub const REMOVED: VarInt = VarInt::from_u32(4);
@@ -164,7 +175,18 @@ pub const MOST_UPLOADS: u32 = 3;
 pub const MOST_FETCHES: u32 = 6;
 
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    let mut provider = aws_lc_rs::default_provider();
+    // The quickest first, as all that's sent is encrypted: a server does it for each viewer.
+    let quickest = aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256;
+    (provider.cipher_suites).sort_by_key(|suite| suite.suite() != quickest.suite());
+    Arc::new(provider)
+}
+
+/// Whether the other side speaks [`NEWEST`].
+pub fn is_newest(connection: &Connection) -> bool {
+    let told = connection.handshake_data();
+    let told = told.and_then(|data| data.downcast::<HandshakeData>().ok());
+    told.is_some_and(|told| told.protocol.as_deref() == Some(NEWEST))
 }
 
 fn transport() -> TransportConfig {
@@ -207,7 +229,7 @@ pub fn listen(addr: SocketAddr, identity: Identity) -> Result<Endpoint> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(vec![identity.certificate], identity.key)?;
-    tls.alpn_protocols = vec![VERSION.to_vec()];
+    tls.alpn_protocols = [NEWEST, VERSION].map(<[u8]>::to_vec).into();
     let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     let mut transport = transport();
     // Everything goes over the one stream that the client opens first, but files: they're
@@ -219,22 +241,29 @@ pub fn listen(addr: SocketAddr, identity: Identity) -> Result<Endpoint> {
 }
 
 fn endpoint(addr: SocketAddr, server: Option<ServerConfig>) -> Result<Endpoint> {
-    let (config, runtime) = (EndpointConfig::default(), Arc::new(TokioRuntime));
+    let id = if server.is_some() {
+        SERVER_ID
+    } else {
+        CLIENT_ID
+    };
+    let mut config = EndpointConfig::default();
+    config.cid_generator(move || Box::new(RandomConnectionIdGenerator::new(id)));
+    let runtime = Arc::new(TokioRuntime);
     Ok(Endpoint::new(config, server, socket(addr)?, runtime)?)
 }
 
 /// What a client connects to servers from.
 pub fn client() -> Result<Endpoint> {
-    client_speaking(VERSION)
+    client_speaking(&[NEWEST, VERSION])
 }
 
-fn client_speaking(version: &[u8]) -> Result<Endpoint> {
+fn client_speaking(versions: &[&[u8]]) -> Result<Endpoint> {
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AnyServer(provider())))
         .with_no_client_auth();
-    tls.alpn_protocols = vec![version.to_vec()];
+    tls.alpn_protocols = versions.iter().map(|version| version.to_vec()).collect();
     let mut config = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
     let mut transport = transport();
     transport.keep_alive_interval(Some(KEEP_ALIVE));
@@ -390,9 +419,59 @@ mod tests {
                 let _ = client.await;
             }
         });
-        let newer = client_speaking(b"koeyo/99").unwrap();
+        let newer = client_speaking(&[b"koeyo/99"]).unwrap();
         let error = connect(&newer, addr).await.unwrap_err();
         assert!(is_other_version(&*error), "{error:?}");
         assert!(!is_other_version(&ConnectionError::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn both_know_whether_the_other_is_new() {
+        let server = listen(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            Identity::generate().unwrap(),
+        )
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+        for (versions, new) in [(&[NEWEST, VERSION][..], true), (&[VERSION], false)] {
+            let client = client_speaking(versions).unwrap();
+            let accepted = async { server.accept().await.unwrap().await.unwrap() };
+            let (connected, accepted) = tokio::join!(connect(&client, addr), accepted);
+            let (connected, _) = connected.unwrap();
+            assert_eq!([&connected, &accepted].map(is_newest), [new; 2]);
+        }
+    }
+
+    /// Every byte that packets have besides what's in them is there thousands of times a second.
+    #[tokio::test]
+    async fn packets_have_little_besides_what_is_in_them() {
+        let server = listen(
+            (Ipv4Addr::LOCALHOST, 0).into(),
+            Identity::generate().unwrap(),
+        )
+        .unwrap();
+        let addr = server.local_addr().unwrap();
+        let client = client().unwrap();
+        let accepted = async { server.accept().await.unwrap().await.unwrap() };
+        let (connected, accepted) = tokio::join!(connect(&client, addr), accepted);
+        let (connected, _) = connected.unwrap();
+        // Until all that the connection begins with is over.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for (from, to, id) in [
+            (&connected, &accepted, SERVER_ID),
+            (&accepted, &connected, CLIENT_ID),
+        ] {
+            let before = from.stats().udp_tx;
+            for _ in 0..100 {
+                from.send_datagram(vec![7; 1000].into()).unwrap();
+                assert_eq!(to.read_datagram().await.unwrap().len(), 1000);
+            }
+            let after = from.stats().udp_tx;
+            let packets = after.datagrams - before.datagrams;
+            let each = (after.bytes - before.bytes - 100 * 1000) as f64 / 100.0;
+            // Flags, the packet's number, what's in it and how long that is, and the seal.
+            let least = (1 + id + 1 + 3 + 16) as f64;
+            assert!((least..least + 3.0).contains(&each), "{each} in {packets}");
+        }
     }
 }

@@ -17,14 +17,14 @@ use koeyo_common::{
     datagram,
     proto::SessionId,
     rate::{RateControl, Sent},
-    video::{Credit, Header, LossEstimate, MAX_PACKET, Missing, Packetizer, Recent},
+    video::{Credit, Form, Header, LossEstimate, Missing, Packetizer, Recent},
 };
 use std::{
     cell::Cell,
     mem,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicU8, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -49,6 +49,9 @@ pub struct Wire {
     epoch: Instant,
     /// How many renditions there were.
     renditions: AtomicU8,
+    /// How long packets may be to get from the server to everyone who watches. 0 if someone only
+    /// takes plain ones, or if the server doesn't say.
+    room: AtomicUsize,
 }
 
 impl Wire {
@@ -64,6 +67,7 @@ impl Wire {
             recent: Mutex::default(),
             epoch: Instant::now(),
             renditions: AtomicU8::new(0),
+            room: AtomicUsize::new(0),
         }
     }
 
@@ -71,10 +75,24 @@ impl Wire {
         self.epoch.elapsed().as_micros() as u64
     }
 
-    /// Sends a packet of a picture, and keeps it.
-    fn send(&self, packet: Bytes) {
+    pub fn set_room(&self, room: usize) {
+        self.room.store(room, Ordering::Relaxed);
+    }
+
+    /// How packets are written that get to everyone.
+    fn form(&self) -> Form {
+        match self.room.load(Ordering::Relaxed) {
+            0 => Form::Plain,
+            room => Form::of(room, self.network.room()),
+        }
+    }
+
+    /// Sends a packet of picture `frame`, and keeps it.
+    fn send(&self, frame: u32, packet: Bytes) {
         let opened = datagram::open(&packet);
-        if let Some(header) = opened.and_then(|(_, _, mut content)| Header::take(&mut content)) {
+        let header = opened.and_then(|(kind, _, mut content)| Header::take(kind, &mut content));
+        if let Some(mut header) = header {
+            header.complete(Some(frame), None);
             let (recent, again) = &mut *lock(&self.recent);
             recent.keep(&header, packet.clone(), MOST_KEPT);
             again.sent(packet.len());
@@ -346,13 +364,14 @@ impl Broadcast {
                 self.audience.with(taker.id, sent);
             }
         }
-        self.packetizer.start(Header {
+        let header = Header {
             rendition: self.number,
             depth,
             frame,
             sent_us: self.wire.now_us() as u32,
             ..Default::default()
-        });
+        };
+        self.packetizer.start(header, self.wire.form());
     }
 
     /// Sends the rest of the picture, or all of it if none went early; it's predicted from the
@@ -385,23 +404,26 @@ impl Broadcast {
             most(packets)
         };
         let (wire, frame) = (&self.wire, &self.frame);
-        (self.packetizer).finish(frame, recovery, &mut |packet| wire.send(packet))?;
+        let number = self.next.wrapping_sub(1);
+        (self.packetizer).finish(frame, recovery, &mut |packet| wire.send(number, packet))?;
+        let longest = self.packetizer.longest();
 
         for taker in &mut self.takers {
             // The server leaves out what the viewer doesn't need for recovery.
             let own = |viewer: &mut Viewer| {
                 let packets = count.get() + LossEstimate::recovery(&viewer.loss, count.get());
                 viewer.loss.sent(packets);
+                viewer.sent = number;
                 packets
             };
             let Some(packets) = self.audience.with(taker.id, own) else {
                 continue; // it left just now
             };
             taker.video_bytes += frame.len();
-            taker.sent_bytes += frame.len() + (packets - count.get()) * MAX_PACKET;
+            taker.sent_bytes += frame.len() + (packets - count.get()) * longest;
         }
         self.tally.pictures += 1;
-        self.tally.bytes += frame.len() + most(count.get()) * MAX_PACKET;
+        self.tally.bytes += frame.len() + most(count.get()) * longest;
         if let Some(seen) = seen {
             // Until it started going: the viewer's part starts with its first packet.
             self.tally.took += started.saturating_duration_since(seen);
@@ -438,8 +460,8 @@ impl Out for Broadcast {
                 self.sending = Some((depth, Instant::now()));
             }
         }
-        let wire = &self.wire;
-        (self.packetizer).more(&self.frame, &mut |packet| wire.send(packet));
+        let (wire, number) = (&self.wire, self.next.wrapping_sub(1));
+        (self.packetizer).more(&self.frame, &mut |packet| wire.send(number, packet));
     }
 
     fn spoiled(&mut self) {
@@ -485,10 +507,32 @@ mod tests {
             assert_eq!(len, 5000);
             for (header, payload) in early.iter().chain(&outbox.video()) {
                 assert_eq!((header.frame, header.depth), (id, depth));
-                assembler.add(header, payload, 0);
+                assembler.add(header, payload.clone(), 0);
             }
             assert_eq!(assembler.take().unwrap().data, picture);
         }
+    }
+
+    #[test]
+    fn packets_are_as_long_as_the_server_says() {
+        let (mut broadcast, outbox, audience) = broadcast();
+        let mut sent = |room| {
+            broadcast.wire.set_room(room);
+            broadcast.clear();
+            broadcast.frame().extend([1; 5000]);
+            broadcast.send(1, None).unwrap();
+            let packets = outbox.video();
+            let longest = packets.iter().map(|(_, content)| content.len()).max();
+            (packets[0].0.tight, longest.unwrap())
+        };
+        assert_eq!(sent(0), (false, 1140));
+        // (There's one for recovery at first, so all are as large as each other.)
+        assert_eq!(sent(1300), (true, 1252));
+        // It's a little less on the way to the server.
+        assert_eq!(sent(1452), (true, 1252));
+        assert_eq!(sent(1159), (false, 1140));
+        let number = broadcast.next() - 1;
+        assert_eq!(audience.with(VIEWER, |viewer| viewer.sent), Some(number));
     }
 
     #[test]

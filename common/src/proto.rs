@@ -16,6 +16,10 @@ use std::fmt;
 /// it (ALPN) before anything else is said.
 pub const VERSION: &[u8] = b"koeyo/6";
 
+/// The same, and [`crate::datagram::Kind::Tight`] and [`ToClient::Room`] besides. Both sides
+/// offer both, and speak this one if the other does as well (see [`crate::net::is_newest`]).
+pub const NEWEST: &[u8] = b"koeyo/6.1";
+
 /// The server's UDP port, unless told otherwise.
 pub const DEFAULT_PORT: u16 = 54288;
 
@@ -782,6 +786,10 @@ pub enum ToClient {
     MusicSetUp(Result<(), String>),
     /// What became of [`ToServer::ChangePassword`].
     PasswordChanged(Result<(), Refusal>),
+    /// For a client that shares: packets of up to so many bytes get to everyone who watches, as
+    /// [`crate::datagram::Kind::Tight`]. With 0, someone doesn't take those. It comes before the
+    /// first [`ToClient::Watched`], and whenever it changes. (Only for [`NEWEST`].)
+    Room(u16),
 }
 
 /// What the bot has to play music with.

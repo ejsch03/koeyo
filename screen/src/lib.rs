@@ -64,6 +64,9 @@ pub trait Network: Send + Sync + 'static {
 
     /// How long it takes there and back.
     fn rtt(&self) -> Duration;
+
+    /// How long datagrams may be.
+    fn room(&self) -> usize;
 }
 
 /// Locks what's only ever left in order. So when a thread crashes, those it shares something

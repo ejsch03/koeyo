@@ -7,7 +7,7 @@ use koeyo_common::{
     datagram::{self, Kind},
     net::{self, Identity},
     proto::*,
-    video::{Header, Missing, Packetizer, Report},
+    video::{Form, Header, LONGEST, MAX_PACKET, Missing, Packetizer, Report},
     voice::Packet,
     wire::{self, MAX_TO_CLIENT, Reader},
 };
@@ -99,12 +99,12 @@ impl Client {
             .unwrap();
     }
 
-    /// What the server says next, but who's online and which channels are busy. (Those that
-    /// are about that see it with [`Client::hear_all`].)
+    /// What the server says next, but who's online, which channels are busy, and how long packets
+    /// may be. (Those that are about that see it with [`Client::hear_all`].)
     async fn hear(&mut self) -> ToClient {
         loop {
             match self.hear_all().await {
-                ToClient::Online { .. } | ToClient::Active { .. } => {}
+                ToClient::Online { .. } | ToClient::Active { .. } | ToClient::Room(_) => {}
                 ToClient::Changed(user)
                     if user.picture.is_none() && user.role == Role::Member && self.newcomers => {}
                 heard => return heard,
@@ -553,13 +553,18 @@ async fn those_in_a_voice_channel_hear_each_other(pool: PgPool) {
 
 /// A small picture, as the packet it fits in.
 fn picture(from: SessionId, rendition: u8, frame: u32, depth: u8) -> Bytes {
+    picture_in(Form::Plain, from, rendition, frame, depth)
+}
+
+fn picture_in(form: Form, from: SessionId, rendition: u8, frame: u32, depth: u8) -> Bytes {
     let mut packetizer = Packetizer::new(from);
-    packetizer.start(Header {
+    let header = Header {
         rendition,
         frame,
         depth,
         ..Default::default()
-    });
+    };
+    packetizer.start(header, form);
     let mut packet = None;
     let mut send = |made| packet = Some(made);
     packetizer.finish(b"picture", |_| 0, &mut send).unwrap();
@@ -597,10 +602,20 @@ async fn others_in_the_channel_watch_what_is_shared(pool: PgPool) {
     ada.tell(post(channels[0].id, "done")).await;
     let done = zoe.hear().await;
     assert!(matches!(done, ToClient::Posted(_)), "{done:?}");
+    let viewer = max.session;
+    max.tell(ToServer::Watch { sharer, wishes }).await;
+    // How long packets may be is told before who watches.
+    let room = zoe.wait_for(|heard| match heard {
+        ToClient::Room(room) => Some(room),
+        ToClient::Watched { .. } => panic!("it isn't known how long packets may be"),
+        _ => None,
+    });
+    let room = usize::from(room.await);
+    assert!((MAX_PACKET..=LONGEST).contains(&room), "{room}");
+    assert_eq!(zoe.hear().await, ToClient::Watched { viewer, wishes });
     for sound in [false, true] {
         wishes.sound = sound;
         max.tell(ToServer::Watch { sharer, wishes }).await;
-        let viewer = max.session;
         assert_eq!(zoe.hear().await, ToClient::Watched { viewer, wishes });
     }
 
@@ -615,8 +630,14 @@ async fn others_in_the_channel_watch_what_is_shared(pool: PgPool) {
     zoe.send(picture(sharer, 3, 2, 0));
     let (kind, from, mut content) = max.datagram().await;
     assert_eq!((kind, from), (Kind::Video, sharer));
-    let header = Header::take(&mut content).unwrap();
+    let header = Header::take(kind, &mut content).unwrap();
     assert_eq!((header.rendition, header.frame), (3, 2));
+    let tight = picture_in(Form::Tight(room), sharer, 3, 3, 1);
+    zoe.send(tight.clone());
+    let (kind, from, mut content) = max.datagram().await;
+    assert_eq!((kind, from), (Kind::Tight, sharer));
+    let header = Header::take(kind, &mut content).unwrap();
+    assert!(header.frame == 3 && content == b"picture\x80"[..]);
     let sound = datagram::encode(Kind::Sound, sharer, &1u8);
     zoe.send(sound.clone());
     assert_eq!(max.datagram().await.0, Kind::Sound);
@@ -635,8 +656,8 @@ async fn others_in_the_channel_watch_what_is_shared(pool: PgPool) {
             &missing(frame),
         ));
     }
-    let (_, _, mut content) = max.datagram().await;
-    let header = Header::take(&mut content).unwrap();
+    let (kind, _, mut content) = max.datagram().await;
+    let header = Header::take(kind, &mut content).unwrap();
     assert!(header.resent && header.frame == 2);
     loop {
         // (She's asked for the first ones, which the server never got, too.)

@@ -52,6 +52,10 @@ impl Network for Line {
     fn rtt(&self) -> Duration {
         self.0.rtt()
     }
+
+    fn room(&self) -> usize {
+        self.0.max_datagram_size().unwrap_or_default()
+    }
 }
 
 pub struct Screens {
@@ -113,6 +117,7 @@ impl Screens {
         match *message {
             ToClient::Watched { viewer, wishes } => share.watch(viewer, wishes),
             ToClient::Unwatched(viewer) => share.unwatch(viewer),
+            ToClient::Room(room) => return share.set_room(room.into()),
             ToClient::NotDone(Refusal::CannotControl) => return share.take_back(),
             _ => return,
         }
@@ -269,7 +274,7 @@ impl Screens {
     /// Takes what came in a datagram of someone's, except what's said.
     pub fn take(&self, kind: Kind, from: SessionId, content: Bytes) {
         match kind {
-            Kind::Video | Kind::Clock | Kind::Sound | Kind::Pointer => {
+            Kind::Video | Kind::Tight | Kind::Clock | Kind::Sound | Kind::Pointer => {
                 let Some(watched) = self.watched.as_ref().filter(|w| w.sharer == from) else {
                     return; // what was on its way when it ended
                 };

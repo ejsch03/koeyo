@@ -189,6 +189,12 @@ impl Share {
         self.audience.report(viewer, report);
     }
 
+    /// Packets may be so long to get from the server to everyone who watches (see
+    /// [`koeyo_common::proto::ToClient::Room`]).
+    pub fn set_room(&self, room: usize) {
+        self.wire.set_room(room);
+    }
+
     /// The server misses something.
     pub fn send_again(&self, missing: &Missing) {
         self.wire.send_again(missing);

@@ -899,6 +899,10 @@ mod tests {
         fn rtt(&self) -> Duration {
             Duration::ZERO
         }
+
+        fn room(&self) -> usize {
+            1400
+        }
     }
 
     const ME: SessionId = SessionId(2);

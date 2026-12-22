@@ -2367,7 +2367,8 @@ impl App {
             ToClient::Welcome { .. }
             | ToClient::Refused(_)
             | ToClient::Watched { .. }
-            | ToClient::Unwatched(_) => {}
+            | ToClient::Unwatched(_)
+            | ToClient::Room(_) => {}
         }
     }
 

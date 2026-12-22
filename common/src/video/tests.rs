@@ -3,6 +3,14 @@ use std::collections::BTreeMap;
 
 const ME: SessionId = SessionId(9);
 
+/// Every way to write packets, and some lengths.
+const FORMS: [Form; 4] = [
+    Form::Plain,
+    Form::Tight(MAX_PACKET),
+    Form::Tight(1414),
+    Form::Tight(LONGEST),
+];
+
 /// Numbers that look random, the same ones each time.
 struct Dice(u64);
 
@@ -38,8 +46,12 @@ impl Dice {
 
 /// The packets of a picture that goes all at once.
 fn packets(header: Header, picture: &[u8], recovery: usize) -> Vec<Bytes> {
+    packets_in(Form::Plain, header, picture, recovery)
+}
+
+fn packets_in(form: Form, header: Header, picture: &[u8], recovery: usize) -> Vec<Bytes> {
     let (mut packetizer, mut sent) = (Packetizer::new(ME), Vec::new());
-    packetizer.start(header);
+    packetizer.start(header, form);
     let mut send = |packet| sent.push(packet);
     packetizer.finish(picture, |_| recovery, &mut send).unwrap();
     sent
@@ -47,14 +59,16 @@ fn packets(header: Header, picture: &[u8], recovery: usize) -> Vec<Bytes> {
 
 fn read(packet: &Bytes) -> (Header, Bytes) {
     let (kind, from, mut content) = datagram::open(packet).unwrap();
-    assert_eq!((kind, from), (Kind::Video, ME));
-    assert!(packet.len() <= MAX_PACKET);
-    (Header::take(&mut content).unwrap(), content)
+    assert_eq!(from, ME);
+    let header = Header::take(kind, &mut content).unwrap();
+    assert_eq!(header.tight, kind == Kind::Tight);
+    assert!(packet.len() <= if header.tight { LONGEST } else { MAX_PACKET });
+    (header, content)
 }
 
 fn add(assembler: &mut Assembler, packet: &Bytes, now: u64) {
     let (header, payload) = read(packet);
-    assembler.add(&header, &payload, now);
+    assembler.add(&header, payload, now);
 }
 
 /// Picture `frame`, predicted from the one before unless it's the first.
@@ -68,17 +82,27 @@ fn header(frame: u32) -> Header {
 
 #[test]
 fn pictures_arrive_as_sent() {
+    for form in FORMS {
+        let full = form.payload(1);
+        let few = [0, 1, 2, 999, 300_000];
+        let edges = [full - 2, full - 1, full, full + 1, 2 * full, 2 * full - 1];
+        arrive_as_sent(form, &[&few[..], &edges].concat());
+    }
+}
+
+fn arrive_as_sent(form: Form, sizes: &[usize]) {
     let mut dice = Dice(1);
     let (mut packetizer, mut assembler) = (Packetizer::new(ME), Assembler::default());
-    let sizes = [0, 1, 2, 999, 1139, 1140, 1141, 2280, 300_000];
-    for (frame, len) in (0..).zip(sizes.into_iter().cycle().take(60)) {
+    const SENT: u32 = 0x12_3400;
+    for (frame, len) in (0..).zip(sizes.iter().copied().cycle().take(90)) {
         let picture = dice.picture(len);
         let mut sent = Vec::new();
-        packetizer.start(Header {
+        let header = Header {
             rendition: 3,
-            sent_us: 5,
+            sent_us: SENT,
             ..header(frame)
-        });
+        };
+        packetizer.start(header, form);
         // Bit by bit, as it's encoded.
         let mut send = |packet| sent.push(packet);
         for part in 1..=dice.below(4) {
@@ -91,11 +115,11 @@ fn pictures_arrive_as_sent() {
             .unwrap();
         for packet in &sent {
             let (header, _) = read(packet);
-            assert_eq!((header.rendition, header.sent_us), (3, 5));
+            assert_eq!((header.rendition, header.sent_us), (3, SENT));
             add(&mut assembler, packet, 77);
         }
         let arrived = assembler.take().unwrap();
-        assert!(arrived.data == picture, "{len} bytes");
+        assert!(arrived.data == picture, "{len} bytes as {form:?}");
         assert_eq!((arrived.id, arrived.came), (frame, 77));
         assert_eq!((arrived.keyframe, arrived.mended), (frame == 0, false));
         assert_eq!(assembler.take(), None);
@@ -105,13 +129,19 @@ fn pictures_arrive_as_sent() {
 
 #[test]
 fn recovery_makes_up_for_losses() {
+    for form in FORMS {
+        make_up_for_losses(form);
+    }
+}
+
+fn make_up_for_losses(form: Form) {
     let mut dice = Dice(2);
     let mut assembler = Assembler::default();
     for frame in 0..400 {
-        let len = [300, 1140 * 2, 20_000][frame as usize % 3] + dice.below(800);
+        let len = [0, 300, 1140 * 2, 20_000][frame as usize % 4] + dice.below(800);
         let picture = dice.picture(len);
         let recovery = 1 + dice.below(5);
-        let mut sent = packets(header(frame), &picture, recovery);
+        let mut sent = packets_in(form, header(frame), &picture, recovery);
         // Any of them may get lost, and they come in any order.
         for _ in 0..recovery {
             sent.remove(dice.below(sent.len()));
@@ -129,8 +159,15 @@ fn recovery_makes_up_for_losses() {
 
 #[test]
 fn what_is_missing_is_asked_for_and_sent_again() {
-    let picture = Dice(3).picture(10_000);
+    for form in FORMS {
+        ask_for_what_is_missing(form);
+    }
+}
+
+fn ask_for_what_is_missing(form: Form) {
+    let picture = Dice(3).picture(8 * form.payload(1) + 700);
     let (mut assembler, mut recent) = (Assembler::default(), Recent::default());
+    let packets = |header, picture: &[u8], recovery| packets_in(form, header, picture, recovery);
     let first = packets(header(0), &[1], 0);
     add(&mut assembler, &first[0], 0);
     assert_eq!(assembler.take().unwrap().data, [1]);
@@ -182,6 +219,93 @@ fn what_is_missing_is_asked_for_and_sent_again() {
     let (found, rest) = partly.find(&missing);
     assert_eq!(found.len(), 3);
     assert_eq!(rest.unwrap().gaps, [(0, 1), (4, 5), (7, 8)]);
+}
+
+#[test]
+fn tight_packets_say_little() {
+    let of = |len: usize, recovery, frame, depth| {
+        let header = Header {
+            depth,
+            ..header(frame)
+        };
+        let sent = packets_in(Form::Tight(1414), header, &vec![1; len], recovery);
+        let sizes = sent.iter().map(|packet| packet.len()).collect::<Vec<_>>();
+        (sizes, sent.iter().map(|packet| read(packet).0).collect())
+    };
+    // What's in it, and where it ends.
+    let (sizes, headers): (_, Vec<Header>) = of(50, 0, 70_000, 1);
+    assert_eq!(sizes, [50 + 1 + 9]);
+    let (frame, depth, count) = (headers[0].frame, headers[0].depth, headers[0].count);
+    assert_eq!((frame, depth, count), (70_000 - 65_536, 1, 1));
+    // With recovery, which is as large as that, and even.
+    assert_eq!(of(50, 1, 5, 1).0, [50 + 1 + 11, 52 + 11]);
+    // One that says how far back the one is that it's predicted from.
+    assert_eq!(of(50, 0, 5, 0).0, [50 + 1 + 10]);
+    let (sizes, headers): (_, Vec<Header>) = of(3000, 0, 5, 1);
+    assert_eq!(sizes, [1400 + 10, 1400 + 10, 3000 - 2 * 1400 + 1 + 9]);
+    assert!(headers.iter().all(|h| h.count == 3));
+    let (sizes, headers): (_, Vec<Header>) = of(10 * 1400, 0, 5, 1);
+    assert_eq!(sizes[..8], [1400 + 9; 8]);
+    let counts: Vec<u16> = headers.iter().map(|header| header.count).collect();
+    assert_eq!(counts[..8], [0; 8]);
+    assert_eq!(counts[8..], [11; 3]);
+    // With recovery, all are as large as each other rather than that larger than they need be.
+    assert_eq!(
+        of(3000, 1, 5, 1).0,
+        [1002 + 11, 1002 + 11, 997 + 11, 1002 + 11]
+    );
+    // The longest there are, with everything that they may say.
+    let (sizes, _): (_, Vec<Header>) = of(3_000_000, 3, 5, 9);
+    assert!(sizes.iter().all(|size| *size <= 1414));
+    assert!(sizes.iter().max() >= Some(&1412));
+    // Too many to count in tight ones.
+    let (_, headers) = of(24_000_000, 3, 5, 9);
+    assert!(headers.len() > FEW && headers.iter().all(|header| !header.tight));
+}
+
+#[test]
+fn what_tight_packets_leave_out_is_known() {
+    assert_eq!(nearest_picture(5, 3), 5);
+    assert_eq!(nearest_picture(5, 65_530), 65_536 + 5);
+    assert_eq!(nearest_picture(65_530, 65_536 + 5), 65_530);
+    assert_eq!(nearest_picture(70_005, 5), 70_005 - 65_536);
+    assert_eq!(nearest_picture(2, u32::MAX), 2);
+    assert_eq!(nearest_picture(u32::MAX, 2), u32::MAX);
+    // Long after the numbers start over: pictures go on, and so do their times.
+    let mut assembler = Assembler::default();
+    let mut newest = None;
+    let (mut sent, mut came) = (None, 0);
+    for i in 0..200_u32 {
+        let header = Header {
+            sent_us: (u32::MAX - 1_000_000).wrapping_add(i * 16_667),
+            ..header(i.wrapping_add(65_400))
+        };
+        let depth = u8::from(i > 0);
+        let packets = packets_in(Form::Tight(1414), Header { depth, ..header }, &[1], 0);
+        let (mut arrived, payload) = read(&packets[0]);
+        let now = u64::from(i) * 16_667 + 30_000 + u64::from(i % 7) * 900;
+        let about = sent.map(|sent: u32| sent.wrapping_add((now - came) as u32));
+        arrived.complete(newest, about);
+        assembler.add(&arrived, payload, now);
+        assert_eq!(assembler.take().unwrap().id, arrived.frame);
+        if let (Some(newest), Some(sent)) = (newest, sent) {
+            assert_eq!(arrived.frame, newest + 1);
+            let since = arrived.sent_us.wrapping_sub(sent);
+            assert!((16_667 - 256..=16_667 + 256).contains(&since), "{since}");
+        }
+        (newest, sent, came) = (Some(arrived.frame), Some(arrived.sent_us), now);
+    }
+}
+
+#[test]
+fn packets_are_as_long_as_gets_to_everyone() {
+    assert_eq!(Form::of(1414, 1414), Form::Tight(1414));
+    assert_eq!(Form::of(1300, 1414), Form::Tight(1300));
+    assert_eq!(Form::of(1414, 1200), Form::Tight(1200));
+    assert_eq!(Form::of(9000, 9000), Form::Tight(LONGEST));
+    // Someone doesn't take them, or they'd be shorter than the plain ones.
+    assert_eq!(Form::of(0, 1414), Form::Plain);
+    assert_eq!(Form::of(1159, 1414), Form::Plain);
 }
 
 #[test]
@@ -291,7 +415,7 @@ impl IntoKnown for (u32, Vec<Gap>) {
 
 /// Sends a minute of pictures through the server to one viewer, with losses on both ways, and
 /// returns how late they were in milliseconds, sorted.
-fn watch(loss: f64, trip: u64, estimate: LossEstimate, seed: u64) -> Vec<u64> {
+fn watch(form: Form, loss: f64, trip: u64, estimate: LossEstimate, seed: u64) -> Vec<u64> {
     let mut dice = Dice(seed);
     // What happens when: to the server, or to the viewer.
     enum Event {
@@ -314,8 +438,8 @@ fn watch(loss: f64, trip: u64, estimate: LossEstimate, seed: u64) -> Vec<u64> {
         if tick % 16 == 0 && tick / 16 < frames {
             let frame = (tick / 16) as u32;
             let picture = vec![frame as u8; 30_000 + dice.below(20_000)];
-            let recovery = estimate.recovery(picture.len() / MAX_PAYLOAD + 1);
-            for packet in packets(header(frame), &picture, recovery) {
+            let recovery = estimate.recovery(picture.len() / form.payload(1) + 1);
+            for packet in packets_in(form, header(frame), &picture, recovery) {
                 recent.keep(&read(&packet).0, packet.clone(), 8_000_000);
                 if !dice.chance(loss) {
                     add_event(now + trip, Event::Arrives(packet));
@@ -367,7 +491,17 @@ fn watch(loss: f64, trip: u64, estimate: LossEstimate, seed: u64) -> Vec<u64> {
 
 #[test]
 fn pictures_come_in_time_over_bad_networks() {
+    come_in_time(Form::Plain);
+}
+
+#[test]
+fn pictures_come_in_time_in_tight_packets() {
+    come_in_time(Form::Tight(1414));
+}
+
+fn come_in_time(form: Form) {
     let trip = 15_000;
+    let watch = |loss, trip, estimate, seed| watch(form, loss, trip, estimate, seed);
     let at = |late: &[u64], share: f64| late[(late.len() as f64 * share) as usize];
     // Without any losses, they take as long as the way does.
     let late = watch(0.0, trip, LossEstimate::default(), 5);
@@ -399,11 +533,11 @@ fn slow_is_not_missing() {
                 ..Default::default()
             };
             let payload = if i % 10 == 9 {
-                &[END][..]
+                vec![END]
             } else {
-                &[1; MAX_PAYLOAD]
+                vec![1; MAX_PAYLOAD]
             };
-            assembler.add(&header, payload, i * takes);
+            assembler.add(&header, payload.into(), i * takes);
             while assembler.take().is_some() {}
             for after in (0..takes).step_by(1000) {
                 asked += assembler.missing(i * takes + after, 20_000).len();
@@ -421,13 +555,13 @@ fn slow_is_not_missing() {
         ..Default::default()
     };
     let add = |assembler: &mut Assembler, header: Header, now| {
-        assembler.add(&header, &[1; MAX_PAYLOAD], now);
+        assembler.add(&header, vec![1; MAX_PAYLOAD].into(), now);
     };
     let last = Header {
         count: 1,
         ..packet(0, 0)
     };
-    assembler.add(&last, &[1, END], 0);
+    assembler.add(&last, Bytes::from_static(&[1, END]), 0);
     assert!(assembler.take().is_some());
     add(&mut assembler, packet(1, 0), 1_000);
     for i in 1..20 {
@@ -489,6 +623,7 @@ fn nonsense_does_no_harm() {
         .max(2);
         let few = |dice: &mut Dice| [0, 1, 2, 5, 40, 65535][dice.below(6)];
         let header = Header {
+            tight: dice.chance(0.5),
             rendition: 0,
             depth: dice.below(3) as u8,
             resent: dice.chance(0.1),
@@ -498,16 +633,17 @@ fn nonsense_does_no_harm() {
             frame,
             sent_us: 0,
         };
-        let len = [0, 1, 2, 30, MAX_PAYLOAD, MAX_PAYLOAD][dice.below(6)];
+        let len = [0, 1, 2, 30, 1400, MAX_PAYLOAD, MAX_PAYLOAD][dice.below(7)];
         let mut packet = BytesMut::new();
         header.put(ME, &mut packet);
         packet.extend(dice.picture(len));
         let packet = packet.freeze();
-        let (_, _, mut content) = datagram::open(&packet).unwrap();
-        let Some(header) = Header::take(&mut content) else {
+        let (kind, _, mut content) = datagram::open(&packet).unwrap();
+        let Some(mut header) = Header::take(kind, &mut content) else {
             continue;
         };
-        assembler.add(&header, &content, now);
+        header.complete(Some(frame), None);
+        assembler.add(&header, content, now);
         recent.keep(&header, packet, 1_000_000);
         while assembler.take().is_some() {}
         for (frame, gaps) in assembler.missing(now, 1000) {
@@ -547,7 +683,7 @@ fn too_much_is_given_up_for_one_that_does_without() {
     let mut assembler = Assembler::default();
     let add = |assembler: &mut Assembler, (frame, depth, index), now| {
         let (header, payload) = of_three(frame, depth, index);
-        assembler.add(&header, &payload, now);
+        assembler.add(&header, payload.into(), now);
     };
     for index in 0..3 {
         add(&mut assembler, (10, 0, index), 0);

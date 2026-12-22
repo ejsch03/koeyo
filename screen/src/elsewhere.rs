@@ -116,6 +116,10 @@ pub mod share {
             match self.0 {}
         }
 
+        pub fn set_room(&self, _room: usize) {
+            match self.0 {}
+        }
+
         pub fn is_heard(&self) -> bool {
             match self.0 {}
         }

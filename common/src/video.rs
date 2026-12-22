@@ -21,18 +21,47 @@ use reed_solomon_simd::{ReedSolomonDecoder, ReedSolomonEncoder};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, mem};
 
-/// The longest packet, as a datagram: it fits wherever QUIC works at all.
+/// The longest packet, as a datagram, that fits wherever QUIC works at all.
 pub const MAX_PACKET: usize = 1160;
 
-/// The bytes of a packet before what it has of the picture.
+/// The longest that there is anywhere: more doesn't fit in what networks pass on.
+pub const LONGEST: usize = 1452;
+
+/// The bytes of a packet before what it has of the picture, as [`Form::Plain`].
 const HEADER: usize = datagram::HEADER + 17;
 
-/// The most it has of the picture.
+/// What a full one of those has of the picture.
 pub const MAX_PAYLOAD: usize = MAX_PACKET - HEADER;
 
-/// Where [`RESENT`] is.
+/// Where [`RESENT`] is in those.
 const FLAGS_AT: usize = datagram::HEADER + 2;
 const RESENT: u8 = 1;
+
+// What the first byte of a tight one says, beside [`TIGHT`]:
+
+/// It's sent again.
+const AGAIN: u8 = 1;
+/// It's the last that has the picture, so its place tells how many do.
+const LAST: u8 = 2;
+/// It says how many have it...
+const COUNTED: u8 = 4;
+/// ...and how many there are for recovery besides.
+const RECOVERY: u8 = 8;
+/// The picture isn't predicted from the one before it, so it says how far back that one is.
+const FAR: u8 = 16;
+const TIGHT_FLAGS: u8 = AGAIN | LAST | COUNTED | RECOVERY | FAR;
+
+/// Not each packet has to say how many there are: with so many of the last ones that do, it's
+/// clear at once what's missing when the end of a picture gets lost.
+const TELLING: usize = 3;
+
+/// The bytes that every tight packet begins with: its flags, who it's from, the rendition, the
+/// picture's number and when it was sent.
+const TIGHT_HEADER: usize = datagram::HEADER + 5;
+
+/// How exact it is when a picture was sent, in tight packets: they have the microseconds
+/// without so many bits, which leaves enough to tell for 16 seconds which moment is meant.
+const TICK_BITS: u32 = 8;
 
 /// The most packets of a picture: they're counted in 16 bits, with those for recovery.
 const MAX_COUNT: usize = u16::MAX as usize;
@@ -42,9 +71,89 @@ const MAX_COUNT: usize = u16::MAX as usize;
 /// the picture ended.
 const END: u8 = 0x80;
 
+/// How packets are written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Form {
+    /// As [`Kind::Video`], which every client takes: [`MAX_PACKET`] long, 20 bytes of which
+    /// say what it is.
+    #[default]
+    Plain,
+    /// As [`Kind::Tight`]: up to so long, which is as long as gets through to everyone. About 10
+    /// bytes say what it is. What can be told from the packets before isn't among that: of the
+    /// picture's number and of the time, there's only the end ([`Header::complete`]).
+    Tight(usize),
+}
+
+impl Form {
+    /// The longest packets that get to a server whose network passes on so much, and from there
+    /// to everyone if that has room for so much.
+    pub fn of(room: usize, network: usize) -> Self {
+        match room.min(network).min(LONGEST) {
+            // It would be of no use.
+            0..MAX_PACKET => Self::Plain,
+            longest => Self::Tight(longest),
+        }
+    }
+
+    /// How much a full packet has of a picture that's predicted from the one `depth` before.
+    /// It's even, as recovery needs that.
+    const fn payload(self, depth: u8) -> usize {
+        match self {
+            Self::Plain => MAX_PAYLOAD,
+            Self::Tight(longest) => {
+                let far = if depth == 1 { 0 } else { 1 };
+                // Its place, and how many there are: less than 16384 of each in all but
+                // enormous pictures, which take plain ones.
+                (longest - TIGHT_HEADER - far - 3 * 2) & !1
+            }
+        }
+    }
+}
+
+/// So many packets can be counted in two bytes.
+const FEW: usize = 1 << 14;
+
+/// Writes a number in as few bytes as it takes, seven bits in each.
+fn put_number(mut number: u16, to: &mut BytesMut) {
+    while number >= 0x80 {
+        to.put_u8(number as u8 | 0x80);
+        number >>= 7;
+    }
+    to.put_u8(number as u8);
+}
+
+fn take_number(from: &mut Bytes) -> Option<u16> {
+    let mut number = 0u32;
+    for shift in [0, 7, 14] {
+        let byte = from.try_get_u8().ok()?;
+        number |= u32::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return number.try_into().ok();
+        }
+    }
+    None
+}
+
+/// The number that ends like `end` in its lower `bits`, and is the nearest such to one that's
+/// known.
+const fn nearest(end: u32, bits: u32, known: u32) -> u32 {
+    let above = u32::BITS - bits;
+    let further = (end.wrapping_sub(known) << above) as i32 >> above;
+    known.wrapping_add(further as u32)
+}
+
+/// The number of the picture that's meant, if one is known that came not too long before or
+/// after it. Tight packets only have the end of it, so everyone who begins to watch counts on
+/// from another one, and what they tell of pictures means the same only in its lower 16 bits.
+pub const fn nearest_picture(frame: u32, known: u32) -> u32 {
+    nearest(frame, 16, known)
+}
+
 /// What packets say of their picture, and of themselves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Header {
+    /// Whether it's a tight one.
+    pub tight: bool,
     /// Which of the sharer's encodings it's of. Each counts its pictures from 0.
     pub rendition: u8,
     /// How many pictures before this one the newest it's predicted from is. 0 if it's
@@ -68,6 +177,9 @@ pub struct Header {
 
 impl Header {
     fn put(&self, from: SessionId, packet: &mut BytesMut) {
+        if self.tight {
+            return self.put_tight(from, packet);
+        }
         datagram::put_header(packet, Kind::Video, from);
         packet.put_u8(self.rendition);
         packet.put_u8(self.depth);
@@ -79,56 +191,138 @@ impl Header {
         packet.put_u32_le(self.sent_us);
     }
 
+    fn put_tight(&self, from: SessionId, packet: &mut BytesMut) {
+        let flag = |is_so: bool, flag: u8| if is_so { flag } else { 0 };
+        let recovery = self.recovery > 0;
+        let is_last = !recovery && self.index.checked_add(1) == Some(self.count);
+        let counted = self.count > 0 && !is_last;
+        let flags = flag(self.resent, AGAIN)
+            | flag(is_last, LAST)
+            | flag(counted, COUNTED)
+            | flag(recovery, RECOVERY)
+            | flag(self.depth != 1, FAR);
+        packet.put_u8(datagram::TIGHT | flags);
+        packet.put_u16_le(from.0);
+        packet.put_u8(self.rendition);
+        packet.put_u16_le(self.frame as u16);
+        packet.put_u16_le((self.sent_us >> TICK_BITS) as u16);
+        if self.depth != 1 {
+            packet.put_u8(self.depth);
+        }
+        put_number(self.index, packet);
+        if counted {
+            put_number(self.count, packet);
+        }
+        if recovery {
+            put_number(self.recovery, packet);
+        }
+    }
+
     /// Takes the header off what's in a datagram (see [`datagram::open`]). `None` if it's none
     /// that a [`Packetizer`] could have made.
-    pub fn take(content: &mut Bytes) -> Option<Self> {
-        if content.len() < HEADER - datagram::HEADER {
-            return None;
-        }
-        let header = Self {
-            rendition: content.get_u8(),
-            depth: content.get_u8(),
-            resent: content.get_u8() & RESENT != 0,
-            index: content.get_u16_le(),
-            count: content.get_u16_le(),
-            recovery: content.get_u16_le(),
-            frame: content.get_u32_le(),
-            sent_us: content.get_u32_le(),
+    pub fn take(kind: Kind, content: &mut Bytes) -> Option<Self> {
+        let header = match kind {
+            Kind::Video if content.len() >= HEADER - datagram::HEADER => Self {
+                tight: false,
+                rendition: content.get_u8(),
+                depth: content.get_u8(),
+                resent: content.get_u8() & RESENT != 0,
+                index: content.get_u16_le(),
+                count: content.get_u16_le(),
+                recovery: content.get_u16_le(),
+                frame: content.get_u32_le(),
+                sent_us: content.get_u32_le(),
+            },
+            Kind::Tight if content.len() > TIGHT_HEADER => Self::take_tight(content)?,
+            _ => return None,
         };
         header.fits(content.len()).then_some(header)
+    }
+
+    fn take_tight(content: &mut Bytes) -> Option<Self> {
+        let flags = content.get_u8() & !datagram::TIGHT;
+        if flags & !TIGHT_FLAGS != 0 {
+            return None;
+        }
+        content.advance(datagram::HEADER - 1);
+        let mut header = Self {
+            tight: true,
+            resent: flags & AGAIN != 0,
+            rendition: content.get_u8(),
+            frame: content.get_u16_le().into(),
+            sent_us: u32::from(content.get_u16_le()) << TICK_BITS,
+            depth: 1,
+            ..Self::default()
+        };
+        if flags & FAR != 0 {
+            header.depth = content.try_get_u8().ok()?;
+        }
+        header.index = take_number(content)?;
+        if flags & COUNTED != 0 {
+            header.count = take_number(content)?;
+        } else if flags & LAST != 0 {
+            header.count = header.index.checked_add(1)?;
+        }
+        if flags & RECOVERY != 0 {
+            header.recovery = take_number(content)?;
+        }
+        Some(header)
+    }
+
+    /// Fills in what a tight packet doesn't say, from what's known of others of the rendition:
+    /// a picture that came not long ago, and about when this one was sent.
+    pub fn complete(&mut self, frame: Option<u32>, sent_us: Option<u32>) {
+        if !self.tight {
+            return;
+        }
+        if let Some(known) = frame {
+            self.frame = nearest_picture(self.frame, known);
+        }
+        if let Some(about) = sent_us {
+            self.sent_us = nearest(self.sent_us, u16::BITS + TICK_BITS, about);
+        }
     }
 
     pub const fn is_recovery(&self) -> bool {
         self.count > 0 && self.index >= self.count
     }
 
+    /// Whether it's full: one with the picture, but not the last of them.
+    const fn is_full(&self) -> bool {
+        self.count == 0 || self.index + 1 < self.count
+    }
+
     /// Whether such a packet has `len` bytes after the header.
     fn fits(&self, len: usize) -> bool {
         let [index, count, recovery] = [self.index, self.count, self.recovery].map(usize::from);
+        let is_full = match self.tight {
+            false => len == MAX_PAYLOAD,
+            true => (2..=LONGEST).contains(&len) && len.is_multiple_of(2),
+        };
         if count == 0 {
-            // It went before the rest was encoded: it's full, and not the last.
-            return recovery == 0 && len == MAX_PAYLOAD && index + 1 < MAX_COUNT;
+            // It went before the rest was encoded, or doesn't say.
+            return recovery == 0 && is_full && index + 1 < MAX_COUNT;
         }
         if index >= count + recovery || count + recovery > MAX_COUNT {
             return false;
         }
         match index + 1 {
-            next if next < count => len == MAX_PAYLOAD,
-            next if next == count => (1..=MAX_PAYLOAD).contains(&len),
+            next if next < count => is_full,
+            next if next == count => (1..=LONGEST).contains(&len),
             // For recovery, as long as the others are for that.
-            _ if count == 1 => (2..=MAX_PAYLOAD).contains(&len) && len.is_multiple_of(2),
-            _ => len == MAX_PAYLOAD,
+            _ if count == 1 => (2..=LONGEST).contains(&len) && len.is_multiple_of(2),
+            _ => is_full,
         }
     }
 }
 
-/// How long packets are made for recovery, with `count` that have the picture, the last of
-/// them with `last` bytes. Small pictures are the most common, and theirs needn't be larger
-/// than they are.
-const fn shard(count: usize, last: usize) -> usize {
+/// How long packets are made for recovery, with `count` that have the picture: `payload` bytes
+/// in all but the last of them, and `last` in that. Small pictures are the most common, and
+/// theirs needn't be larger than they are.
+const fn shard(count: usize, payload: usize, last: usize) -> usize {
     match count {
         1 => last.next_multiple_of(2),
-        _ => MAX_PAYLOAD,
+        _ => payload,
     }
 }
 
@@ -148,6 +342,8 @@ pub struct Packetizer {
     from: SessionId,
     encoder: Option<ReedSolomonEncoder>,
     header: Header,
+    /// How much of the picture a full packet has.
+    payload: usize,
     /// How many packets of the picture went.
     sent: usize,
 }
@@ -158,27 +354,46 @@ impl Packetizer {
             from,
             encoder: None,
             header: Header::default(),
+            payload: MAX_PAYLOAD,
             sent: 0,
         }
     }
 
-    /// Begins with a picture. (What `header` says of the single packet doesn't matter.)
-    pub fn start(&mut self, header: Header) {
+    /// Begins with a picture, in packets of this form. (What `header` says of the single packet
+    /// doesn't matter.)
+    pub fn start(&mut self, header: Header, form: Form) {
         self.header = Header {
+            tight: form != Form::Plain,
             resent: false,
             index: 0,
             count: 0,
             recovery: 0,
             ..header
         };
+        self.payload = form.payload(header.depth);
         self.sent = 0;
+    }
+
+    /// How long the longest packets of the picture are, about.
+    pub const fn longest(&self) -> usize {
+        let header = if self.header.tight {
+            TIGHT_HEADER + 3
+        } else {
+            HEADER
+        };
+        self.payload + header
     }
 
     /// Passes the packets that the start of the picture fills, and that didn't go yet, to
     /// `send`.
     pub fn more(&mut self, picture: &[u8], send: &mut impl FnMut(Bytes)) {
-        let full = (picture.len() / MAX_PAYLOAD).min(MAX_COUNT - 1);
+        let full = (picture.len() / self.payload).min(self.most() - 1);
         self.pass(picture, full, send);
+    }
+
+    /// The most packets that a picture may have, with those for recovery.
+    const fn most(&self) -> usize {
+        if self.header.tight { FEW } else { MAX_COUNT }
     }
 
     /// Passes the rest to `send`, now that all of the picture is there: then the packets for
@@ -189,17 +404,29 @@ impl Packetizer {
         recovery: impl FnOnce(usize) -> usize,
         send: &mut impl FnMut(Bytes),
     ) -> Result<(), TooLarge> {
-        let count = picture.len() / MAX_PAYLOAD + 1;
-        if count > MAX_COUNT {
+        let mut count = picture.len() / self.payload + 1;
+        if count >= FEW && self.sent == 0 {
+            (self.header.tight, self.payload) = (false, MAX_PAYLOAD);
+            count = picture.len() / self.payload + 1;
+        }
+        if count > self.most() {
             return Err(TooLarge(picture.len()));
         }
-        let recovery = fit(count, recovery(count));
+        let recovery = fit(count, recovery(count), self.most());
+        if recovery > 0 && self.sent == 0 && self.header.tight {
+            // All as long as each other, or those for recovery would be longer than they have
+            // to be.
+            let even = (picture.len() + 1).div_ceil(count).next_multiple_of(2);
+            if (count - 1) * even <= picture.len() {
+                self.payload = even.min(self.payload);
+            }
+        }
         (self.header.count, self.header.recovery) = (count as u16, recovery as u16);
         self.pass(picture, count - 1, send);
 
         // Those before are full. This one has the rest, and the end.
-        let whole = (count - 1) * MAX_PAYLOAD;
-        let mut last = [0; MAX_PAYLOAD];
+        let whole = (count - 1) * self.payload;
+        let mut last = [0; LONGEST];
         let len = picture.len() - whole + 1;
         last[..len - 1].copy_from_slice(&picture[whole..]);
         last[len - 1] = END;
@@ -208,10 +435,9 @@ impl Packetizer {
         self.put(count - 1, &last[..len], &mut packet);
         send(packet.freeze());
         if recovery > 0 {
-            let len = shard(count, len);
-            let (full, _) = picture[..whole].as_chunks::<MAX_PAYLOAD>();
-            let shards = full.iter().map(|shard| &shard[..]).chain([&last[..len]]);
-            self.recover(shards, (count, recovery, len), send)
+            let len = shard(count, self.payload, len);
+            let shards = picture[..whole].chunks_exact(self.payload);
+            self.recover(shards.chain([&last[..len]]), (count, recovery, len), send)
                 .expect("there can be so many, and the sizes are right");
         }
         Ok(())
@@ -223,19 +449,22 @@ impl Packetizer {
             return;
         }
         // All in one piece of memory.
-        let mut packets = BytesMut::with_capacity((end - self.sent) * MAX_PACKET);
+        let mut packets = BytesMut::with_capacity((end - self.sent) * (HEADER + self.payload));
         for index in mem::replace(&mut self.sent, end)..end {
-            let payload = &picture[index * MAX_PAYLOAD..][..MAX_PAYLOAD];
+            let payload = &picture[index * self.payload..][..self.payload];
             self.put(index, payload, &mut packets);
             send(packets.split().freeze());
         }
     }
 
     fn put(&self, index: usize, payload: &[u8], packet: &mut BytesMut) {
-        let header = Header {
+        let mut header = Header {
             index: index as u16,
             ..self.header
         };
+        if header.tight && index + TELLING < header.count.into() {
+            (header.count, header.recovery) = (0, 0);
+        }
         header.put(self.from, packet);
         packet.put_slice(payload);
     }
@@ -266,9 +495,9 @@ impl Packetizer {
     }
 }
 
-/// `recovery`, or less if there can't be so many.
-fn fit(count: usize, recovery: usize) -> usize {
-    let mut recovery = recovery.min(MAX_COUNT - count);
+/// `recovery`, or less if there can't be so many: no more than `most` packets in all.
+fn fit(count: usize, recovery: usize, most: usize) -> usize {
+    let mut recovery = recovery.min(most - count);
     while recovery > 0 && !ReedSolomonEncoder::supports(count, recovery) {
         recovery -= 1;
     }
@@ -542,7 +771,9 @@ impl Recent {
 
     /// The packets that are missing, marked as [`Header::resent`], and what isn't there.
     pub fn find(&self, missing: &Missing) -> (Vec<Bytes>, Option<Missing>) {
-        let same = |k: &&Kept| (k.rendition, k.frame) == (missing.rendition, missing.frame);
+        // (Whoever misses it may count from another number: see [`nearest_picture`].)
+        let what = (missing.rendition, missing.frame as u16);
+        let same = |k: &&Kept| (k.rendition, k.frame as u16) == what;
         let Some(kept) = self.frames.iter().rev().find(same) else {
             return (Vec::new(), Some(missing.clone()));
         };
@@ -574,7 +805,10 @@ impl Recent {
 /// The same packet, marked as [`Header::resent`].
 fn again(packet: &Bytes) -> Bytes {
     let mut packet = BytesMut::from(&packet[..]);
-    packet[FLAGS_AT] |= RESENT;
+    match packet[0] & datagram::TIGHT {
+        0 => packet[FLAGS_AT] |= RESENT,
+        _ => packet[0] |= AGAIN,
+    }
     packet.freeze()
 }
 
@@ -665,20 +899,19 @@ struct Making {
     /// It's all there.
     whole: bool,
     mended: bool,
-    /// Its packets, [`MAX_PAYLOAD`] bytes apart, and which are there...
-    data: Vec<u8>,
-    there: Vec<bool>,
-    /// ...and the same for those for recovery.
-    recovery: Vec<u8>,
-    recovery_there: Vec<bool>,
-    /// How many are there.
+    /// What its packets have of it, and those for recovery, as far as they're there.
+    there: Vec<Option<Bytes>>,
+    recovery: Vec<Option<Bytes>>,
+    /// How many are.
     data_count: usize,
     recovery_count: usize,
     /// How many came without being sent again, except those for recovery.
     unasked: usize,
-    /// The sizes of the last one, and of those for recovery, once one came.
-    last_len: Option<usize>,
+    /// How much full ones have, and those for recovery, once one came.
+    payload: Option<usize>,
     shard_len: Option<usize>,
+    /// The picture, once it's all there.
+    data: Vec<u8>,
     /// When the first came (or one of a later picture), and the last.
     came: u64,
     latest: u64,
@@ -692,13 +925,13 @@ impl Making {
     /// Begins with another picture, in the same memory.
     fn start(&mut self, id: u32, now: u64) {
         let old = mem::take(self);
-        let emptied = |mut bytes: Vec<u8>| {
-            bytes.clear();
-            bytes
+        let emptied = |mut packets: Vec<_>| {
+            packets.clear();
+            packets
         };
         *self = Self {
             id,
-            data: emptied(old.data),
+            there: emptied(old.there),
             recovery: emptied(old.recovery),
             came: now,
             latest: now,
@@ -717,7 +950,7 @@ impl Making {
     }
 
     /// Takes one of its packets. `None` if it doesn't go with the others, or is there already.
-    fn take(&mut self, header: &Header, payload: &[u8], now: u64) -> Option<()> {
+    fn take(&mut self, header: &Header, content: Bytes, now: u64) -> Option<()> {
         let index = usize::from(header.index);
         let told = (header.count > 0).then_some((header.count, header.recovery));
         let before = self.header;
@@ -737,12 +970,22 @@ impl Making {
             0 => None,
             count => index.checked_sub(count.into()),
         };
-        let again = match for_recovery {
-            Some(i) => self.recovery_there.get(i) == Some(&true),
-            None => self.there.get(index) == Some(&true),
+        let (there, at) = match for_recovery {
+            Some(i) => (&self.recovery, i),
+            None => (&self.there, index),
         };
-        let same_size =
-            for_recovery.is_none() || self.shard_len.is_none_or(|len| len == payload.len());
+        let again = there.get(at).is_some_and(Option::is_some);
+        // Those for recovery are as long as full ones, if there are any of those.
+        let (payload, shard_len) = match for_recovery {
+            Some(_) if count > 1 => (Some(content.len()), Some(content.len())),
+            Some(_) => (None, Some(content.len())),
+            None if header.is_full() => (Some(content.len()), None),
+            None => (None, None),
+        };
+        let as_before = |now: Option<usize>, before: Option<usize>| {
+            now.zip(before).is_none_or(|(now, before)| now == before)
+        };
+        let same_size = as_before(payload, self.payload) && as_before(shard_len, self.shard_len);
         if !goes_with_them || again || !same_size {
             return None;
         }
@@ -755,32 +998,27 @@ impl Making {
             recovery,
             ..*header
         });
+        self.payload = self.payload.or(payload);
+        self.shard_len = self.shard_len.or(shard_len);
         if known.is_none() && count > 0 {
-            self.there.resize(count.into(), false);
-            self.data.resize(usize::from(count) * MAX_PAYLOAD, 0);
+            self.there.resize(count.into(), None);
         }
-        let (there, data, at) = match for_recovery {
-            Some(i) => {
+        let there = match for_recovery {
+            Some(_) => {
                 self.recovery_count += 1;
-                self.shard_len = Some(payload.len());
-                (&mut self.recovery_there, &mut self.recovery, i)
+                &mut self.recovery
             }
             None => {
                 self.data_count += 1;
                 self.unasked += usize::from(!header.resent);
                 self.mended |= header.resent;
-                if index + 1 == count.into() {
-                    self.last_len = Some(payload.len());
-                }
-                (&mut self.there, &mut self.data, index)
+                &mut self.there
             }
         };
         if there.len() <= at {
-            there.resize(at + 1, false);
-            data.resize((at + 1) * MAX_PAYLOAD, 0);
+            there.resize(at + 1, None);
         }
-        there[at] = true;
-        data[at * MAX_PAYLOAD..][..payload.len()].copy_from_slice(payload);
+        there[at] = Some(content);
         Some(())
     }
 
@@ -794,20 +1032,15 @@ impl Making {
             self.restore(count, decoder)?;
             self.mended = true;
         }
-        let start = (count - 1) * MAX_PAYLOAD;
-        let last = match self.last_len {
-            Some(len) => &self.data[start..start + len],
-            // It was restored, with what it was filled up with.
-            None => {
-                let last = &self.data[start..start + self.shard_len?];
-                &last[..last.iter().rposition(|&byte| byte != 0)? + 1]
-            }
-        };
-        let (&END, rest) = last.split_last()? else {
+        let len = self.there.iter().flatten().map(Bytes::len).sum();
+        let mut data = Vec::with_capacity(len);
+        for packet in self.there.iter().flatten() {
+            data.extend_from_slice(packet);
+        }
+        if data.pop()? != END {
             return None;
-        };
-        self.data.truncate(start + rest.len());
-        self.whole = true;
+        }
+        (self.data, self.whole) = (data, true);
         Some(())
     }
 
@@ -821,25 +1054,40 @@ impl Making {
             }
             none => none.insert(ReedSolomonDecoder::new(count, recovery, len).ok()?),
         };
-        for (i, _) in self.there.iter().enumerate().filter(|(_, there)| **there) {
-            let shard = &self.data[i * MAX_PAYLOAD..][..len];
+        let mut filled = [0; LONGEST];
+        for (i, packet) in self.there.iter().enumerate() {
+            let Some(packet) = packet else { continue };
+            // The last may be shorter. It's filled up, as it was for them.
+            let shard = match packet.len() == len {
+                true => &packet[..],
+                false => {
+                    let filled = filled.get_mut(..len)?;
+                    filled.get_mut(..packet.len())?.copy_from_slice(packet);
+                    &*filled
+                }
+            };
             decoder.add_original_shard(i, shard).ok()?;
         }
-        let there = self.recovery_there.iter().enumerate();
-        for (i, _) in there.filter(|(_, there)| **there) {
-            let shard = &self.recovery[i * MAX_PAYLOAD..][..len];
-            decoder.add_recovery_shard(i, shard).ok()?;
+        for (i, packet) in self.recovery.iter().enumerate() {
+            if let Some(packet) = packet {
+                decoder.add_recovery_shard(i, packet).ok()?;
+            }
         }
         for (i, shard) in decoder.decode().ok()?.restored_original_iter() {
-            self.data[i * MAX_PAYLOAD..][..len].copy_from_slice(shard);
+            let len = match i + 1 == count {
+                // Without what it was filled up with.
+                true => shard.iter().rposition(|&byte| byte != 0)? + 1,
+                false => shard.len(),
+            };
+            self.there[i] = Some(Bytes::copy_from_slice(&shard[..len]));
         }
         Some(())
     }
 
     /// Whether more are missing before the last one that came than recovery can make up for.
     fn lacks(&self) -> bool {
-        let last = |there: &[bool]| there.iter().rposition(|&there| there);
-        let seen = match (self.count(), last(&self.recovery_there)) {
+        let last = |there: &[Option<Bytes>]| there.iter().rposition(Option::is_some);
+        let seen = match (self.count(), last(&self.recovery)) {
             (Some(count), Some(i)) => count + i + 1,
             _ => last(&self.there).map_or(0, |i| i + 1),
         };
@@ -865,7 +1113,11 @@ impl Making {
             None => usize::MAX,
         };
         let mut gaps = Vec::new();
-        let missing = self.there.iter().enumerate().filter(|(_, there)| !**there);
+        let missing = self
+            .there
+            .iter()
+            .enumerate()
+            .filter(|(_, there)| there.is_none());
         for (i, _) in missing.take(needed) {
             add_gap(&mut gaps, i as u16, i as u16);
         }
@@ -878,7 +1130,7 @@ impl Making {
 
 impl Assembler {
     /// Takes a packet, at `now` in microseconds.
-    pub fn add(&mut self, header: &Header, payload: &[u8], now: u64) {
+    pub fn add(&mut self, header: &Header, payload: Bytes, now: u64) {
         // Also what's of no use takes its time on the way, and what's behind it waits.
         let since = now.saturating_sub(mem::replace(&mut self.latest, now));
         let id = header.frame;

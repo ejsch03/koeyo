@@ -8,8 +8,11 @@
 use bytes::Bytes;
 use koeyo_common::{
     datagram::{self, Kind},
+    net,
     proto::SessionId,
-    video::{ALL, Credit, Gap, Header, LossEstimate, Missing, Recent, Report, is_newer},
+    video::{
+        ALL, Credit, Gap, Header, LossEstimate, Missing, Recent, Report, is_newer, nearest_picture,
+    },
 };
 use quinn::Connection;
 use std::{
@@ -40,6 +43,12 @@ pub trait Line {
 
     /// How long they take there and back.
     fn rtt(&self) -> Duration;
+
+    /// Whether [`Kind::Tight`] is understood at the other end.
+    fn takes_tight(&self) -> bool;
+
+    /// How long they may be.
+    fn room(&self) -> usize;
 }
 
 impl Line for Connection {
@@ -50,6 +59,14 @@ impl Line for Connection {
 
     fn rtt(&self) -> Duration {
         Self::rtt(self)
+    }
+
+    fn takes_tight(&self) -> bool {
+        net::is_newest(self)
+    }
+
+    fn room(&self) -> usize {
+        self.max_datagram_size().unwrap_or_default()
     }
 }
 
@@ -64,12 +81,19 @@ pub struct Stream<L> {
     asked: VecDeque<((u8, u32), Instant)>,
     /// The viewer who controls it, if the sharer lets one.
     lent: Option<SessionId>,
+    /// Whether the sharer understands [`koeyo_common::proto::ToClient::Room`], and what it was
+    /// told last.
+    takes_tight: bool,
+    told_room: Option<u16>,
 }
 
 struct Viewer<L> {
     id: SessionId,
     line: L,
     sound: bool,
+    /// How long tight packets for it may be: 0 if it doesn't understand them.
+    takes_tight: bool,
+    room: usize,
     /// What it gets, and what it's to get from the next keyframe on.
     rendition: Option<u8>,
     next: Option<u8>,
@@ -83,6 +107,8 @@ impl<L: Line> Stream<L> {
     pub fn new(sharer: SessionId, line: L) -> Self {
         Self {
             sharer,
+            takes_tight: line.takes_tight(),
+            told_room: None,
             line,
             viewers: Vec::new(),
             recent: Recent::default(),
@@ -103,8 +129,10 @@ impl<L: Line> Stream<L> {
             viewer.sound = sound;
             return;
         }
-        self.viewers.push(Viewer {
+        let mut viewer = Viewer {
             id,
+            takes_tight: line.takes_tight(),
+            room: 0,
             line,
             sound,
             rendition: None,
@@ -112,7 +140,28 @@ impl<L: Line> Stream<L> {
             loss: LossEstimate::default(),
             recovery: None,
             again: Credit::default(),
-        });
+        };
+        viewer.measure();
+        self.viewers.push(viewer);
+    }
+
+    /// How long packets may be to get to everyone, if that's news to the sharer.
+    fn new_room(&self) -> Option<u16> {
+        let least = self.viewers.iter().map(|viewer| viewer.room).min()?;
+        let room = least.try_into().unwrap_or(u16::MAX);
+        (self.takes_tight && self.told_room != Some(room)).then_some(room)
+    }
+
+    /// Whether there's something for [`Stream::take_new_room`].
+    pub fn has_new_room(&self) -> bool {
+        self.new_room().is_some()
+    }
+
+    /// What the sharer is to be told now.
+    pub fn take_new_room(&mut self) -> Option<u16> {
+        let room = self.new_room()?;
+        self.told_room = Some(room);
+        Some(room)
     }
 
     /// Someone doesn't watch anymore. Returns whether they did.
@@ -137,7 +186,8 @@ impl<L: Line> Stream<L> {
             return;
         }
         // Its keyframe may have overtaken this.
-        match self.recent.since_keyframe(rendition, MOST_BEHIND) {
+        let packets = self.recent.since_keyframe(rendition, MOST_BEHIND);
+        match packets.filter(|packets| packets.iter().all(|packet| viewer.takes(packet))) {
             Some(packets) => {
                 (viewer.rendition, viewer.next) = (Some(rendition), None);
                 viewer.loss.sent(packets.len());
@@ -150,10 +200,11 @@ impl<L: Line> Stream<L> {
     }
 
     /// The sharer sends a packet of a picture.
-    pub fn video(&mut self, datagram: &Bytes, mut content: Bytes, now: Instant) {
-        let Some(header) = Header::take(&mut content) else {
+    pub fn video(&mut self, kind: Kind, datagram: &Bytes, mut content: Bytes, now: Instant) {
+        let Some(mut header) = Header::take(kind, &mut content) else {
             return;
         };
+        header.complete(self.arrivals.newest(header.rendition), None);
         if !self.recent.keep(&header, datagram.clone(), MOST_KEPT) {
             return; // it came before
         }
@@ -170,6 +221,10 @@ impl<L: Line> Stream<L> {
             }
         }
         for viewer in &mut self.viewers {
+            // (One that's too long was on its way when the sharer was told of this viewer.)
+            if !viewer.takes(datagram) {
+                continue;
+            }
             if viewer.next == Some(header.rendition) && header.depth == 0 {
                 viewer.rendition = viewer.next.take();
             }
@@ -214,6 +269,12 @@ impl<L: Line> Stream<L> {
         if viewer.rendition != Some(missing.rendition) {
             return;
         }
+        // (It counts from another number.)
+        let newest = self.arrivals.newest(missing.rendition);
+        let missing = &Missing {
+            frame: newest.map_or(missing.frame, |n| nearest_picture(missing.frame, n)),
+            ..missing.clone()
+        };
         let (found, rest) = self.recent.find(missing);
         for packet in found {
             if !viewer.again.take(packet.len()) {
@@ -262,11 +323,24 @@ impl<L: Line> Stream<L> {
         if let Some(loss) = report.chance_of_loss() {
             viewer.loss.report(loss);
         }
+        viewer.measure();
         self.line.send(datagram.clone());
     }
 }
 
-impl<L> Viewer<L> {
+impl<L: Line> Viewer<L> {
+    /// Looks how long packets for it may be, which its network may change.
+    fn measure(&mut self) {
+        if self.takes_tight {
+            self.room = self.line.room();
+        }
+    }
+
+    /// Whether a packet of a picture gets to it, and is understood.
+    fn takes(&self, packet: &Bytes) -> bool {
+        packet.len() <= self.room || !datagram::is_tight(packet)
+    }
+
     /// Whether it needs this packet: not those for recovery that its connection doesn't call
     /// for. (Their number is right for the worst one.)
     fn needs(&mut self, header: &Header) -> bool {
@@ -285,7 +359,7 @@ impl<L> Viewer<L> {
     }
 }
 
-/// Notices what didn't come, of each rendition.
+/// Notices what didn't come, of each rendition. What came last is at the end.
 #[derive(Default)]
 struct Arrivals(Vec<Arriving>);
 
@@ -300,6 +374,13 @@ struct Arriving {
 }
 
 impl Arrivals {
+    /// The newest picture of a rendition that anything came of.
+    fn newest(&self, rendition: u8) -> Option<u32> {
+        let mut all = self.0.iter();
+        let one = all.rfind(|arriving| arriving.rendition == rendition);
+        one.map(|arriving| arriving.frame)
+    }
+
     /// What's missing before this packet, which is new. (It may have overtaken that. Then some
     /// come twice, which is better than waiting.)
     fn gaps(&mut self, header: &Header) -> Vec<(u32, Gap)> {
@@ -313,7 +394,8 @@ impl Arrivals {
             return before.into_iter().collect();
         };
         let mut gaps = Vec::new();
-        let last = &mut self.0[at];
+        self.0[at..].rotate_left(1);
+        let last = self.0.last_mut().expect("it's there");
         if header.frame != last.frame {
             if !is_newer(header.frame, last.frame) {
                 return gaps;
@@ -391,14 +473,17 @@ impl Allowance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koeyo_common::video::{Assembler, MAX_PAYLOAD, Packetizer};
-    use std::{cell::RefCell, rc::Rc};
+    use koeyo_common::video::{Assembler, Form, MAX_PAYLOAD, Packetizer};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     const SHARER: SessionId = SessionId(1);
 
-    /// Keeps what's sent.
+    /// Keeps what's sent. Tight packets may be so long, if it takes those at all.
     #[derive(Clone, Default)]
-    struct Kept(Rc<RefCell<Vec<Bytes>>>);
+    struct Kept(Rc<RefCell<Vec<Bytes>>>, Rc<Cell<usize>>);
 
     impl Line for Kept {
         fn send(&self, datagram: Bytes) {
@@ -408,16 +493,27 @@ mod tests {
         fn rtt(&self) -> Duration {
             Duration::from_millis(20)
         }
+
+        fn takes_tight(&self) -> bool {
+            self.1.get() > 0
+        }
+
+        fn room(&self) -> usize {
+            self.1.get()
+        }
     }
 
     impl Kept {
+        fn with_room(room: usize) -> Self {
+            Self(Rc::default(), Rc::new(Cell::new(room)))
+        }
+
         /// The packets of pictures that were sent: rendition, picture, and index.
         fn video(&self) -> Vec<(u8, u32, u16)> {
             let packets = self.0.take();
             let headers = packets.iter().filter_map(|packet| {
                 let (kind, _, mut content) = datagram::open(packet)?;
-                let header = (kind == Kind::Video).then(|| Header::take(&mut content));
-                header.flatten()
+                Header::take(kind, &mut content)
             });
             headers.map(|h| (h.rendition, h.frame, h.index)).collect()
         }
@@ -436,26 +532,34 @@ mod tests {
 
     /// A picture of so many packets, with some for recovery.
     fn picture(rendition: u8, frame: u32, depth: u8, count: usize, recovery: usize) -> Vec<Bytes> {
+        let picture = vec![frame as u8; (count - 1) * MAX_PAYLOAD + 10];
+        picture_in(Form::Plain, (rendition, frame, depth), &picture, recovery)
+    }
+
+    fn picture_in(
+        form: Form,
+        (rendition, frame, depth): (u8, u32, u8),
+        picture: &[u8],
+        recovery: usize,
+    ) -> Vec<Bytes> {
         let mut packetizer = Packetizer::new(SHARER);
-        packetizer.start(Header {
+        let header = Header {
             rendition,
             frame,
             depth,
             ..Default::default()
-        });
-        let picture = vec![frame as u8; (count - 1) * MAX_PAYLOAD + 10];
+        };
+        packetizer.start(header, form);
         let mut packets = Vec::new();
         let mut send = |packet| packets.push(packet);
-        packetizer
-            .finish(&picture, |_| recovery, &mut send)
-            .unwrap();
+        packetizer.finish(picture, |_| recovery, &mut send).unwrap();
         packets
     }
 
     fn pass(stream: &mut Stream<Kept>, packets: &[Bytes]) {
         for packet in packets {
-            let (_, _, content) = datagram::open(packet).unwrap();
-            stream.video(packet, content, Instant::now());
+            let (kind, _, content) = datagram::open(packet).unwrap();
+            stream.video(kind, packet, content, Instant::now());
         }
     }
 
@@ -595,6 +699,104 @@ mod tests {
     }
 
     #[test]
+    fn packets_are_as_long_as_all_viewers_take() {
+        let sharer = Kept::with_room(1414);
+        let mut stream = Stream::new(SHARER, sharer);
+        let [near, far, old] = [1414, 1300, 0].map(Kept::with_room);
+        assert_eq!(stream.take_new_room(), None, "there's nobody");
+        stream.watch(SessionId(2), near.clone(), true);
+        assert_eq!(stream.take_new_room(), Some(1414));
+        assert!(!stream.has_new_room() && stream.take_new_room().is_none());
+        stream.watch(SessionId(3), far, true);
+        assert_eq!(stream.take_new_room(), Some(1300));
+        // Another way there, which the next report comes over.
+        near.1.set(1210);
+        assert!(!stream.has_new_room());
+        stream.report(SessionId(2), &Bytes::new(), &Report::default());
+        assert_eq!(stream.take_new_room(), Some(1210));
+        near.1.set(1414);
+        stream.report(SessionId(2), &Bytes::new(), &Report::default());
+        assert_eq!(stream.take_new_room(), Some(1300));
+        // One that doesn't know them.
+        stream.watch(SessionId(4), old, true);
+        assert_eq!(stream.take_new_room(), Some(0));
+        stream.unwatch(SessionId(4));
+        stream.unwatch(SessionId(3));
+        assert_eq!(stream.take_new_room(), Some(1414));
+
+        // A sharer that doesn't isn't told.
+        let mut stream = Stream::new(SHARER, Kept::default());
+        stream.watch(SessionId(2), near, true);
+        assert_eq!(stream.take_new_room(), None);
+    }
+
+    #[test]
+    fn who_does_not_take_a_packet_begins_with_the_next_keyframe() {
+        let mut stream = Stream::new(SHARER, Kept::with_room(1414));
+        let [near, far, old] = [1414, 1300, 0].map(Kept::with_room);
+        let viewers = [(2, near.clone()), (3, far.clone()), (4, old.clone())];
+        for (id, line) in &viewers {
+            stream.watch(SessionId(*id), line.clone(), true);
+        }
+        let long = Form::Tight(1414);
+        let large = vec![1; 2000];
+        // These come before the sharer heard of any but the first.
+        pass(&mut stream, &picture_in(long, (0, 5, 0), &large, 0));
+        for (id, _) in &viewers {
+            stream.give(SessionId(*id), 0);
+        }
+        pass(&mut stream, &picture_in(long, (0, 6, 1), &large, 0));
+        assert_eq!(near.video(), [(0, 5, 0), (0, 5, 1), (0, 6, 0), (0, 6, 1)]);
+        assert_eq!([far.video(), old.video()], [[], []]);
+        // And another keyframe, for the second one.
+        let picture = |form, frame, depth| picture_in(form, (0, frame, depth), &large, 0);
+        pass(&mut stream, &picture(Form::Tight(1300), 7, 0));
+        assert_eq!(far.video(), [(0, 7, 0), (0, 7, 1)]);
+        assert_eq!(old.video(), []);
+        // Then for all.
+        pass(&mut stream, &picture(Form::Plain, 8, 0));
+        for line in [&far, &old] {
+            assert_eq!(line.video(), [(0, 8, 0), (0, 8, 1)]);
+        }
+    }
+
+    #[test]
+    fn viewers_may_count_pictures_from_another_number() {
+        let sharer = Kept::with_room(1414);
+        let mut stream = Stream::new(SHARER, sharer.clone());
+        let viewer = Kept::with_room(1414);
+        stream.watch(SessionId(2), viewer.clone(), true);
+        stream.give(SessionId(2), 0);
+        let form = Form::Tight(1414);
+        // The server has seen it start over, and the viewer hasn't.
+        for frame in 65_530..65_540 {
+            let depth = u8::from(frame > 65_530);
+            pass(
+                &mut stream,
+                &picture_in(form, (0, frame, depth), &[1; 3000], 0),
+            );
+        }
+        assert_eq!(viewer.video().len(), 30);
+        assert_eq!(stream.arrivals.newest(0), Some(65_539));
+        let missing = |frame| Missing {
+            of: SHARER,
+            rendition: 0,
+            frame,
+            gaps: vec![(1, 1)],
+        };
+        for frame in [65_538 - 65_536, 65_538] {
+            stream.missing(SessionId(2), &missing(frame), Instant::now());
+            assert_eq!(viewer.video(), [(0, 2, 1)]);
+        }
+        // What isn't here is asked for once, whoever counts how.
+        let next = picture_in(form, (0, 65_540, 1), &[1; 3000], 0);
+        pass(&mut stream, &[next[0].clone(), next[2].clone()]);
+        assert_eq!(sharer.asked(), [(65_540, vec![(1, 1)])]);
+        stream.missing(SessionId(2), &missing(4), Instant::now());
+        assert_eq!(sharer.asked(), []);
+    }
+
+    #[test]
     fn only_the_one_it_is_lent_to_controls_it() {
         let (mut stream, sharer, viewer) = watched();
         let (other, other_line) = (SessionId(3), Kept::default());
@@ -623,8 +825,14 @@ mod tests {
     fn pictures_get_through_both_bad_connections() {
         const ONE_WAY: u64 = 15_000;
         const RTT: u64 = 2 * ONE_WAY;
-        for (loss, most_late) in [(0.0, 0.0), (0.005, 0.01), (0.03, 0.02)] {
+        let losses = [(0.0, 0.0), (0.005, 0.01), (0.03, 0.02)];
+        let forms = [Form::Plain, Form::Tight(1414)];
+        let all = forms.map(|form| losses.map(|(loss, most_late)| (form, loss, most_late)));
+        for (form, loss, most_late) in all.into_iter().flatten() {
             let (mut stream, to_sharer, to_viewer) = watched();
+            to_viewer.1.set(1414);
+            stream.viewers[0].takes_tight = true;
+            stream.viewers[0].measure();
             stream.give(SessionId(2), 0);
             let start = Instant::now();
             let mut assembler = Assembler::default();
@@ -652,13 +860,14 @@ mod tests {
                 if now % 16_000 == 0 && frame < FRAMES {
                     let keyframe = std::mem::take(&mut wants_keyframe);
                     keyframes += u32::from(keyframe);
-                    packetizer.start(Header {
+                    let header = Header {
                         rendition: 0,
                         frame,
                         depth: u8::from(!keyframe),
                         sent_us: now as u32,
                         ..Default::default()
-                    });
+                    };
+                    packetizer.start(header, form);
                     let picture = vec![frame as u8; 30 * MAX_PAYLOAD];
                     let mut packets = Vec::new();
                     let recovery = |count| estimate.recovery(count);
@@ -667,8 +876,8 @@ mod tests {
                         .unwrap();
                     estimate.sent(packets.len());
                     for packet in packets {
-                        let (_, _, mut content) = datagram::open(&packet).unwrap();
-                        let header = Header::take(&mut content).unwrap();
+                        let (kind, _, mut content) = datagram::open(&packet).unwrap();
+                        let header = Header::take(kind, &mut content).unwrap();
                         kept.keep(&header, packet.clone(), MOST_KEPT);
                         up.push_back((now + ONE_WAY, packet));
                     }
@@ -678,8 +887,8 @@ mod tests {
                 while up.front().is_some_and(|(due, _)| *due <= now) {
                     let (_, packet) = up.pop_front().unwrap();
                     if !is_lost(loss) {
-                        let (_, _, content) = datagram::open(&packet).unwrap();
-                        stream.video(&packet, content, at);
+                        let (kind, _, content) = datagram::open(&packet).unwrap();
+                        stream.video(kind, &packet, content, at);
                     }
                 }
                 let asked = to_sharer.0.take();
@@ -696,9 +905,9 @@ mod tests {
                 while down.front().is_some_and(|(due, _)| *due <= now) {
                     let (_, packet) = down.pop_front().unwrap();
                     if !is_lost(loss) {
-                        let (_, _, mut content) = datagram::open(&packet).unwrap();
-                        let header = Header::take(&mut content).unwrap();
-                        assembler.add(&header, &content, now);
+                        let (kind, _, mut content) = datagram::open(&packet).unwrap();
+                        let header = Header::take(kind, &mut content).unwrap();
+                        assembler.add(&header, content, now);
                     }
                 }
                 while let Some(picture) = assembler.take() {

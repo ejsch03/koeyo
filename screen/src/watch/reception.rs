@@ -27,6 +27,10 @@ const LOOK: Duration = Duration::from_millis(1);
 /// replace it.
 const REPLACED: u64 = 100_000;
 
+/// What's known of a rendition that nothing comes of anymore is of use for this long: with those
+/// of a few minutes, there's no telling which number a new picture has.
+const FORGOTTEN: u64 = 60_000_000;
+
 const fn us(time: Duration) -> u64 {
     time.as_micros() as u64
 }
@@ -38,10 +42,12 @@ pub struct Reception {
     assembler: Assembler,
     meter: Meter,
     /// What comes, the newest picture that anything came of, of each one that did, and when
-    /// anything came last.
+    /// that was; and when anything came last.
     rendition: Option<u8>,
-    newest: HashMap<u8, u32>,
+    newest: HashMap<u8, (u32, u64)>,
     latest: u64,
+    /// When what came last was sent, on the sharer's clock, and when it came.
+    sent: Option<(u32, u64)>,
     /// When the sharer was told last, and of what needs.
     reported: Option<(u64, Needs)>,
     /// When to tell that again, if it was news.
@@ -71,6 +77,7 @@ impl Reception {
             rendition: None,
             newest: HashMap::new(),
             latest: 0,
+            sent: None,
             reported: None,
             again: None,
             active: false,
@@ -79,27 +86,38 @@ impl Reception {
         }
     }
 
-    /// Takes what's in a datagram of [`Kind::Video`].
-    pub fn packet(&mut self, mut content: Bytes, now: u64) {
+    /// Takes what's in a datagram of [`Kind::Video`] or [`Kind::Tight`].
+    pub fn packet(&mut self, kind: Kind, mut content: Bytes, now: u64) {
         let len = content.len();
-        let Some(header) = Header::take(&mut content) else {
+        let Some(mut header) = Header::take(kind, &mut content) else {
             return;
         };
+        let about = (self.sent).map(|(sent, at)| sent.wrapping_add(now.saturating_sub(at) as u32));
+        header.complete(self.newest(header.rendition, now), about);
+        self.sent = Some((header.sent_us, now));
         self.bytes += len;
         self.active = true;
         if !header.resent {
             self.meter.packet(now, header.sent_us, len);
         }
         if self.is_current(&header, now) {
-            self.assembler.add(&header, &content, now);
+            self.assembler.add(&header, content, now);
         }
+    }
+
+    /// The newest picture that anything came of, of a rendition.
+    fn newest(&self, rendition: u8, now: u64) -> Option<u32> {
+        let (newest, at) = self.newest.get(&rendition)?;
+        // (Of the one that comes, there may just be nothing new.)
+        let known = self.rendition == Some(rendition) || now < at + FORGOTTEN;
+        known.then_some(*newest)
     }
 
     /// Whether a packet is of the rendition that comes now: it changes with a packet that's
     /// of a new one.
     fn is_current(&mut self, header: &Header, now: u64) -> bool {
-        let newest = self.newest.get(&header.rendition);
-        let is_new = newest.is_none_or(|newest| is_newer(header.frame, *newest));
+        let newest = self.newest(header.rendition, now);
+        let is_new = newest.is_none_or(|newest| is_newer(header.frame, newest));
         if self.rendition != Some(header.rendition) {
             // It begins with a keyframe, unless all of that got lost. What's left of the one
             // before may still come, but that's not new.
@@ -111,7 +129,7 @@ impl Reception {
             self.assembler.start_over();
         }
         if is_new {
-            self.newest.insert(header.rendition, header.frame);
+            self.newest.insert(header.rendition, (header.frame, now));
         }
         self.latest = now;
         true
@@ -213,25 +231,37 @@ impl Reception {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koeyo_common::video::Packetizer;
+    use koeyo_common::video::{Form, Packetizer};
 
     const ME: SessionId = SessionId(2);
     const SHARER: SessionId = SessionId(1);
     const RTT: u64 = 20_000;
 
     /// What's in the packet of a small picture.
-    fn packet(rendition: u8, frame: u32, depth: u8) -> Bytes {
+    fn packet(rendition: u8, frame: u32, depth: u8) -> (Kind, Bytes) {
+        packet_in(Form::Plain, rendition, frame, depth)
+    }
+
+    fn packet_in(form: Form, rendition: u8, frame: u32, depth: u8) -> (Kind, Bytes) {
         let mut packetizer = Packetizer::new(SHARER);
-        packetizer.start(Header {
+        let header = Header {
             rendition,
             frame,
             depth,
             ..Default::default()
-        });
+        };
+        packetizer.start(header, form);
         let mut packet = None;
         let mut send = |made| packet = Some(made);
         packetizer.finish(b"picture", |_| 0, &mut send).unwrap();
-        datagram::open(&packet.unwrap()).unwrap().2
+        let (kind, _, content) = datagram::open(&packet.unwrap()).unwrap();
+        (kind, content)
+    }
+
+    impl Reception {
+        fn get(&mut self, (kind, content): (Kind, Bytes), now: u64) {
+            self.packet(kind, content, now);
+        }
     }
 
     fn taken(reception: &mut Reception) -> Vec<u32> {
@@ -267,19 +297,46 @@ mod tests {
             (0, 9, 0, &[9]), // back
             (0, 10, 1, &[10]),
         ] {
-            reception.packet(packet(rendition, frame, depth), 1000);
+            reception.get(packet(rendition, frame, depth), 1000);
             assert_eq!(taken(&mut reception), shown, "{rendition} {frame}");
         }
         // The keyframe got lost, and nothing comes of the old one.
-        reception.packet(packet(3, 9, 1), 2000);
+        reception.get(packet(3, 9, 1), 2000);
         reports(&mut reception, 2000);
-        reception.packet(packet(3, 10, 1), 200_000);
+        reception.get(packet(3, 10, 1), 200_000);
         let [report] = reports(&mut reception, 200_000)[..] else {
             panic!("no report")
         };
         assert!(report.keyframe && report.rendition == 3 && report.newest.is_none());
-        reception.packet(packet(3, 11, 0), 210_000);
+        reception.get(packet(3, 11, 0), 210_000);
         assert_eq!(taken(&mut reception), [11]);
+    }
+
+    #[test]
+    fn numbers_of_tight_packets_go_on() {
+        let packet =
+            |rendition, frame, depth| packet_in(Form::Tight(1414), rendition, frame, depth);
+        let mut reception = Reception::new(ME, SHARER);
+        // They start over after 65535, which nobody sees.
+        for i in 0..20 {
+            let depth = u8::from(i > 0);
+            reception.get(packet(0, 65_530 + i, depth), u64::from(i) * 16_000);
+            assert_eq!(taken(&mut reception), [65_530 + i]);
+        }
+        // After a while with another one, there's no telling how far it went. It's new.
+        reception.get(packet(1, 5, 0), 1_000_000);
+        reception.get(packet(1, 6, 1), 1_016_000);
+        assert_eq!(taken(&mut reception), [5, 6]);
+        // Just late.
+        reception.get(packet(0, 65_549, 0), 1_020_000);
+        assert_eq!(taken(&mut reception), []);
+        reception.get(packet(1, 7, 1), 100_000_000);
+        assert_eq!(taken(&mut reception), [7]);
+        reception.get(packet(0, 65_540 + 50_000, 0), 100_010_000);
+        assert_eq!(taken(&mut reception), [50_004]);
+        // What comes may stand still for as long.
+        reception.get(packet(0, 65_540 + 50_001, 1), 400_000_000);
+        assert_eq!(taken(&mut reception), [50_005]);
     }
 
     #[test]
@@ -297,13 +354,13 @@ mod tests {
         assert!(again.len() == 1 && again[0].keyframe);
         assert_eq!(reports(&mut reception, 100_000), []);
         assert_eq!(reports(&mut reception, 250_000).len(), 1);
-        reception.packet(packet(0, 0, 0), 260_000);
+        reception.get(packet(0, 0, 0), 260_000);
         assert_eq!(taken(&mut reception), [0]);
         assert_eq!(reports(&mut reception, 270_000), []);
         assert_eq!(reports(&mut reception, 300_000).len(), 1);
         // One is missing, and doesn't come when it's asked for.
         let mut now = 310_000;
-        reception.packet(packet(0, 2, 1), now);
+        reception.get(packet(0, 2, 1), now);
         let report = loop {
             now += 1000;
             if let [report] = reports(&mut reception, now)[..]

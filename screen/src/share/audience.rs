@@ -4,7 +4,7 @@ use crate::{capture::Waker, lock};
 use koeyo_common::{
     proto::{Quality, SessionId, Wishes},
     rate::Congestion,
-    video::{LossEstimate, Lost, Report, is_newer},
+    video::{LossEstimate, Lost, Report, is_newer, nearest_picture},
 };
 use std::{
     mem,
@@ -28,6 +28,8 @@ pub struct Viewer {
     pub wishes: Wishes,
     /// What it's given, which its reports are to be about.
     pub given: Option<u8>,
+    /// The number of the last picture that it was sent.
+    pub sent: u32,
     /// What its reports tell of the packets that get lost.
     pub loss: LossEstimate,
     /// Reports that the bitrate doesn't follow yet.
@@ -153,6 +155,7 @@ impl Audience {
                 id,
                 wishes,
                 given: None,
+                sent: 0,
                 loss: LossEstimate::default(),
                 feedback: Feedback::default(),
                 needs: Needs::default(),
@@ -181,7 +184,14 @@ impl Audience {
             // Until it has something of what it's given, the rest is about what it had
             // before.
             let current = viewer.given == Some(report.rendition);
-            (current || report.newest.is_none()) && viewer.needs.ask(report, now)
+            // (It may count pictures from another number.)
+            let known = |frame| nearest_picture(frame, viewer.sent);
+            let report = Report {
+                lost: (report.lost).map(|(first, last)| (known(first), known(last))),
+                newest: report.newest.map(known),
+                ..*report
+            };
+            (current || report.newest.is_none()) && viewer.needs.ask(&report, now)
         });
         if heard == Some(true) {
             self.waker.wake();
@@ -310,6 +320,30 @@ mod tests {
         // One that comes for another reason will do.
         needs.keyframe_sent(10, now);
         assert_eq!(needs.take(9), Repair::None);
+    }
+
+    #[test]
+    fn viewers_may_count_from_another_number() {
+        let audience = Audience::new(Waker::new().unwrap());
+        let id = SessionId(3);
+        audience.watch(id, Wishes::default());
+        audience.with(id, |viewer| {
+            (viewer.given, viewer.sent) = (Some(2), 3 * 65_536 + 2);
+            viewer.needs.repaired = Some(3 * 65_536 - 5);
+        });
+        let report = |first, last| Report {
+            rendition: 2,
+            newest: Some(last),
+            lost: Some((first, last)),
+            ..Default::default()
+        };
+        let pending = || audience.with(id, |viewer| viewer.needs.pending()).unwrap();
+        // That was seen to.
+        audience.report(id, &report(65_530, 65_531));
+        assert_eq!(pending(), Repair::None);
+        audience.report(id, &report(65_535, 65_537));
+        let lost = (3 * 65_536 - 1, 3 * 65_536 + 1);
+        assert_eq!(pending(), Repair::Lost(lost));
     }
 
     #[test]

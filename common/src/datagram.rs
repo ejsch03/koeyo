@@ -32,7 +32,14 @@ pub enum Kind {
     Input,
     /// A [`crate::input::Pointer`], for the viewer to whom control is lent.
     Pointer,
+    /// The same as [`Kind::Video`], written in fewer bytes (see [`crate::video::Form`]). Only
+    /// for those who speak [`crate::proto::NEWEST`].
+    Tight,
 }
+
+/// A byte with this has seven bits that say something of a [`Kind::Tight`] packet, instead of
+/// what kind it is.
+pub(crate) const TIGHT: u8 = 0x80;
 
 /// The bytes before what's in it.
 pub const HEADER: usize = 3;
@@ -57,7 +64,13 @@ pub fn decode<T: DeserializeOwned>(content: &[u8]) -> Option<T> {
     postcard::from_bytes(content).ok()
 }
 
-/// What kind a datagram is, who it's from, and what's in it. `None` if it makes no sense.
+/// Whether a datagram is a [`Kind::Tight`] one.
+pub fn is_tight(datagram: &[u8]) -> bool {
+    datagram.first().is_some_and(|first| first & TIGHT != 0)
+}
+
+/// What kind a datagram is, who it's from, and what's in it: of [`Kind::Tight`], that's all of
+/// it, since its header begins with the first byte. `None` if it makes no sense.
 pub fn open(datagram: &Bytes) -> Option<(Kind, SessionId, Bytes)> {
     let &[kind, a, b, ..] = &datagram[..] else {
         return None;
@@ -73,10 +86,12 @@ pub fn open(datagram: &Bytes) -> Option<(Kind, SessionId, Bytes)> {
         7 => Kind::Ping,
         8 => Kind::Input,
         9 => Kind::Pointer,
+        TIGHT.. => Kind::Tight,
         _ => return None,
     };
     let from = SessionId(u16::from_le_bytes([a, b]));
-    Some((kind, from, datagram.slice(HEADER..)))
+    let start = if kind == Kind::Tight { 0 } else { HEADER };
+    Some((kind, from, datagram.slice(start..)))
 }
 
 #[cfg(test)]

@@ -117,8 +117,8 @@ impl Watch {
         }
     }
 
-    /// Takes what's in a datagram from the sharer: of [`Kind::Video`], [`Kind::Clock`] or
-    /// [`Kind::Pointer`].
+    /// Takes what's in a datagram from the sharer: of [`Kind::Video`], [`Kind::Tight`],
+    /// [`Kind::Clock`] or [`Kind::Pointer`].
     pub fn datagram(&self, kind: Kind, content: Bytes) {
         if kind == Kind::Pointer {
             if let Some(controller) = &self.controller {
@@ -274,9 +274,9 @@ impl Watcher {
         };
         while let Some(message) = next {
             match message {
-                Message::Datagram(Kind::Video, content, at) => {
+                Message::Datagram(kind @ (Kind::Video | Kind::Tight), content, at) => {
                     let at = at.saturating_duration_since(self.epoch).as_micros() as u64;
-                    self.reception.packet(content, at);
+                    self.reception.packet(kind, content, at);
                 }
                 Message::Datagram(Kind::Clock, content, _) => {
                     self.clock = datagram::decode(&content).or(self.clock);

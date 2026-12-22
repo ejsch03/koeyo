@@ -124,6 +124,9 @@ there hear a chime, and choose to watch. Nothing is captured while nobody does.
 - **Pictures** are encoded as HEVC on the GPU: by NVENC on NVIDIA's, and else by what Windows
   has for it (`screen/src/encoder`). The viewer's GPU decodes them and draws them straight to the
   window, as soon as they're there. They never get to the CPU uncompressed.
+- **Packets** are as large as the connections on their way take, up to 1452 bytes, and mostly have 9
+  bytes that say what they are. At 20 Mbit/s, all there is around the pictures (IP, UDP, QUIC and
+  its encryption as well, but not what makes up for losses) comes to 4.5 % of them.
 - **The server** passes packets on as they are. It keeps the last few, to send them again to
   those who miss one, which is faster than asking the one who shares (`server/src/stream.rs`).
 - **Lost packets** mostly don't need that: as many more as are likely to get lost are sent with

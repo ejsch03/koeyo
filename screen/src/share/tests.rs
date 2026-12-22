@@ -14,6 +14,10 @@ impl Network for Outbox {
     fn rtt(&self) -> Duration {
         Duration::from_millis(20)
     }
+
+    fn room(&self) -> usize {
+        1400
+    }
 }
 
 impl Outbox {
@@ -22,8 +26,7 @@ impl Outbox {
         let sent = std::mem::take(&mut *self.0.lock().unwrap());
         let packets = sent.iter().filter_map(|datagram| {
             let (kind, _, mut content) = datagram::open(datagram)?;
-            (kind == Kind::Video).then_some(())?;
-            Some((Header::take(&mut content)?, content))
+            Some((Header::take(kind, &mut content)?, content))
         });
         packets.collect()
     }
