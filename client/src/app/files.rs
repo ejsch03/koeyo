@@ -3,7 +3,7 @@
 
 use super::{App, Attachment, is_typing};
 use crate::{
-    AppWindow, Emoji, GifRow, Hub, Pending, Prefs, Talk, Viewer, log,
+    AppWindow, Emoji, GifRow, Hub, Pending, Prefs, Talk, Viewer, log, marks,
     media::{self, Key},
     net::Command,
     pictures,
@@ -55,6 +55,12 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     talk.on_delete(move |id| on.borrow_mut().ask_delete(MessageId(id.into())));
     let on = app.clone();
     talk.on_copy(move |id| on.borrow().copy(MessageId(id.into())));
+    let on = app.clone();
+    talk.on_copy_code(move |code| on.borrow().put(code.into()));
+    talk.on_in_code(|typed, cursor| {
+        let before = typed.get(..usize::try_from(cursor).unwrap_or_default());
+        before.is_some_and(marks::is_in_code)
+    });
     let on = app.clone();
     talk.on_open_file(move |id| on.borrow_mut().view_file(FileId(id.into())));
     let viewer = window.global::<Viewer>();
@@ -454,6 +460,11 @@ impl App {
                 .join("\n"),
             None => found.body.clone(),
         };
+        self.put(text);
+    }
+
+    /// Puts a text where Ctrl+V finds it.
+    fn put(&self, text: String) {
         let copied = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
         match copied {
             Ok(()) => self.toast("Copied."),

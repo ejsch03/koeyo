@@ -2,12 +2,13 @@
 
 use crate::{
     FileRow, MessageRow, ReactionRow, Span, links,
+    marks::{self, Sayings, Shades},
     media::{self, Key, Media},
     pictures::{AUTHOR, CARD, Pictures, SMALL},
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use koeyo_common::proto::{Message, MessageId, Reaction, SNIPPET, Tone, User, UserId, snippet};
-use slint::{Color, ModelRc, SharedString, StyledText, VecModel};
+use slint::{Color, ModelRc, SharedString, VecModel};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
@@ -51,6 +52,7 @@ pub struct Shown<'a> {
     pub names: &'a HashMap<UserId, String>,
     pub pictures: &'a mut Pictures,
     pub media: &'a mut Media,
+    pub sayings: &'a mut Sayings,
     /// Physical pixels to each logical one.
     pub scale: f32,
     /// Whether the theme is light, so names are darker.
@@ -171,9 +173,11 @@ impl Log {
     pub fn rows(&self, shown: &mut Shown) -> Vec<MessageRow> {
         let before = [None].into_iter().chain(self.messages.values().map(Some));
         let messages = self.messages.values().zip(before);
-        messages
+        let rows = messages
             .map(|(m, before)| self.row(m, before, shown))
-            .collect()
+            .collect();
+        shown.sayings.keep(|id| self.messages.contains_key(&id));
+        rows
     }
 
     /// The last of [`Log::rows`].
@@ -235,17 +239,29 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
     let asked = message.asked.as_ref();
     let (asked_initial, asked_color) = asked.map(|a| looks(&a.by)).unwrap_or_default();
     let card = message.card.as_ref();
-    let lines = card.map(|c| c.lines.join("\n")).unwrap_or_default();
-    let named = mentioned(&message.body, shown.names);
+    // (A card says it better, for those who can show one.)
+    let shades = Shades {
+        accent: shown.accent.clone(),
+        light: shown.light,
+    };
+    let names = shown.names;
+    let said = match card {
+        Some(card) => {
+            let lines = card.lines.join("\n");
+            shown
+                .sayings
+                .show(message.id, &lines, |_| Vec::new(), &shades)
+        }
+        None => {
+            let named = |text: &str| mentioned(text, names);
+            shown
+                .sayings
+                .show(message.id, &message.body, named, &shades)
+        }
+    };
     MessageRow {
         edited: false,
         can_edit: mine && card.is_none(),
-        mentions: spans(&message.body, &named),
-        bare: if named.is_empty() {
-            StyledText::default()
-        } else {
-            markdown(&message.body)
-        },
         id: message.id.0 as i32,
         author: message.author.name.as_str().into(),
         initial,
@@ -256,9 +272,8 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
         clock: when.clock.into(),
         day: if new_day { when.day.into() } else { "".into() },
         first,
-        text: styled(&message.body, &named, shown),
-        // (A card says it better, for those who can show one.)
-        has_text: !message.body.is_empty() && message.card.is_none(),
+        said,
+        has_text: !message.body.is_empty() && card.is_none(),
         can_delete: mine || shown.admin,
         for_me: !mine && replied.is_some_and(|r| r.id == shown.me.id)
             || calls(message, shown.me, shown.names),
@@ -283,8 +298,6 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
         }),
         card_picture: shown.pictures.image(card.and_then(|c| c.picture), CARD),
         card_title: card.map_or("", |c| c.title.as_str()).into(),
-        card_lines: markdown(&lines),
-        card_has_lines: !lines.is_empty(),
         card_footer: card.map_or("", |c| c.footer.as_str()).into(),
         // (What a card comes with is in it.)
         card_files: model(match card.is_some() {
@@ -313,74 +326,6 @@ fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     }
 }
 
-/// What isn't Markdown, or has more of it than can be shown, shows as it is, but for its links.
-fn markdown(text: &str) -> StyledText {
-    with_links(text)
-        .or_else(|| StyledText::from_markdown(&links::as_typed(text)?).ok())
-        .unwrap_or_else(|| StyledText::from_plain_text(text))
-}
-
-/// Markdown, if all of it can be shown.
-fn with_links(text: &str) -> Option<StyledText> {
-    match links::linked(text) {
-        Some(linked) => StyledText::from_markdown(&linked).ok(),
-        None => StyledText::from_markdown(text).ok(),
-    }
-}
-
-/// What a message says, with the names of those it mentions standing out.
-fn styled(body: &str, named: &[Range<usize>], shown: &Shown) -> StyledText {
-    match named {
-        [] => markdown(body),
-        _ => with_links(&marked(body, named, &shown.accent)).unwrap_or_else(|| markdown(body)),
-    }
-}
-
-/// The body with each mention in this color.
-fn marked(body: &str, named: &[Range<usize>], color: &str) -> String {
-    with_each(body, named, |name| {
-        format!("<font color=\"{color}\">{name}</font>")
-    })
-}
-
-/// The body with something else for each mention.
-fn with_each(body: &str, named: &[Range<usize>], change: impl Fn(&str) -> String) -> String {
-    let (mut out, mut from) = (String::with_capacity(body.len() + 64 * named.len()), 0);
-    for at in named {
-        out.push_str(&body[from..at.start]);
-        out.push_str(&change(&body[at.clone()]));
-        from = at.end;
-    }
-    out.push_str(&body[from..]);
-    out
-}
-
-/// Where the mentions are in a message as it shows, without the marks of Markdown.
-fn spans(body: &str, named: &[Range<usize>]) -> ModelRc<Span> {
-    if named.is_empty() {
-        return ModelRc::default();
-    }
-    // Something in each that nobody types tells where it ends up.
-    const HERE: char = '\u{e000}';
-    let told = with_each(body, named, |name| format!("@{HERE}{}", &name[1..]));
-    let told = markdown(&told);
-    let told = i_slint_core::styled_text::get_raw_text(&told);
-    let here = told
-        .match_indices(['@', HERE])
-        .filter(|(_, c)| c.starts_with(HERE))
-        .map(|(at, _)| at);
-    let span = |(i, (at, name)): (usize, (usize, &Range<usize>))| {
-        let from = at - '@'.len_utf8() - i * HERE.len_utf8();
-        Span {
-            from: from as i32,
-            to: (from + name.len()) as i32,
-        }
-    };
-    ModelRc::new(VecModel::from(
-        here.zip(named).enumerate().map(span).collect::<Vec<_>>(),
-    ))
-}
-
 /// Where mentions are in what's being typed.
 pub fn typed_spans(typed: &str, names: &HashMap<UserId, String>) -> Vec<Span> {
     let span = |at: Range<usize>| Span {
@@ -398,16 +343,22 @@ fn mentioned(body: &str, names: &HashMap<UserId, String>) -> Vec<Range<usize>> {
     let mut names: Vec<&str> = names.values().map(String::as_str).collect();
     // The longest first: a name can start another.
     names.sort_by_key(|name| std::cmp::Reverse(name.len()));
-    let (mut found, mut at) = (Vec::new(), 0);
-    let (mut code, mut depth) = (false, 0);
+    let links::Found {
+        bare, marked, code, ..
+    } = links::find(body);
+    let (mut found, mut at, mut depth) = (Vec::new(), 0, 0);
     let mut before: Option<char> = None;
     while let Some(c) = body[at..].chars().next() {
+        if let Some(code) = code.iter().find(|code| code.contains(&at)) {
+            before = body[..code.end].chars().next_back();
+            at = code.end;
+            continue;
+        }
         match c {
-            '`' => code = !code,
-            '[' | '(' if !code => depth += 1,
-            ']' | ')' if !code => depth -= 1,
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth -= 1,
             // (Not in an address, nor in a link's.)
-            '@' if !code && depth <= 0 && may_mention(before) => {
+            '@' if depth <= 0 && may_mention(before) => {
                 let after = &body[at + 1..];
                 let named = names.iter().find(|name| {
                     let same = after
@@ -431,10 +382,8 @@ fn mentioned(body: &str, names: &HashMap<UserId, String>) -> Vec<Range<usize>> {
         before = Some(c);
         at += c.len_utf8();
     }
-    if !found.is_empty() {
-        let links = links::places(body);
-        found.retain(|at| !links.iter().any(|link| link.contains(&at.start)));
-    }
+    let links = || marked.iter().chain(bare.iter().map(|(at, _)| at));
+    found.retain(|at| !links().any(|link| link.contains(&at.start)));
     found
 }
 
@@ -478,9 +427,12 @@ pub fn with_name(typed: &str, at: usize, cursor: usize, name: &str) -> Option<(S
 
 /// Whether someone else's message names the user, as `@name`: where that stands out.
 pub fn calls(message: &Message, me: &User, names: &HashMap<UserId, String>) -> bool {
-    let named =
-        |at: Range<usize>| message.body[at.start + 1..at.end].eq_ignore_ascii_case(&me.name);
-    message.author.id != me.id && mentioned(&message.body, names).into_iter().any(named)
+    if message.author.id == me.id || !message.body.contains('@') {
+        return false;
+    }
+    let body = marks::tidy(&message.body);
+    let named = |at: Range<usize>| body[at.start + 1..at.end].eq_ignore_ascii_case(&me.name);
+    mentioned(&body, names).into_iter().any(named)
 }
 
 fn file_row(file: &koeyo_common::proto::File, shown: &mut Shown) -> FileRow {
@@ -565,10 +517,10 @@ fn quote(reply: &koeyo_common::proto::Reply) -> String {
     if reply.author.is_none() {
         return "The message was deleted.".into();
     }
-    let mut snippet = links::told(&reply.snippet);
+    let mut snippet = marks::told_short(&reply.snippet);
     // (It may have been cut off within a link.)
     if reply.snippet.chars().count() >= SNIPPET && snippet.contains("](") {
-        snippet = links::told(&format!("{})", reply.snippet))
+        snippet = marks::told(&format!("{})", reply.snippet))
             .trim_end_matches(')')
             .to_owned();
     }
@@ -666,12 +618,14 @@ mod tests {
         let (sender, _) = tokio::sync::mpsc::unbounded_channel();
         let mut media = Media::new(sender, || ());
         let mut pictures = Pictures::new(None);
+        let mut sayings = Sayings::new(crate::ink::Ink::new(|_, _| ()));
         let names = HashMap::from([(UserId(2), "max".to_owned())]);
         let mut shown = Shown {
             me,
             names: &names,
             pictures: &mut pictures,
             media: &mut media,
+            sayings: &mut sayings,
             scale: 1.0,
             light: false,
             admin: false,
@@ -873,16 +827,20 @@ mod tests {
             (UserId(1), "Zoe".to_owned()),
             (UserId(2), "Zoe.b".to_owned()),
         ]);
-        let mark = |body| {
-            let named = mentioned(body, &names);
-            (!named.is_empty()).then(|| marked(body, &named, "#123456"))
+        let named = |body: &str| {
+            let named = mentioned(body, &names).into_iter();
+            named.map(|at| body[at].to_owned()).collect::<Vec<_>>()
         };
-        let zoe = |name: &str| format!("<font color=\"#123456\">@{name}</font>");
-        assert_eq!(mark("hi @zoe!"), Some(format!("hi {}!", zoe("zoe"))));
-        assert_eq!(
-            mark("@Zoe.b and @Zoe."),
-            Some(format!("{} and {}.", zoe("Zoe.b"), zoe("Zoe")))
-        );
+        for (body, expected) in [
+            ("hi @zoe!", &["@zoe"][..]),
+            ("@Zoe.b and @Zoe.", &["@Zoe.b", "@Zoe"]),
+            ("**@Zoe** *hey @Zoe*, `code`", &["@Zoe", "@Zoe"]),
+            ("[a @link](https://x.y/a) www.x.org @Zoe", &["@Zoe"]),
+            ("it's `fine, @Zoe", &["@Zoe"]),
+            ("```\n`@Zoe\n```\n@zoe", &["@zoe"]),
+        ] {
+            assert_eq!(named(body), expected, "{body}");
+        }
         for nobody in [
             "mail me@zoe.com",
             "`@Zoe`",
@@ -892,32 +850,17 @@ mod tests {
             "@max",
             "no one",
         ] {
-            assert_eq!(mark(nobody), None, "{nobody}");
+            assert_eq!(named(nobody), [""; 0], "{nobody}");
         }
-        // What's marked is still Markdown that shows, also when it was bold already.
-        for body in [
-            "hi @Zoe",
-            "**@Zoe**",
-            "*hey @Zoe*, `code` and [a link](https://x.y)",
-            "@Zoe: https://x.y/a_b_c",
-        ] {
-            assert!(with_links(&mark(body).unwrap()).is_some(), "{body}");
-        }
-        // Where they are once it shows.
-        let shown = |body: &str| {
-            let spans = spans(body, &mentioned(body, &names));
-            let text = markdown(body);
-            let text = i_slint_core::styled_text::get_raw_text(&text).into_owned();
-            let span = |span: Span| text[span.from as usize..span.to as usize].to_owned();
-            slint::Model::iter(&spans).map(span).collect::<Vec<_>>()
-        };
-        assert_eq!(
-            shown("**hé** *@Zoe*, `code` and\n\n@zoe.b: @ZOE."),
-            ["@Zoe", "@zoe.b", "@ZOE"]
-        );
-        assert_eq!(shown("[a @link](https://x.y/a) www.x.org @Zoe"), ["@Zoe"]);
-        assert_eq!(shown("# https://x.y\n\n@Zoe"), ["@Zoe"]);
-        assert_eq!(shown("no @one"), [""; 0]);
+        // In the message, too.
+        let mut log = Log::default();
+        let mut hello = message(1, 1, 0);
+        hello.body = "# hi\n\n**@Max**, look".into();
+        log.posted(hello);
+        let row = &rows(&log, &user(1, "zoë"))[0];
+        let block = slint::Model::row_data(&row.said, 1).unwrap();
+        let names: Vec<_> = slint::Model::iter(&block.names).collect();
+        assert_eq!(names, [Span { from: 0, to: 4 }]);
     }
 
     #[test]
@@ -931,6 +874,8 @@ mod tests {
         };
         assert_eq!(quoted("**see** [the map](https://x.y/a)!"), "see the map!");
         assert_eq!(quoted("see https://x.y/a"), "see https://x.y/a");
+        assert_eq!(quoted("# So:\n```rust\nlet a;\n```"), "So: let a;");
+        assert_eq!(quoted("so:\n```rust\nlet a;\n"), "so: let a;");
         // Cut off, too.
         let long = format!("see [the map](https://x.y/{}) or not", "a".repeat(200));
         assert_eq!(quoted(&long), "see the map");

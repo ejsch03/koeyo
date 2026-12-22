@@ -11,8 +11,10 @@ use crate::{
     Scale, Talk, Tips, Tunes, badge,
     chime::{self, Chime},
     crowd::People,
+    ink::{self, Code, Ink, Parts},
     jukebox::{self, Jukebox},
     log::{self, Change, Log, Shown},
+    marks::Sayings,
     media::{self, Decoded, Media},
     net::{self, Command, Event, Login},
     pictures::{BADGE, ICON, LARGE, MEMBER, Pictures},
@@ -80,6 +82,8 @@ struct App {
     zoom: Rc<Zoom>,
     pictures: Rc<RefCell<Pictures>>,
     media: Media,
+    /// How the messages show that do.
+    sayings: Sayings,
     /// The fingerprint of the server that those are from.
     media_of: String,
     /// A newer koeyo's installer, once it's fetched and checked.
@@ -336,6 +340,9 @@ pub fn start(
     let look = theme::find(&settings.theme);
     let intensity = settings.intensity(look.id);
     theme::apply(window, look, intensity);
+    if let Some(font) = ink::font() {
+        window.global::<crate::Theme>().set_mono(font.into());
+    }
     let zoom = Rc::new(Zoom::new(window, settings.scale()));
     window.global::<Hub>().set_scale(settings.scale() as f32);
     let shown = show(
@@ -396,6 +403,9 @@ pub fn start(
             // (The window is drawing: after that.)
             let _ = slint::invoke_from_event_loop(|| with_app(App::pictures_called));
         }),
+        sayings: Sayings::new(Ink::new(|code, parts| {
+            let _ = slint::invoke_from_event_loop(|| with_app(|app| app.inked(code, parts)));
+        })),
         media_of: String::new(),
         update: None,
         commands,
@@ -1982,6 +1992,7 @@ impl App {
             names: &names,
             pictures: &mut pictures,
             media: &mut self.media,
+            sayings: &mut self.sayings,
             scale,
             light,
             admin: chat.me.role >= Role::Admin,
@@ -1995,6 +2006,13 @@ impl App {
             false => log.last_row(&mut shown).into_iter().collect(),
         };
         Some((rows, log.is_loaded(), log.has_more()))
+    }
+
+    /// Code that messages have can show in its colors now.
+    fn inked(&mut self, code: Code, parts: Parts) {
+        if self.sayings.inked(code, parts) {
+            self.refresh();
+        }
     }
 
     /// Shows the channel's messages anew.

@@ -22,6 +22,10 @@ export global Theme {
     // Behind hints, which are dark on light themes too.
     in-out property <color> bubble: #0b0c10;
     in-out property <bool> light: false;
+    // The font for code: all of its letters are as wide.
+    in-out property <string> mono: "Consolas";
+    // Behind code, and what a bot shows.
+    out property <color> inset: light ? panel.darker(3%) : panel.darker(18%);
     // Shadows, darker on dark themes.
     out property <color> shadow: light ? #00000030 : #00000070;
 }

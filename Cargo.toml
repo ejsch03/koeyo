@@ -44,6 +44,13 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.sonora-simd]
 opt-level = 3
+# Nor can code be read by its grammar.
+[profile.dev.package.fancy-regex]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.syntect]
+opt-level = 3
 # Nor can pictures be put together.
 [profile.dev.package.reed-solomon-simd]
 opt-level = 3

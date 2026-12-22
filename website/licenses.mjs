@@ -59,7 +59,11 @@ if (targets.some((target) => target.includes("windows"))) {
   add(notice.replace(/^\/\/ ?/gm, "").trim(), "nvEncodeAPI.h");
 }
 
+// Those of the grammars, which one of the packages has in it. (A test of the client writes them.)
+const grammars = readFileSync(new URL("grammars.txt", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+
 const line = "=".repeat(80);
 console.log(`koeyo is made with the following. Their licenses are below.\n\n${list.join("\n")}`);
 console.log(`\nThese come without a text of their license:\n\n${without.join("\n")}`);
 for (const [text, whose] of using) console.log(`\n${line}\n${whose.join(", ")}\n${line}\n\n${text}`);
+console.log(`\n${grammars.trim()}`);

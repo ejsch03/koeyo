@@ -34,6 +34,50 @@ export struct Span {
     to: int,
 }
 
+// What there is in what's said, one below the other.
+export enum BlockKind {
+    text,
+    code,
+    table,
+    line,
+}
+
+export struct TableCell {
+    text: styled-text,
+    // 0: left, 1: in the middle, 2: right.
+    align: int,
+}
+
+export struct TableRow {
+    cells: [TableCell],
+}
+
+export struct Block {
+    kind: BlockKind,
+    // Text, or code in its colors.
+    text: styled-text,
+    size: length,
+    // Where in that it mentions someone; and the same without colors, if it does.
+    names: [Span],
+    bare: styled-text,
+    // How far from the left it is, and from the block above.
+    indent: length,
+    gap: length,
+    // Where the lines beside a quote are, and how many of them go on from the block above.
+    bars: [length],
+    joined: int,
+    // The dot or the number before a list's item, which ends there. Or whether it's done, if it's
+    // something to do: 1 if not, 2 if it is.
+    marker: string,
+    edge: length,
+    task: int,
+    // Code as it's typed, and what language it's said to be in.
+    code: string,
+    language: string,
+    // Of a table: the first is above the others.
+    rows: [TableRow],
+}
+
 export struct MessageRow {
     id: int,
     author: string,
@@ -49,11 +93,9 @@ export struct MessageRow {
     day: string,
     // Whether it starts a group, so the author shows.
     first: bool,
-    text: styled-text,
+    // What it says, or its card.
+    said: [Block],
     has-text: bool,
-    // Where in that it mentions someone; and the same without colors, if it does.
-    mentions: [Span],
-    bare: styled-text,
     // Whether it says something else than at first.
     edited: bool,
     // Whether the user may change or remove it, and whether it's for them: it answers them.
@@ -79,8 +121,6 @@ export struct MessageRow {
     card-tone: int,
     card-picture: image,
     card-title: string,
-    card-lines: styled-text,
-    card-has-lines: bool,
     card-footer: string,
     card-files: [FileRow],
     files: [FileRow],
@@ -133,6 +173,9 @@ export global Talk {
     callback cancel-edit();
     callback delete(int);
     callback copy(int);
+    callback copy-code(string);
+    // Whether the cursor is in a block of code in what's typed.
+    callback in-code(string, int) -> bool;
     callback open-file(int);
     callback save-file(int);
     // Whether enough of one of the pictures is on the screen for it to move.
@@ -274,70 +317,6 @@ component Answered inherits HorizontalLayout {
     Rectangle { horizontal-stretch: root.command != "" ? 1 : 0; }
 }
 
-// What a bot shows.
-component Card inherits Rectangle {
-    in property <int> tone;
-    in property <image> picture;
-    in property <string> title;
-    in property <styled-text> lines;
-    in property <string> footer;
-    in property <bool> has-lines;
-    // The pictures go in there, above the last line.
-    callback link-clicked(string);
-
-    border-radius: 6px;
-    background: Theme.light ? Theme.panel.darker(3%) : Theme.panel.darker(18%);
-    border-width: 1px;
-    border-color: Theme.line;
-    clip: true;
-    Rectangle {
-        x: 0px;
-        width: 4px;
-        background: root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.accent : Theme.faint;
-    }
-    HorizontalLayout {
-        padding: 12px;
-        padding-left: 16px;
-        padding-right: 16px;
-        VerticalLayout {
-            spacing: 8px;
-            if root.title != "" || root.picture.width > 0: HorizontalLayout {
-                spacing: 10px;
-                alignment: start;
-                if root.picture.width > 0: Rectangle {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: 12px;
-                    clip: true;
-                    Image { width: 24px; height: 24px; source: root.picture; image-fit: cover; }
-                }
-                if root.title != "": Text {
-                    text: root.title;
-                    color: Theme.text;
-                    font-size: 14px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                }
-            }
-            if root.has-lines: StyledText {
-                text: root.lines;
-                default-color: Theme.text;
-                default-font-size: 15px;
-                link-color: Theme.accent;
-                link-clicked(link) => { root.link-clicked(link); }
-            }
-            @children
-            if root.footer != "": Text {
-                text: root.footer;
-                color: Theme.text.mix(Theme.dim, 60%);
-                font-size: 12px;
-                font-weight: 700;
-            }
-        }
-    }
-}
-
 // One of Talk.images. It only moves while a third of it is on the screen; and the mouse is on it,
 // if that's what the user wants.
 component Moving inherits Picture {
@@ -472,10 +451,14 @@ component ToolButton inherits Rectangle {
     in property <string> tip;
     in property <bool> danger;
     callback clicked;
+    out property <bool> hovered: touch.has-hover;
 
     width: 30px;
     height: 28px;
     border-radius: 6px;
+    accessible-role: button;
+    accessible-label: root.tip;
+    accessible-action-default => { root.clicked(); }
     background: touch.has-hover ? Theme.raised : transparent;
     touch := Tip {
         tip: root.tip;
@@ -541,7 +524,6 @@ component Highlight inherits StyledText {
     function select() { self.set-selection-offsets(self.at.from, self.at.to); }
 
     default-color: transparent;
-    default-font-size: 15px;
     link-color: transparent;
     selection-background-color: Theme.accent.with-alpha(Theme.light ? 16% : 22%);
     selection-foreground-color: transparent;
@@ -551,25 +533,235 @@ component Highlight inherits StyledText {
     changed text => { self.select(); }
 }
 
-// What a message says.
-component Said inherits Rectangle {
-    in property <MessageRow> message;
+// Code, in its colors, with what language it's in.
+component CodeBox inherits Rectangle {
+    in property <Block> block;
+
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.inset;
+    // (Around what's in it, as with messages.)
+    touch := TouchArea {
+        VerticalLayout {
+            padding: 9px;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 5px;
+            if root.block.language != "": Text {
+                text: root.block.language;
+                color: Theme.faint;
+                font-size: 11px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            StyledText {
+                text: root.block.text;
+                default-color: Theme.text;
+                default-font-family: Theme.mono;
+                default-font-size: 13.5px;
+                selectable: true;
+                selection-background-color: Theme.accent.with-alpha(45%);
+                selection-foreground-color: Theme.text;
+            }
+        }
+    }
+    Rectangle {
+        visible: touch.has-hover || copy.hovered;
+        x: parent.width - self.width - 5px;
+        y: 5px;
+        width: 28px;
+        height: 26px;
+        border-radius: 6px;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.line;
+        copy := ToolButton {
+            width: 100%;
+            height: 100%;
+            icon: Icons.copy;
+            tip: "Copy the code";
+            clicked => { Talk.copy-code(root.block.code); }
+        }
+    }
+}
+
+// Rows of cells, the first of which are above the others.
+component Table inherits Rectangle {
+    in property <[TableRow]> rows;
     callback link-clicked(string);
 
-    for span in root.message.mentions: Highlight {
-        width: 100%;
-        height: 100%;
-        text: root.message.bare;
-        at: span;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.inset;
+    clip: true;
+    GridLayout {
+        for row[r] in root.rows: Row {
+            for cell in row.cells: Rectangle {
+                background: r == 0 ? Theme.raised.with-alpha(60%) : transparent;
+                if r > 0: Rectangle { y: 0px; height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    padding: 6px;
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    StyledText {
+                        text: cell.text;
+                        default-color: r == 0 ? Theme.dim : Theme.text;
+                        default-font-size: 14px;
+                        link-color: Theme.accent;
+                        selectable: true;
+                        selection-background-color: Theme.accent.with-alpha(45%);
+                        selection-foreground-color: Theme.text;
+                        horizontal-alignment: cell.align == 1 ? center : cell.align == 2 ? right : left;
+                        link-clicked(link) => { root.link-clicked(link); }
+                    }
+                }
+            }
+        }
     }
-    VerticalLayout {
-        StyledText {
-            text: root.message.text;
-            default-color: Theme.text;
-            default-font-size: 15px;
-            link-color: Theme.accent;
-            selectable: true;
-            link-clicked(link) => { root.link-clicked(link); }
+}
+
+// What a message says, one block below the other.
+component Said inherits VerticalLayout {
+    in property <[Block]> blocks;
+    callback link-clicked(string);
+
+    alignment: start;
+    for block in root.blocks: Rectangle {
+        // Beside what's quoted.
+        for bar[i] in block.bars: Rectangle {
+            x: bar;
+            y: i < block.joined ? 0px : block.gap;
+            width: 3px;
+            height: parent.height - self.y;
+            border-radius: i < block.joined ? 0px : 1.5px;
+            background: Theme.faint.with-alpha(60%);
+        }
+        if block.marker != "": Text {
+            x: 0px;
+            y: block.gap;
+            width: block.edge - 7px;
+            text: block.marker;
+            color: Theme.dim;
+            font-size: 15px;
+            horizontal-alignment: right;
+        }
+        if block.task > 0: Rectangle {
+            x: block.edge - 21px;
+            y: block.gap + 3px;
+            width: 14px;
+            height: 14px;
+            border-radius: 4px;
+            border-width: 1.5px;
+            border-color: block.task == 2 ? Theme.accent : Theme.faint;
+            background: block.task == 2 ? Theme.accent : transparent;
+            if block.task == 2: Path {
+                width: 8px;
+                height: 7px;
+                viewbox-width: 8;
+                viewbox-height: 7;
+                commands: "M0.5 3.5 L3 6 L7.5 1";
+                stroke: Theme.on-accent;
+                stroke-width: 1.8px;
+            }
+        }
+        VerticalLayout {
+            padding-top: block.gap;
+            padding-left: block.indent;
+            if block.kind == BlockKind.text: Rectangle {
+                for span in block.names: Highlight {
+                    width: 100%;
+                    height: 100%;
+                    default-font-size: block.size;
+                    text: block.bare;
+                    at: span;
+                }
+                VerticalLayout {
+                    StyledText {
+                        text: block.text;
+                        default-color: Theme.text;
+                        default-font-size: block.size;
+                        link-color: Theme.accent;
+                        selectable: true;
+                        selection-background-color: Theme.accent.with-alpha(45%);
+                        selection-foreground-color: Theme.text;
+                        link-clicked(link) => { root.link-clicked(link); }
+                    }
+                }
+            }
+            if block.kind == BlockKind.code: CodeBox { block: block; }
+            if block.kind == BlockKind.table: HorizontalLayout {
+                alignment: start;
+                Table {
+                    rows: block.rows;
+                    link-clicked(link) => { root.link-clicked(link); }
+                }
+            }
+            if block.kind == BlockKind.line: Rectangle {
+                height: 9px;
+                Rectangle { height: 1px; background: Theme.line.mix(Theme.faint, 60%); }
+            }
+        }
+    }
+}
+
+// What a bot shows.
+component Card inherits Rectangle {
+    in property <int> tone;
+    in property <image> picture;
+    in property <string> title;
+    in property <[Block]> lines;
+    in property <string> footer;
+    // The pictures go in there, above the last line.
+    callback link-clicked(string);
+
+    border-radius: 6px;
+    background: Theme.inset;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    Rectangle {
+        x: 0px;
+        width: 4px;
+        background: root.tone == 2 ? Theme.danger : root.tone == 1 ? Theme.accent : Theme.faint;
+    }
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 16px;
+        padding-right: 16px;
+        VerticalLayout {
+            spacing: 8px;
+            if root.title != "" || root.picture.width > 0: HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                if root.picture.width > 0: Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    clip: true;
+                    Image { width: 24px; height: 24px; source: root.picture; image-fit: cover; }
+                }
+                if root.title != "": Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+            if root.lines.length > 0: Said {
+                blocks: root.lines;
+                link-clicked(link) => { root.link-clicked(link); }
+            }
+            @children
+            if root.footer != "": Text {
+                text: root.footer;
+                color: Theme.text.mix(Theme.dim, 60%);
+                font-size: 12px;
+                font-weight: 700;
+            }
         }
     }
 }
@@ -833,7 +1025,7 @@ export component MessageItem inherits Rectangle {
                                 spacing: 6px;
                                 if root.message.has-text: Said {
                                     horizontal-stretch: root.message.edited ? 0 : 1;
-                                    message: root.message;
+                                    blocks: root.message.said;
                                     link-clicked(link) => { root.link-clicked(link); }
                                 }
                                 if root.message.edited: Text {
@@ -851,8 +1043,7 @@ export component MessageItem inherits Rectangle {
                                     tone: root.message.card-tone;
                                     picture: root.message.card-picture;
                                     title: root.message.card-title;
-                                    lines: root.message.card-lines;
-                                    has-lines: root.message.card-has-lines;
+                                    lines: root.message.said;
                                     footer: root.message.card-footer;
                                     link-clicked(link) => { root.link-clicked(link); }
                                     for file in root.message.card-files: HorizontalLayout {
@@ -1439,8 +1630,8 @@ export component Composer inherits Rectangle {
                                 Talk.edit-last();
                                 return accept;
                             }
-                            // Shift+Enter starts a new line.
-                            if (event.text == Key.Return && !event.modifiers.shift) {
+                            // Shift+Enter starts a new line; in code, Enter does as well.
+                            if (event.text == Key.Return && !event.modifiers.shift && !Talk.in-code(self.text, self.cursor-position-byte-offset)) {
                                 if (root.post(self.text)) {
                                     self.text = "";
                                 }

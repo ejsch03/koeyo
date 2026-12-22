@@ -34,7 +34,15 @@ mouse is on them, for those who'd rather have it quiet.
 Addresses of websites (`https://…`, `www.…`) are links, which open in the browser, and
 `[text](address)` is one that shows the text instead (`client/src/links.rs`). One that shows the
 address of another website than it leads to shows as it was typed, and so do links to anything but
-websites. Text can be **bold**, *italic*, ~~struck out~~ or `code`, as in Markdown.
+websites.
+
+Messages are Markdown (`client/src/marks.rs`): text can be **bold**, *italic*, ~~struck out~~,
+<u>underlined</u> or `code`, and there are headings, lists, also of things to do (`- [ ]`), quotes,
+tables and lines. Blocks of code show in their colors if they start with the name of their language,
+as in ` ```rust `, and have a button that copies them; while one types in one, Enter starts a new line
+instead of sending. The colors are from the grammars that [bat](https://github.com/sharkdp/bat) has
+(`client/src/ink.rs`). Some of what people type isn't what Markdown makes of it: `>:(` is no quote,
+lines that start with spaces are no code, and blocks may start and end within a line.
 
 Right-clicking a message reacts to it (the four emoji that one reacts with most are right there),
 replies to it, copies it, edits it if it's one's own, or deletes it, if it's one's own or one is an

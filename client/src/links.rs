@@ -1,14 +1,18 @@
 //! Links in what's said. An address is one by itself, and `[text](address)` is one that shows the
-//! text instead, as Markdown has it. Slint shows Markdown, and tells which link is clicked; but it
-//! only knows Markdown's own, and shows none in a text with anything in it that it can't show (such
-//! as a heading). So what it gets says where all of them are.
+//! text instead, as Markdown has it. This finds the addresses, which Markdown doesn't know, and tells
+//! which of Markdown's own links aren't to be any.
 //!
 //! Only addresses of websites are links, for others open files, or who knows what programs. And a
 //! link that shows an address leads there: one that would lead elsewhere shows as it was typed.
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 use reqwest::Url;
 use std::ops::Range;
+
+/// What there is of Markdown in messages.
+pub const MARKDOWN: Options = Options::ENABLE_STRIKETHROUGH
+    .union(Options::ENABLE_TABLES)
+    .union(Options::ENABLE_TASKLISTS);
 
 /// What doesn't belong to an address that it's at the end of.
 const AFTER: &[char] = &[
@@ -16,106 +20,30 @@ const AFTER: &[char] = &[
     '？',
 ];
 
-/// A link in a text.
-#[derive(Debug)]
-struct Link<'a> {
-    at: Range<usize>,
-    /// What it shows, as it's typed (in Markdown), and without its marks.
-    typed: Option<&'a str>,
-    shows: String,
-    to: Url,
-}
-
-/// What a text has of links.
+/// What a text has of links, and where nothing is looked for.
 #[derive(Default)]
-struct Found<'a> {
-    /// In order.
-    links: Vec<Link<'a>>,
+pub struct Found {
+    /// The addresses by themselves, in order: where they are, and lead.
+    pub bare: Vec<(Range<usize>, Url)>,
+    /// Markdown's own links, and pictures, which are links to them.
+    pub marked: Vec<Range<usize>>,
     /// Where something starts that Markdown takes for a link, and that isn't to be one.
-    not: Vec<usize>,
+    pub not: Vec<usize>,
+    /// Where there's code, a tag, or what a link elsewhere says about where it leads.
+    pub code: Vec<Range<usize>>,
 }
 
-/// The text as Markdown that has all links in it. `None` if it's that already.
-pub fn linked(text: &str) -> Option<String> {
-    let found = find(text)?;
-    let (mut out, mut from) = (String::with_capacity(text.len() * 2), 0);
-    let mut not = found.not.iter().copied().peekable();
-    let mut until = |out: &mut String, from: usize, to: usize| {
-        let mut from = from;
-        while let Some(at) = not.next_if(|&at| at < to) {
-            out.push_str(&text[from..at]);
-            out.push('\\');
-            from = at;
-        }
-        out.push_str(&text[from..to]);
-    };
-    for link in &found.links {
-        until(&mut out, from, link.at.start);
-        link.write(&mut out, link.typed);
-        from = link.at.end;
-    }
-    until(&mut out, from, text.len());
-    Some(out)
-}
-
-/// The text as Markdown that shows everything as it's typed, but for the links in it. `None` if
-/// there aren't any.
-pub fn as_typed(text: &str) -> Option<String> {
-    let found = find(text).filter(|found| !found.links.is_empty())?;
-    let (mut out, mut from) = (String::with_capacity(text.len() * 2), 0);
-    for link in &found.links {
-        push_typed(&mut out, &text[from..link.at.start]);
-        link.write(&mut out, None);
-        from = link.at.end;
-    }
-    push_typed(&mut out, &text[from..]);
-    Some(out)
-}
-
-/// The text with what its links show in place of them.
-pub fn told(text: &str) -> String {
-    let (mut out, mut from) = (String::with_capacity(text.len()), 0);
-    for link in find(text).unwrap_or_default().links {
-        out.push_str(&text[from..link.at.start]);
-        out.push_str(&link.shows);
-        from = link.at.end;
-    }
-    out.push_str(&text[from..]);
-    out
-}
-
-/// Where the links are.
-pub fn places(text: &str) -> Vec<Range<usize>> {
-    let found = find(text).unwrap_or_default();
-    found.links.into_iter().map(|link| link.at).collect()
-}
-
-impl Link<'_> {
-    fn write(&self, out: &mut String, typed: Option<&str>) {
-        out.push('[');
-        match typed {
-            Some(typed) => out.push_str(typed),
-            None => push_escaped(out, &self.shows),
-        }
-        out.push_str("](<");
-        push_escaped(out, self.to.as_str());
-        out.push_str(">)");
-    }
-}
-
-/// Finds them. `None` if there's nothing that could be one.
-fn find(text: &str) -> Option<Found<'_>> {
+/// Finds them.
+pub fn find(text: &str) -> Found {
     // (Of the same length, so what's found is in the same place.)
     let lower = text.to_ascii_lowercase();
-    if !lower.contains("://") && !lower.contains("www.") && !lower.contains(['[', '<']) {
-        return None;
+    if !lower.contains("www.") && !lower.contains("://") && !lower.contains(['[', '<', '`', '~']) {
+        return Found::default();
     }
-    let mut found = Found::default();
-    let code = markdowns(text, &mut found);
+    let mut found = markdowns(text);
 
     // Between those, there are addresses.
-    let taken = found.links.iter().map(|link| link.at.clone());
-    let mut taken: Vec<_> = taken.chain(code).collect();
+    let mut taken: Vec<_> = found.marked.iter().chain(&found.code).cloned().collect();
     taken.sort_by_key(|at| at.start);
     let starts = ["http://", "https://", "www."];
     let starts = starts.iter().flat_map(|start| lower.match_indices(start));
@@ -135,76 +63,91 @@ fn find(text: &str) -> Option<Found<'_>> {
         let typed = address(&text[start..next.unwrap_or(text.len())]);
         if let Some(to) = website(typed) {
             from = start + typed.len();
-            found.links.push(Link {
-                at: start..from,
-                typed: None,
-                shows: typed.to_owned(),
-                to,
-            });
+            found.bare.push((start..from, to));
         }
     }
-    found.links.sort_by_key(|link| link.at.start);
-    Some(found)
+    found
 }
 
-/// Finds Markdown's own links. Returns where there's code, or a tag.
-fn markdowns<'a>(text: &'a str, found: &mut Found<'a>) -> Vec<Range<usize>> {
-    let mut code = Vec::new();
-    // The link that it's in: where that is, where it leads, whether it's only an address, what it
-    // shows, and where that ends.
-    let mut open = None;
-    // (With the same options as Slint.)
-    for (event, at) in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH).into_offset_iter() {
-        match (event, &mut open) {
-            (
-                Event::Start(Tag::Link {
+/// Finds Markdown's own links, and code.
+fn markdowns(text: &str) -> Found {
+    let mut found = Found::default();
+    let parser = Parser::new_ext(text, MARKDOWN);
+    // What lines such as `[a]: https://x.y` say about links elsewhere, and which of those there are.
+    let told = parser.reference_definitions().iter();
+    let told: Vec<_> = told
+        .map(|(label, told)| (label.to_lowercase(), told.span.clone()))
+        .collect();
+    let mut used = Vec::new();
+    // The link that it's in: where that is, whether it's a picture, where it leads, and what it
+    // shows.
+    let mut open: Option<(Range<usize>, bool, String, String)> = None;
+    // (A picture may be in a link, but no link in another.)
+    let mut inner = 0;
+    for (event, at) in parser.into_offset_iter() {
+        match event {
+            Event::Start(
+                ref tag @ (Tag::Link {
                     link_type,
-                    dest_url,
+                    ref dest_url,
+                    ref id,
+                    ..
+                }
+                | Tag::Image {
+                    link_type,
+                    ref dest_url,
+                    ref id,
                     ..
                 }),
-                _,
             ) => {
-                let only = matches!(link_type, LinkType::Autolink | LinkType::Email);
-                let inner = at.start + 1;
-                open = Some((at, dest_url, only, String::new(), inner));
-            }
-            (Event::End(TagEnd::Link), _) => {
-                let Some((at, to, only, shows, end)) = open.take() else {
-                    continue;
-                };
-                let Some(to) = target(&to).filter(|to| !misleads(&shows, to)) else {
-                    found.not.push(at.start);
-                    continue;
-                };
-                // (What shows nothing shows where it leads.)
-                let shows = match shows.trim().is_empty() {
-                    true => to.to_string(),
-                    false => shows,
-                };
-                let typed = &text[at.start + 1..end];
-                let whole = !only && !typed.trim().is_empty() && text[end..].starts_with(']');
-                found.links.push(Link {
-                    at,
-                    typed: whole.then_some(typed),
-                    shows,
-                    to,
-                });
-            }
-            (event, Some((_, _, _, shows, end))) => {
-                *end = at.end.max(*end);
-                match event {
-                    Event::Text(text) | Event::Code(text) => shows.push_str(&text),
-                    Event::SoftBreak | Event::HardBreak => shows.push(' '),
-                    _ => {}
+                use LinkType::{Collapsed, Reference, Shortcut};
+                if matches!(link_type, Collapsed | Reference | Shortcut) {
+                    used.push(id.to_lowercase());
+                }
+                match open {
+                    Some(_) => inner += 1,
+                    None => {
+                        let picture = matches!(tag, Tag::Image { .. });
+                        open = Some((at, picture, dest_url.to_string(), String::new()));
+                    }
                 }
             }
-            (Event::Code(_) | Event::InlineHtml(_) | Event::Start(Tag::CodeBlock(_)), None) => {
-                code.push(at);
+            Event::End(TagEnd::Link | TagEnd::Image) if inner > 0 => inner -= 1,
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                let Some((at, picture, to, shows)) = open.take() else {
+                    continue;
+                };
+                match target(&to).is_some_and(|to| !misleads(&shows, &to)) {
+                    true => found.marked.push(at),
+                    // (A picture's `!` isn't what makes it a link.)
+                    false => found.not.push(at.start + usize::from(picture)),
+                }
             }
+            Event::Text(text) | Event::Code(text) if open.is_some() => {
+                if let Some((.., shows)) = &mut open {
+                    shows.push_str(&text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some((.., shows)) = &mut open {
+                    shows.push(' ');
+                }
+            }
+            Event::Code(_)
+            | Event::InlineHtml(_)
+            | Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => found.code.push(at),
             _ => {}
         }
     }
-    code
+    // Such a line says nothing itself; so one that's about no link shows.
+    for (label, at) in told {
+        match used.contains(&label) {
+            true => found.code.push(at),
+            false => found.not.push(at.start),
+        }
+    }
+    found.not.sort_unstable();
+    found
 }
 
 /// The address that a text starts with, up to where it ends.
@@ -240,7 +183,7 @@ fn website(typed: &str) -> Option<Url> {
 }
 
 /// Where a link leads that's typed as one: that may do without `https://`.
-fn target(typed: &str) -> Option<Url> {
+pub fn target(typed: &str) -> Option<Url> {
     let typed = typed.trim();
     website(typed).or_else(|| {
         let host = typed.split(['/', '?', '#']).next()?;
@@ -261,65 +204,14 @@ fn misleads(shows: &str, to: &Url) -> bool {
     website(address(shows.trim())).is_some_and(|shown| host(&shown) != host(to))
 }
 
-/// Something that Markdown sees no marks in.
-fn push_escaped(out: &mut String, text: &str) {
-    for c in text.chars() {
-        if c.is_ascii_punctuation() {
-            out.push('\\');
-        }
-        out.push(c);
-    }
-}
-
-/// The same, with its lines as they are.
-fn push_typed(out: &mut String, text: &str) {
-    // (Markdown leaves out empty lines, and the spaces that others start with; but not these.)
-    const SPACE: char = '\u{a0}';
-    for c in text.chars() {
-        let starts = out.is_empty() || out.ends_with('\n');
-        match c {
-            '\n' if starts => out.extend([SPACE, '\n']),
-            ' ' if starts || out.ends_with(SPACE) => out.push(SPACE),
-            '\t' if starts || out.ends_with(SPACE) => out.extend([SPACE; 4]),
-            c => push_escaped(out, c.encode_utf8(&mut [0; 4])),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slint::StyledText;
 
-    /// The links of a text: what each shows, and where it leads.
-    fn links(text: &str) -> Vec<(String, String)> {
-        let found = find(text).unwrap_or_default().links;
-        let link = |link: Link| (link.shows, link.to.to_string());
-        found.into_iter().map(link).collect()
-    }
-
-    /// What Slint shows of it, and the links that it has there, for all to be as it's meant.
-    fn shown(markdown: &str) -> (String, Vec<(String, String)>) {
-        let text =
-            StyledText::from_markdown(markdown).unwrap_or_else(|e| panic!("{markdown}: {e}"));
-        let raw = i_slint_core::styled_text::get_raw_text(&text).into_owned();
-        let (mut links, mut at) = (Vec::new(), None);
-        let mut shows = String::new();
-        for event in Parser::new_ext(markdown, Options::ENABLE_STRIKETHROUGH) {
-            match event {
-                Event::Start(Tag::Link { dest_url, .. }) => at = Some(dest_url),
-                Event::End(TagEnd::Link) => {
-                    links.push((std::mem::take(&mut shows), at.take().unwrap().into_string()))
-                }
-                Event::Text(text) | Event::Code(text) if at.is_some() => shows.push_str(&text),
-                _ => {}
-            }
-        }
-        (raw, links)
-    }
-
-    fn pair(shows: &str, to: &str) -> (String, String) {
-        (shows.into(), to.into())
+    /// The addresses in a text: each as it's typed, and where it leads.
+    fn links(text: &str) -> Vec<(&str, String)> {
+        let found = find(text).bare.into_iter();
+        found.map(|(at, to)| (&text[at], to.to_string())).collect()
     }
 
     #[test]
@@ -330,7 +222,6 @@ mod tests {
             ("HTTPS://X.y/A!", "HTTPS://X.y/A", "https://x.y/A"),
             ("(at www.x.org/a)", "www.x.org/a", "https://www.x.org/a"),
             ("**https://x.y/a**, no?", "https://x.y/a", "https://x.y/a"),
-            ("<https://x.y/a>", "https://x.y/a", "https://x.y/a"),
             (
                 "a:https://x.y/?a=1&copy;=2#z",
                 "https://x.y/?a=1&copy;=2#z",
@@ -369,13 +260,10 @@ mod tests {
             ("“https://x.y/é”", "https://x.y/é", "https://x.y/%C3%A9"),
             ("- https://x.y/a", "https://x.y/a", "https://x.y/a"),
         ] {
-            assert_eq!(links(text), [pair(shows, to)], "{text}");
-            let (raw, in_it) = shown(&linked(text).unwrap());
-            assert_eq!(in_it, [pair(shows, to)], "{text}");
-            assert!(raw.contains(shows), "{text}: {raw}");
+            assert_eq!(links(text), [(shows, to.to_owned())], "{text}");
         }
         let several = links("https://a.b/c, https://d.e\nwww.f.org (http://g.h)");
-        let several: Vec<_> = several.iter().map(|(shows, _)| shows.as_str()).collect();
+        let several: Vec<_> = several.iter().map(|(shows, _)| *shows).collect();
         assert_eq!(
             several,
             ["https://a.b/c", "https://d.e", "www.f.org", "http://g.h"]
@@ -399,79 +287,22 @@ mod tests {
     }
 
     #[test]
-    fn a_link_can_show_a_text_instead() {
-        for (text, shows, to) in [
-            ("[TEXT](https://x.y/a)", "TEXT", "https://x.y/a"),
-            ("[a *b* `c`](https://x.y/a \"d\")", "a b c", "https://x.y/a"),
-            ("[TEXT](x.org)", "TEXT", "https://x.org/"),
-            (
-                "[TEXT](www.x.org:81/a_(b))",
-                "TEXT",
-                "https://www.x.org:81/a_(b)",
-            ),
-            ("[\\[a\\]](https://x.y/a)", "[a]", "https://x.y/a"),
-            (
-                "[main.rs](https://x.y/main.rs)",
-                "main.rs",
-                "https://x.y/main.rs",
-            ),
-            (
-                "[https://x.y](https://www.x.y/a)",
-                "https://x.y",
-                "https://www.x.y/a",
-            ),
-            ("[](https://x.y/a)", "https://x.y/a", "https://x.y/a"),
+    fn markdowns_own_links_lead_to_websites() {
+        for (text, own, not) in [
+            ("[a](https://x.y) `b`", 1, 0),
+            ("<https://x.y>", 1, 0),
+            ("![a](https://x.y/b.png)", 1, 0),
+            ("[![a](https://x.y/b.png)](x.org)", 1, 0),
+            ("[a][b]\n\n[b]: https://x.y", 1, 0),
+            ("[x](file:///c:/windows/x.exe)", 0, 1),
+            ("![x](notes)", 0, 1),
+            ("<zoe@x.org>", 0, 1),
+            ("[https://bank.com/a](https://evil.com/b)", 0, 1),
+            ("[b]: notes", 0, 1),
+            ("[ ] [x] (y) a < b", 0, 0),
         ] {
-            let text = format!("**look:** {text}, ok");
-            assert_eq!(links(&text), [pair(shows, to)], "{text}");
-            let expected = (format!("look: {shows}, ok"), vec![pair(shows, to)]);
-            assert_eq!(shown(&linked(&text).unwrap()), expected, "{text}");
-            assert_eq!(told(&text), format!("**look:** {shows}, ok"));
+            let found = find(text);
+            assert_eq!((found.marked.len(), found.not.len()), (own, not), "{text}");
         }
-        // Several, and in what else there is.
-        let text = "- [a](https://x.y/a) https://x.y/b\n- **[c](x.org)**";
-        let (raw, in_it) = shown(&linked(text).unwrap());
-        assert_eq!(raw, "• a https://x.y/b\n• c");
-        assert_eq!(in_it.len(), 3);
-    }
-
-    #[test]
-    fn what_is_no_website_shows_as_typed() {
-        for text in [
-            "[x](file:///c:/windows/x.exe)",
-            "[x](javascript:alert(1))",
-            "[x](mailto:zoe@x.org)",
-            "[x](notes)",
-            "[x](../x.org)",
-            "<zoe@x.org>",
-        ] {
-            assert_eq!(links(text), [], "{text}");
-            assert_eq!(shown(&linked(text).unwrap()), (text.into(), vec![]));
-        }
-        // Nor does one say that it leads elsewhere than it does: both are to be seen.
-        let text = "[https://bank.com/a](https://evil.com/b)";
-        let both = vec![
-            pair("https://bank.com/a", "https://bank.com/a"),
-            pair("https://evil.com/b", "https://evil.com/b"),
-        ];
-        assert_eq!(shown(&linked(text).unwrap()), (text.into(), both));
-    }
-
-    #[test]
-    fn what_slint_cannot_show_still_has_links() {
-        let text =
-            "# *Hi*\n\n  > [TEXT](https://x.y/a)\n1. <b>https://x.y/b</b>\n![c](https://x.y/c)";
-        assert!(StyledText::from_markdown(&linked(text).unwrap()).is_err());
-        let (raw, in_it) = shown(&as_typed(text).unwrap());
-        let expected =
-            "# *Hi*\n\u{a0}\n\u{a0}\u{a0}> TEXT\n1. <b>https://x.y/b</b>\n![c](https://x.y/c)";
-        assert_eq!(raw, expected);
-        let expected = [
-            pair("TEXT", "https://x.y/a"),
-            pair("https://x.y/b", "https://x.y/b"),
-            pair("https://x.y/c", "https://x.y/c"),
-        ];
-        assert_eq!(in_it, expected);
-        assert_eq!(as_typed("# no links"), None);
     }
 }
