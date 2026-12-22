@@ -3562,6 +3562,7 @@ dependencies = [
  "two-face",
  "webpki-roots 1.0.12",
  "windows 0.62.2",
+ "windows-core 0.62.2",
  "zbus",
 ]
 

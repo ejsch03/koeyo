@@ -1,6 +1,7 @@
 //! What happens when the user does something, or the server says something. All of it runs on
 //! the window's thread.
 
+mod drops;
 mod files;
 mod manage;
 mod options;
@@ -362,6 +363,8 @@ pub fn start(
         if hears.hear(event, zoom_to) {
             return EventResult::PreventDefault;
         }
+        #[cfg(not(windows))]
+        drops::hear(event);
         match event {
             // What's beside the window's own content goes along with that.
             WindowEvent::Resized(_) => {

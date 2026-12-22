@@ -165,6 +165,8 @@ export global Talk {
     in property <string> gifs-note;
     in property <bool> gifs-busy;
     in-out property <bool> gifs-shown;
+    // Files from another program are over the window, and go with the message if they're dropped.
+    in property <bool> dropping;
     callback reply(int);
     callback react(int, string);
     callback edit(int);
@@ -195,6 +197,51 @@ export global Talk {
     callback name-nobody();
     // What's typed while nothing else takes it: whether it goes to the message.
     pure callback is-typing(string) -> bool;
+}
+
+// Over the chat, while something's there that can be dropped.
+export component DropPlace inherits Rectangle {
+    in property <string> channel;
+    background: Theme.base.with-alpha(82%);
+    opacity: Talk.dropping ? 1 : 0;
+    visible: self.opacity > 0;
+    animate opacity { duration: 90ms; }
+
+    Rectangle {
+        x: 12px;
+        y: 12px;
+        width: parent.width - 24px;
+        height: parent.height - 24px;
+        border-radius: 14px;
+        border-width: 2px;
+        border-color: Theme.accent;
+        background: Theme.accent.with-alpha(Theme.light ? 10% : 14%);
+        VerticalLayout {
+            padding: 16px;
+            alignment: center;
+            spacing: 6px;
+            HorizontalLayout {
+                alignment: center;
+                padding-bottom: 6px;
+                Icon { width: 44px; height: 44px; icon: Icons.image; tint: Theme.accent; }
+            }
+            Text {
+                text: "Drop it to send it to #" + root.channel;
+                color: Theme.text;
+                font-size: 18px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Pictures and other files, up to 25 MB each. You can still say something first.";
+                color: Theme.dim;
+                font-size: 13px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
 }
 
 // A picture, large, in the middle of the window.
@@ -1492,49 +1539,70 @@ export component Composer inherits Rectangle {
                     }
                 }
             }
-            if Talk.pending.length > 0: HorizontalLayout {
+            if Talk.pending.length > 0: TouchArea {
                 height: 64px;
-                padding: 8px;
-                padding-left: 12px;
-                spacing: 8px;
-                alignment: start;
-                for file in Talk.pending: Rectangle {
-                    width: file.slot >= 0 ? 48px : 180px;
-                    height: 48px;
-                    border-radius: 8px;
-                    background: Theme.raised;
-                    clip: true;
-                    border-width: file.failed ? 1px : 0px;
-                    border-color: Theme.danger;
-                    if file.slot >= 0: Picture { source: Talk.images[file.slot]; }
-                    if file.slot < 0: HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 30px;
-                        Text {
-                            text: file.name;
-                            color: Theme.text;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
+                // The wheel moves them along, if there are more than fit.
+                scroll-event(event) => {
+                    strip.move-to(strip.content-x + event.delta-x + event.delta-y);
+                    accept
+                }
+                strip := Flickable {
+                    private property <length> had;
+                    function move-to(x: length) {
+                        self.content-x = clamp(x, min(0px, self.width - self.content-width), 0px);
                     }
-                    if !file.done && !file.failed: Rectangle {
-                        background: Theme.base.with-alpha(45%);
-                        Text { text: "…"; color: Theme.text; font-size: 16px; }
+                    content-width: max(self.width, files.preferred-width);
+                    content-height: self.height;
+                    // Those that were just added show.
+                    changed content-width => {
+                        self.move-to(self.content-width > self.had ? -self.content-width : self.content-x);
+                        self.had = self.content-width;
                     }
-                    Rectangle {
-                        x: parent.width - 22px;
-                        y: 2px;
-                        width: 20px;
-                        height: 20px;
-                        border-radius: 10px;
-                        background: remove.has-hover ? Theme.danger : Theme.base.with-alpha(80%);
-                        remove := Tip {
-                            tip: file.failed ? "It couldn't be sent: remove it" : "Remove " + file.name;
-                            mouse-cursor: pointer;
-                            clicked => { Talk.unattach(file.tag); }
+                    files := HorizontalLayout {
+                        height: 64px;
+                        padding: 8px;
+                        padding-left: 12px;
+                        spacing: 8px;
+                        alignment: start;
+                        for file in Talk.pending: Rectangle {
+                            width: file.slot >= 0 ? 48px : 180px;
+                            height: 48px;
+                            border-radius: 8px;
+                            background: Theme.raised;
+                            clip: true;
+                            border-width: file.failed ? 1px : 0px;
+                            border-color: Theme.danger;
+                            if file.slot >= 0: Picture { source: Talk.images[file.slot]; }
+                            if file.slot < 0: HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 30px;
+                                Text {
+                                    text: file.name;
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            if !file.done && !file.failed: Rectangle {
+                                background: Theme.base.with-alpha(45%);
+                                Text { text: "…"; color: Theme.text; font-size: 16px; }
+                            }
+                            Rectangle {
+                                x: parent.width - 22px;
+                                y: 2px;
+                                width: 20px;
+                                height: 20px;
+                                border-radius: 10px;
+                                background: remove.has-hover ? Theme.danger : Theme.base.with-alpha(80%);
+                                remove := Tip {
+                                    tip: file.failed ? "It couldn't be sent: remove it" : "Remove " + file.name;
+                                    mouse-cursor: pointer;
+                                    clicked => { Talk.unattach(file.tag); }
+                                }
+                                Icon { width: 12px; height: 12px; icon: Icons.cross; tint: Theme.text; }
+                            }
                         }
-                        Icon { width: 12px; height: 12px; icon: Icons.cross; tint: Theme.text; }
                     }
                 }
             }

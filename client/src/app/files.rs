@@ -1,7 +1,7 @@
 //! What goes with messages: files that are sent, opened and saved, the clipboard, GIFs,
 //! replies, reactions; and pictures for the user, the server and its bot.
 
-use super::{App, Attachment, is_typing};
+use super::{APP, App, Attachment, drops::Drag, is_typing};
 use crate::{
     AppWindow, Emoji, GifRow, Hub, Pending, Prefs, Talk, Viewer, log, marks,
     media::{self, Key},
@@ -14,9 +14,9 @@ use std::{
     borrow::Cow,
     cell::RefCell,
     fs,
-    io::Cursor,
+    io::{self, Cursor, Read as _},
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     thread,
 };
 use tokio::sync::oneshot;
@@ -80,6 +80,18 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     talk.on_find_gifs(move |words| on.borrow_mut().find_gifs(&words));
     let on = app.clone();
     talk.on_send_gif(move |index| on.borrow_mut().send_gif(index));
+    // (Windows only knows the window once the app runs.)
+    #[cfg(windows)]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        let window = window.clone_strong();
+        slint::spawn_local(async move {
+            if window.window().winit_window().await.is_ok() {
+                super::drops::listen(&window);
+            }
+        })
+        .expect("this is the window's thread");
+    }
 }
 
 /// Lets the user choose a picture, and sends it once it's made into one.
@@ -135,36 +147,92 @@ fn attach(app: Rc<RefCell<App>>) {
     let (tell, told) = oneshot::channel();
     thread::spawn(move || {
         let chosen = dialog.pick_files().unwrap_or_default();
-        let _ = tell.send(read_files(&chosen));
+        let _ = tell.send(read(open(&chosen)));
     });
     attach_when_read(app, told);
 }
 
-/// What's in these files, unless they're too large.
 /// Files' names, each with what's in it or why it couldn't be read.
-type Read = Vec<(String, Result<Vec<u8>, String>)>;
+pub type Read = Vec<(String, Result<Vec<u8>, String>)>;
 
-fn read_files(paths: &[PathBuf]) -> Read {
-    let read = |path: &PathBuf| {
+/// Files that are about to be read: their names, each with where to read it from.
+pub type Unread = Vec<(String, Result<Box<dyn io::Read + Send>, String>)>;
+
+/// Opens files, unless they're too large. What's open can be read even if it's deleted meanwhile,
+/// as programs do with what they unpacked for being dragged somewhere.
+pub fn open(paths: &[PathBuf]) -> Unread {
+    let open = |path: &PathBuf| {
         let name = path
             .file_name()
             .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-        let content = match fs::metadata(path) {
+        let file = match fs::metadata(path) {
             Ok(about) if about.is_dir() => Err(format!("{name} is a folder: those aren't sent.")),
             Ok(about) if about.len() > MAX_FILE => Err(too_large(&name)),
-            Ok(_) => fs::read(path).map_err(|e| format!("{name} can't be read: {e}.")),
+            Ok(_) => fs::File::open(path)
+                .map(|file| Box::new(file) as _)
+                .map_err(|e| format!("{name} can't be read: {e}.")),
             Err(e) => Err(format!("{name} can't be read: {e}.")),
         };
-        (name, content)
+        (name, file)
     };
-    paths.iter().take(MAX_FILES).map(read).collect()
+    let mut files: Unread = paths.iter().take(MAX_FILES).map(open).collect();
+    if paths.len() > MAX_FILES {
+        files.push((String::new(), Err(too_many())));
+    }
+    files
 }
 
-fn too_large(name: &str) -> String {
+pub fn read(files: Unread) -> Read {
+    let read = |(name, file): (String, Result<Box<dyn io::Read + Send>, String>)| {
+        let content = file.and_then(|file| {
+            let mut content = Vec::new();
+            match file.take(MAX_FILE + 1).read_to_end(&mut content) {
+                Ok(_) if content.len() as u64 > MAX_FILE => Err(too_large(&name)),
+                Ok(_) => Ok(content),
+                Err(e) => Err(format!("{name} can't be read: {e}.")),
+            }
+        });
+        (name, content)
+    };
+    files.into_iter().map(read).collect()
+}
+
+pub fn too_large(name: &str) -> String {
     format!(
         "{name} is too large: files go up to {}.",
         log::size(MAX_FILE)
     )
+}
+
+pub fn too_many() -> String {
+    format!("A message takes up to {MAX_FILES} files.")
+}
+
+/// Something is dragged into the window: it goes with the user's message once it's dropped, as long
+/// as they see the chat. Returns whether that's so.
+pub fn take(drag: Drag) -> bool {
+    let app = APP.with(|app| app.borrow().as_ref().and_then(Weak::upgrade));
+    let Some(app) = app else { return false };
+    let is_seen = {
+        // (While it's busy, there's no telling. It's asked again as the mouse moves.)
+        let Ok(app) = app.try_borrow() else {
+            return false;
+        };
+        let window = app.window();
+        let has_channel = app.chat.as_ref().is_some_and(|chat| chat.current.is_some());
+        let is_seen = has_channel && window.get_chat_seen();
+        let dropping = is_seen && matches!(drag, Drag::Over);
+        window.global::<Talk>().set_dropping(dropping);
+        is_seen
+    };
+    if let Drag::Dropped(files) = drag
+        && is_seen
+    {
+        let (tell, told) = oneshot::channel();
+        thread::spawn(move || tell.send(read(files)));
+        attach_when_read(app, told);
+    }
+    is_seen
 }
 
 fn attach_when_read(app: Rc<RefCell<App>>, told: oneshot::Receiver<Read>) {
@@ -193,7 +261,7 @@ fn paste(app: Rc<RefCell<App>>) -> bool {
         && !paths.is_empty()
     {
         let (tell, told) = oneshot::channel();
-        thread::spawn(move || tell.send(read_files(&paths)));
+        thread::spawn(move || tell.send(read(open(&paths))));
         attach_when_read(app, told);
         return true;
     }
@@ -547,8 +615,7 @@ impl App {
         let scale = self.pictures.borrow().scale();
         let Some(chat) = &mut self.chat else { return };
         if chat.attachments.len() >= MAX_FILES {
-            let most = format!("A message takes up to {MAX_FILES} files.");
-            window.set_notice(most.into());
+            window.set_notice(too_many().into());
             return;
         }
         let size = content.len() as u64;

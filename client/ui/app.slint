@@ -2,7 +2,7 @@ import { ListView, Palette } from "std-widgets.slint";
 import { About, PersonPanel, PersonRow, PersonSize } from "person.slint";
 import { Lending, LiveBadge, Picker, SharingNote, SourceRow, StreamView, ViewerRow } from "screens.slint";
 import { Theme, Tips, TipBubble, Avatar, BotBadge, Divider, Field, Icon, IconButton, IconToggle, Icons, LinkButton, PrimaryButton, Scale, SmallButton, Tip } from "parts.slint";
-import { Talk, Named, Emoji, MessageRow, CommandRow, Composer, MessageItem, PictureViewer, Viewer } from "chat.slint";
+import { Talk, Named, Emoji, MessageRow, CommandRow, Composer, DropPlace, MessageItem, PictureViewer, Viewer } from "chat.slint";
 import { Places, PlaceItem, PlaceRow, MemberRow } from "places.slint";
 import { Crowd, CrowdList, CrowdRow } from "crowd.slint";
 import { Tunes, TunesPanel, TuneRow, NowPlayingCard, FloatingTunes } from "tunes.slint";
@@ -772,6 +772,13 @@ component Chat inherits Rectangle {
                     TunesPanel { x: 1px; width: parent.width - 1px; }
                 }
             }
+        }
+        DropPlace {
+            x: parent.width - self.width;
+            y: parent.height - self.height;
+            width: root.chat-width;
+            height: root.chat-height;
+            channel: root.channel;
         }
         }
         if root.crowd-there: Rectangle {

@@ -25,10 +25,11 @@ only does with an extension).
 ## Text
 
 Messages may have up to 10 files of up to 25 MB each, which the server keeps in the database.
-Pictures, GIFs among them, show in the channel; other files are saved from it. A screenshot is
-pasted like text. The GIF button next to the box finds GIFs at [KLIPY](https://klipy.com), with
-the server's key in `KOEYO_KLIPY_KEY` (free, from partner.klipy.com); there are none without one.
-GIFs only move while at least a third of them is on the screen, and koeyo is; or only while the
+Pictures, GIFs among them, show in the channel; other files are saved from it. They're chosen
+with the plus next to the box, pasted like text (a screenshot is too), or dragged into the window
+from another program, a browser's pictures included. (On Linux, that takes X11: it doesn't work
+with Wayland.) The GIF button finds GIFs at [KLIPY](https://klipy.com), with the server's key in
+`KOEYO_KLIPY_KEY` (free, from partner.klipy.com); there are none without one. GIFs only move while at least a third of them is on the screen, and koeyo is; or only while the
 mouse is on them, for those who'd rather have it quiet.
 
 Addresses of websites (`https://…`, `www.…`) are links, which open in the browser, and
