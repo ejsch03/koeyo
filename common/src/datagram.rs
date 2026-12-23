@@ -33,7 +33,7 @@ pub enum Kind {
     /// A [`crate::input::Pointer`], for the viewer to whom control is lent.
     Pointer,
     /// The same as [`Kind::Video`], written in fewer bytes (see [`crate::video::Form`]). Only
-    /// for those who speak [`crate::proto::NEWEST`].
+    /// for those who speak [`crate::proto::TIGHT`] or newer.
     Tight,
 }
 

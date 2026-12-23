@@ -11,7 +11,10 @@ use koeyo_common::proto::{Message, MessageId, Reaction, SNIPPET, Tone, User, Use
 use slint::{Color, ModelRc, SharedString, VecModel};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    ops::Range,
+    ops::{
+        Bound::{Excluded, Unbounded},
+        Range,
+    },
 };
 
 /// Messages of one author in a row go under one name, unless this long passes in between.
@@ -33,6 +36,13 @@ pub struct Log {
     /// Whether the server was asked for some.
     asked: bool,
     pub unread: bool,
+    /// What others wrote after this one was new when the user came to look at it: there's a line
+    /// above the first.
+    line: Option<MessageId>,
+    /// Whether some of it still is: they haven't looked.
+    news: bool,
+    /// The newest one that they've seen, as far as the server was told.
+    seen: Option<MessageId>,
 }
 
 /// What changed for those who show the log.
@@ -108,6 +118,51 @@ impl Log {
             None if newest.is_some_and(|newest| newest > id) => Change::Changed,
             None => Change::Added,
         }
+    }
+
+    /// The user hasn't seen what came after this one. Whether the line is there from now on.
+    pub fn unseen(&mut self, after: MessageId) -> bool {
+        // (What they looked at before isn't new anymore, even if the line is still there.)
+        !std::mem::replace(&mut self.news, true) && {
+            self.line = Some(after);
+            true
+        }
+    }
+
+    /// The user looks at it: the newest message, if the server is to hear that they've seen it.
+    pub fn see(&mut self) -> Option<MessageId> {
+        // (Until it's loaded, they see nothing.)
+        let newest = Some(*self.messages.last_key_value()?.0);
+        if !self.is_loaded() {
+            return None;
+        }
+        self.news = false;
+        let before = self.seen;
+        self.seen = before.max(newest);
+        newest.filter(|_| newest > before)
+    }
+
+    /// The user has seen it up to this message, with another koeyo. Whether that's all there is.
+    pub fn seen_to(&mut self, message: MessageId, me: UserId) -> bool {
+        self.seen = self.seen.max(Some(message));
+        let later = self.messages.range((Excluded(message), Unbounded));
+        let all = later.into_iter().all(|(_, later)| later.author.id == me);
+        if all {
+            (self.unread, self.news) = (false, false);
+        }
+        all
+    }
+
+    /// The user looks at something else, or writes something here: what they've seen isn't new
+    /// anymore. Whether there was a line.
+    pub fn settle(&mut self) -> bool {
+        !self.news && self.line.take().is_some()
+    }
+
+    /// The first message below the line.
+    fn first_new(&self, me: UserId) -> Option<MessageId> {
+        let mut later = self.messages.range((Excluded(self.line?), Unbounded));
+        later.find(|(_, m)| m.author.id != me).map(|(id, _)| *id)
     }
 
     /// Someone changed what a message says. Whether it's here, or an answer to it.
@@ -187,9 +242,11 @@ impl Log {
     }
 
     fn row(&self, message: &Message, before: Option<&Message>, shown: &mut Shown) -> MessageRow {
+        let fresh = self.first_new(shown.me.id) == Some(message.id);
         MessageRow {
             edited: self.edited.contains(&message.id),
-            ..row(message, before, shown)
+            fresh,
+            ..row(message, before.filter(|_| !fresh), before, shown)
         }
     }
 
@@ -215,10 +272,16 @@ impl Log {
     }
 }
 
-fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> MessageRow {
+/// `above` is the one that it may go on from, and `before` the one before it.
+fn row(
+    message: &Message,
+    above: Option<&Message>,
+    before: Option<&Message>,
+    shown: &mut Shown,
+) -> MessageRow {
     let when = when(message.sent_ms, shown.today, shown.long_clock);
     let new_day = before.is_none_or(|b| self::when(b.sent_ms, shown.today, false).day != when.day);
-    let goes_on = before.is_some_and(|before| {
+    let goes_on = above.is_some_and(|before| {
         before.author.id == message.author.id
             && message.sent_ms - before.sent_ms < GROUP_MS
             && message.reply.is_none()
@@ -261,6 +324,7 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
     };
     MessageRow {
         edited: false,
+        fresh: false,
         can_edit: mine && card.is_none(),
         id: message.id.0 as i32,
         author: message.author.name.as_str().into(),
@@ -276,7 +340,7 @@ fn row(message: &Message, before: Option<&Message>, shown: &mut Shown) -> Messag
         has_text: !message.body.is_empty() && card.is_none(),
         can_delete: mine || shown.admin,
         for_me: !mine && replied.is_some_and(|r| r.id == shown.me.id)
-            || calls(message, shown.me, shown.names),
+            || calls(&message.body, message.author.id, shown.me, shown.names),
         reply: reply.is_some(),
         reply_author: replied.map_or("", |r| r.name.as_str()).into(),
         reply_initial,
@@ -426,11 +490,11 @@ pub fn with_name(typed: &str, at: usize, cursor: usize, name: &str) -> Option<(S
 }
 
 /// Whether someone else's message names the user, as `@name`: where that stands out.
-pub fn calls(message: &Message, me: &User, names: &HashMap<UserId, String>) -> bool {
-    if message.author.id == me.id || !message.body.contains('@') {
+pub fn calls(body: &str, author: UserId, me: &User, names: &HashMap<UserId, String>) -> bool {
+    if author == me.id || !body.contains('@') {
         return false;
     }
-    let body = marks::tidy(&message.body);
+    let body = marks::tidy(body);
     let named = |at: Range<usize>| body[at.start + 1..at.end].eq_ignore_ascii_case(&me.name);
     mentioned(&body, names).into_iter().any(named)
 }
@@ -750,6 +814,64 @@ mod tests {
     }
 
     #[test]
+    fn what_is_new_has_a_line_above() {
+        let me = user(1, "zoë");
+        let line = |log: &Log| {
+            let rows = rows(log, &me);
+            let mut fresh = rows.iter().filter(|row| row.fresh);
+            let first = fresh.next().map(|row| {
+                // (Whoever wrote it shows again.)
+                assert!(row.first);
+                row.id
+            });
+            assert!(fresh.next().is_none());
+            first
+        };
+        let mut log = Log::default();
+        // They were away since the third, which the user wrote like the fourth.
+        assert!(log.unseen(MessageId(3)));
+        assert_eq!(log.see(), None);
+        let all = [(2, 2), (3, 1), (4, 1), (5, 2), (6, 2)];
+        let all = all.map(|(id, author)| message(id, author, id * 1000));
+        log.loaded(all.to_vec(), true);
+        assert_eq!(line(&log), Some(5));
+        // More that comes doesn't move it, until they've looked.
+        log.posted(message(7, 2, 7000));
+        assert!(!log.unseen(MessageId(6)));
+        assert_eq!(line(&log), Some(5));
+        assert!(!log.settle());
+        assert_eq!((log.see(), log.see()), (Some(MessageId(7)), None));
+        assert_eq!(line(&log), Some(5));
+        // Without it, the next goes on from the one before.
+        log.deleted(MessageId(5));
+        assert_eq!(line(&log), Some(6));
+        log.posted(message(8, 2, 8000));
+        assert!(!rows(&log, &me).last().unwrap().first);
+        assert!(log.unseen(MessageId(7)));
+        assert_eq!(line(&log), Some(8));
+        assert_eq!(log.see(), Some(MessageId(8)));
+        assert!(log.settle() && !log.settle());
+        assert_eq!(line(&log), None);
+    }
+
+    #[test]
+    fn what_is_seen_elsewhere_is_seen() {
+        let mut log = Log::default();
+        for id in [4, 5] {
+            log.posted(message(id, 2, 0));
+        }
+        log.posted(message(6, 1, 0));
+        log.unread = log.unseen(MessageId(3));
+        assert!(!log.seen_to(MessageId(4), UserId(1)));
+        assert!(log.unread);
+        // What they wrote themselves isn't news.
+        assert!(log.seen_to(MessageId(5), UserId(1)));
+        assert!(!log.unread && log.settle());
+        log.loaded(Vec::new(), false);
+        assert_eq!(log.see(), Some(MessageId(6)));
+    }
+
+    #[test]
     fn messages_call_whom_they_name() {
         let me = user(1, "zoë");
         let names = HashMap::from([(1, "zoë"), (2, "max"), (3, "zoë.b")]);
@@ -760,7 +882,7 @@ mod tests {
         let is_called = |author, body: &str| {
             let mut message = message(1, author, 0);
             message.body = body.to_owned();
-            calls(&message, &me, &names)
+            calls(&message.body, message.author.id, &me, &names)
         };
         for body in ["hi @Zoë!", "@zoë", "@max and @zoë.", "**@zoë**: look"] {
             assert!(is_called(2, body), "{body}");

@@ -8,7 +8,7 @@ pub use crate::congestion::set_video;
 
 use crate::{
     congestion::WithFloor,
-    proto::{NEWEST, VERSION},
+    proto::{NEWER, VERSION},
 };
 use bytes::Bytes;
 use quinn::{
@@ -182,11 +182,19 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(provider)
 }
 
-/// Whether the other side speaks [`NEWEST`].
-pub fn is_newest(connection: &Connection) -> bool {
+/// Which of [`NEWER`] both sides speak, counted from the oldest: 0 for none, 1 for the first that
+/// came after [`VERSION`].
+pub fn minor(connection: &Connection) -> usize {
     let told = connection.handshake_data();
     let told = told.and_then(|data| data.downcast::<HandshakeData>().ok());
-    told.is_some_and(|told| told.protocol.as_deref() == Some(NEWEST))
+    let spoken = told.and_then(|told| told.protocol);
+    let at = NEWER.iter().position(|v| spoken.as_deref() == Some(*v));
+    at.map_or(0, |at| NEWER.len() - at)
+}
+
+/// All versions that this koeyo speaks, the newest first.
+fn versions() -> Vec<&'static [u8]> {
+    NEWER.into_iter().chain([VERSION]).collect()
 }
 
 fn transport() -> TransportConfig {
@@ -229,7 +237,7 @@ pub fn listen(addr: SocketAddr, identity: Identity) -> Result<Endpoint> {
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
         .with_single_cert(vec![identity.certificate], identity.key)?;
-    tls.alpn_protocols = [NEWEST, VERSION].map(<[u8]>::to_vec).into();
+    tls.alpn_protocols = versions().into_iter().map(<[u8]>::to_vec).collect();
     let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     let mut transport = transport();
     // Everything goes over the one stream that the client opens first, but files: they're
@@ -254,10 +262,11 @@ fn endpoint(addr: SocketAddr, server: Option<ServerConfig>) -> Result<Endpoint> 
 
 /// What a client connects to servers from.
 pub fn client() -> Result<Endpoint> {
-    client_speaking(&[NEWEST, VERSION])
+    client_speaking(&versions())
 }
 
-fn client_speaking(versions: &[&[u8]]) -> Result<Endpoint> {
+/// The same of one that speaks only these versions, the best first: for tests with older ones.
+pub fn client_speaking(versions: &[&[u8]]) -> Result<Endpoint> {
     let mut tls = rustls::ClientConfig::builder_with_provider(provider())
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .dangerous()
@@ -426,19 +435,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn both_know_whether_the_other_is_new() {
+    async fn both_know_how_new_the_other_is() {
         let server = listen(
             (Ipv4Addr::LOCALHOST, 0).into(),
             Identity::generate().unwrap(),
         )
         .unwrap();
         let addr = server.local_addr().unwrap();
-        for (versions, new) in [(&[NEWEST, VERSION][..], true), (&[VERSION], false)] {
-            let client = client_speaking(versions).unwrap();
+        let mut spoken = versions();
+        // (A newer client than this has more to offer.)
+        spoken.insert(0, b"koeyo/6.99");
+        for (skipped, minor) in [(0, 2), (1, 2), (2, 1), (3, 0)] {
+            let client = client_speaking(&spoken[skipped..]).unwrap();
             let accepted = async { server.accept().await.unwrap().await.unwrap() };
             let (connected, accepted) = tokio::join!(connect(&client, addr), accepted);
             let (connected, _) = connected.unwrap();
-            assert_eq!([&connected, &accepted].map(is_newest), [new; 2]);
+            assert_eq!([&connected, &accepted].map(super::minor), [minor; 2]);
         }
     }
 

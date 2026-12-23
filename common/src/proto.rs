@@ -16,9 +16,18 @@ use std::fmt;
 /// it (ALPN) before anything else is said.
 pub const VERSION: &[u8] = b"koeyo/6";
 
-/// The same, and [`crate::datagram::Kind::Tight`] and [`ToClient::Room`] besides. Both sides
-/// offer both, and speak this one if the other does as well (see [`crate::net::is_newest`]).
-pub const NEWEST: &[u8] = b"koeyo/6.1";
+/// The same, and what came later besides: the newest first. Both sides offer all that they know,
+/// and speak the newest that they have in common (see [`crate::net::minor`]).
+pub const NEWER: [&[u8]; 2] = [b"koeyo/6.2", b"koeyo/6.1"];
+
+/// From this one of them on, there are [`crate::datagram::Kind::Tight`] and [`ToClient::Room`]...
+pub const TIGHT: usize = 1;
+
+/// ...and from this one on, [`ToServer::Seen`], [`ToClient::Missed`] and [`ToClient::Seen`].
+pub const MISSED: usize = 2;
+
+/// The most messages in one [`ToClient::Missed`].
+pub const MOST_MISSED: usize = 100;
 
 /// The server's UDP port, unless told otherwise.
 pub const DEFAULT_PORT: u16 = 54288;
@@ -612,6 +621,11 @@ pub enum ToServer {
     /// Gives the user another password, which [`ToClient::PasswordChanged`] answers. Their other
     /// clients are logged out, and have to log in with it.
     ChangePassword(NewPassword),
+    /// The user has seen what's in a text channel, up to this message. (Only from [`MISSED`] on.)
+    Seen {
+        channel: ChannelId,
+        message: MessageId,
+    },
 }
 
 /// What an admin does for the bot to play music.
@@ -788,8 +802,36 @@ pub enum ToClient {
     PasswordChanged(Result<(), Refusal>),
     /// For a client that shares: packets of up to so many bytes get to everyone who watches, as
     /// [`crate::datagram::Kind::Tight`]. With 0, someone doesn't take those. It comes before the
-    /// first [`ToClient::Watched`], and whenever it changes. (Only for [`NEWEST`].)
+    /// first [`ToClient::Watched`], and whenever it changes. (Only from [`TIGHT`] on.)
     Room(u16),
+    /// The text channels with messages that the user hasn't seen, right after
+    /// [`ToClient::Welcome`], even if there are none. (Only from [`MISSED`] on.)
+    Missed(Vec<Missed>),
+    /// The user has seen what's in a text channel up to this message, with another client of
+    /// theirs. (Only from [`MISSED`] on.)
+    Seen {
+        channel: ChannelId,
+        message: MessageId,
+    },
+}
+
+/// A text channel with messages that the user hasn't seen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missed {
+    pub channel: ChannelId,
+    /// The last one they've seen, or 0.
+    pub seen: MessageId,
+    /// Those that may call them: that have `@` and their name in them, oldest first. (Not all, if
+    /// there are more than [`MOST_MISSED`] in all channels.)
+    pub calls: Vec<Call>,
+}
+
+/// What it takes of a message to tell whether it calls someone, and to say so.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Call {
+    pub message: MessageId,
+    pub author: UserId,
+    pub body: String,
 }
 
 /// What the bot has to play music with.

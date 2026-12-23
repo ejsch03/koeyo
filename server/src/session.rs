@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use koeyo_common::{
+    net,
     proto::*,
     wire::{self, MAX_TO_SERVER, Reader},
 };
@@ -182,6 +183,13 @@ async fn log_in<'a>(
             token: token.clone(),
         };
         outbox.tell(&welcome).await?;
+        if net::minor(connection) >= MISSED {
+            // (What came since is in it as well. It's the same message, so nobody counts it twice.)
+            match shared.db.missed(&seat.user()).await {
+                Ok(missed) => outbox.tell(&ToClient::Missed(missed)).await?,
+                Err(e) => error!("can't tell what someone missed: {e:#}"),
+            }
+        }
         let session = Session {
             connection,
             outbox,
@@ -344,6 +352,12 @@ impl Session<'_> {
                 }
             },
             ToServer::SetVoiceState(state) => seat.set_state(state),
+            ToServer::Seen { channel, message } => {
+                match shared.db.see(seat.user().id, channel, message).await {
+                    Ok(()) => seat.tell_own(&ToClient::Seen { channel, message }),
+                    Err(e) => error!("can't keep what someone has seen: {e:#}"),
+                }
+            }
             ToServer::Leave => seat.leave(),
             ToServer::Share(sharing) => seat.share(&sharing),
             ToServer::StopSharing => seat.stop_sharing(),

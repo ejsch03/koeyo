@@ -17,6 +17,7 @@ mod media;
 mod net;
 mod pictures;
 mod places;
+mod popup;
 mod rooms;
 mod screens;
 mod secret;
@@ -62,6 +63,7 @@ fn main() -> Result<()> {
     let _tray = tray::start(&window, hidden)?;
     // (The app shows the window, unless it's hidden at first.)
     slint::run_event_loop()?;
+    app::calls::end();
     window.hide()?;
     network.stop();
     // An update that replaced koeyo starts, now that this one is done.

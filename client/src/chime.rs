@@ -1,5 +1,5 @@
 //! The short, soft sounds of someone entering or leaving the voice channel the user is in, or
-//! starting to share their screen there.
+//! starting to share their screen there. And of a message that names the user.
 
 use crate::voice;
 use cpal::{
@@ -29,6 +29,8 @@ pub enum Chime {
     Went,
     /// Someone started to share their screen.
     Shares,
+    /// A message names the user.
+    Called,
 }
 
 const RATE: u32 = 48_000;
@@ -79,18 +81,26 @@ fn play_now(chime: Chime, level: f32, speakers: Option<&str>) -> anyhow::Result<
     Ok(())
 }
 
-/// Soft notes, like a small bell: two up for coming, two down for going, three up for sharing.
+/// Soft notes, like a small bell: two up for coming, two down for going, three up for sharing. And
+/// two that are higher and further apart for being called, to know that from who comes.
 fn sound(chime: Chime) -> Vec<f32> {
     // E4, A4 and C#5: low enough not to be shrill.
     let (low, high, higher) = (329.63, 440.0, 554.37);
+    // B4 and E5.
+    let (call, answer) = (493.88, 659.26);
     let (notes, loudness): (&[f32], f32) = match chime {
         Chime::Joined => (&[low, high], 0.16),
         Chime::Left => (&[high, low], 0.16),
         Chime::Came => (&[low, high], 0.11),
         Chime::Went => (&[high, low], 0.11),
         Chime::Shares => (&[low, high, higher], 0.12),
+        Chime::Called => (&[call, answer], 0.13),
     };
-    let gap = (RATE as f32 * 0.085) as usize;
+    let gap = match chime {
+        Chime::Called => 0.13,
+        _ => 0.085,
+    };
+    let gap = (RATE as f32 * gap) as usize;
     let ring = (RATE as f32 * 0.42) as usize;
     let mut out = vec![0.0; gap * (notes.len() - 1) + ring];
     for (i, pitch) in notes.iter().enumerate() {
@@ -119,6 +129,7 @@ mod tests {
             Chime::Came,
             Chime::Went,
             Chime::Shares,
+            Chime::Called,
         ] {
             let sound = sound(chime);
             let loudest = sound.iter().fold(0.0f32, |a, s| a.max(s.abs()));

@@ -52,8 +52,15 @@ edited if that was later than 15 seconds after it was posted. Esc goes to the ne
 
 `@name` stands out, and calls whom it names: until they look at the channel, it has a red circle
 with the number of such messages, instead of the white dot of others that are new. On Windows,
-koeyo's icon in the taskbar has the number in all channels (`client/src/badge.rs`). Messages that
-came while someone wasn't connected don't count, nor do those in channels that they muted.
+koeyo's icon in the taskbar has the number in all channels (`client/src/badge.rs`). It's heard, too,
+and while they use another app, the message pops up in a corner of the screen: clicking it leads to
+the channel (`client/src/popup.rs`). The system shows that, so nothing pops up while it's set not to
+disturb. Nor does it while someone shares a whole screen, where others would read it. Channels that
+someone muted don't call them at all.
+
+The server keeps which message was the last that each person has seen in each channel. So what came
+while they weren't connected is there once they are, and what they read with one koeyo isn't new to
+their others. A line is above the first message that's new to them.
 
 Once someone has logged in, the client logs in again by itself with a token that the server
 gave it, until they log out. The server's address and fingerprint show only when asked for, so
@@ -98,6 +105,7 @@ They're kept on the computer, for whoever uses it (`client/src/settings.rs`), bu
 
 - **Account**: one's picture, name and password, and logging out. (One's picture in the corner opens
   this, too.) Another password takes the one that one has now, and logs one out everywhere else.
+- **Notifications**: whether messages that mention one pop up and are heard, and a button to try it.
 - **Voice & Video**: the microphone and the speakers, whether noise is removed, how loud chimes are
   (or that there are none), and how one's screen is shared.
 - **Appearance**: the theme, and whether the clock goes to 12 or to 24.

@@ -199,6 +199,17 @@ mod tests {
             more: true,
         };
         assert!(encode(&history).len() - LEN <= MAX_TO_CLIENT);
+        let call = Call {
+            message: MessageId(i64::MIN),
+            author: UserId(i64::MIN),
+            body: body.clone(),
+        };
+        let missed = ToClient::Missed(vec![Missed {
+            channel: ChannelId(i64::MIN),
+            seen: MessageId(i64::MIN),
+            calls: vec![call; MOST_MISSED],
+        }]);
+        assert!(encode(&missed).len() - LEN <= MAX_TO_CLIENT);
         let post = ToServer::Post {
             channel: ChannelId(i64::MIN),
             body,

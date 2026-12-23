@@ -98,4 +98,7 @@ Section "Uninstall"
   ; If koeyo opens when the computer starts (client/src/autostart.rs).
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "koeyo"
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "koeyo"
+  ; What Windows shows with notifications, and tells of clicks (client/src/popup.rs).
+  DeleteRegKey HKCU "Software\Classes\AppUserModelId\koeyo"
+  DeleteRegKey HKCU "Software\Classes\CLSID\{00343CBD-E843-433F-A87B-63CD6573553A}"
 SectionEnd

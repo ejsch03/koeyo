@@ -62,7 +62,10 @@ struct Client {
 
 impl Client {
     async fn connect(addr: SocketAddr) -> Self {
-        let endpoint = net::client().unwrap();
+        Self::connect_from(net::client().unwrap(), addr).await
+    }
+
+    async fn connect_from(endpoint: Endpoint, addr: SocketAddr) -> Self {
         let (connection, _) = net::connect(&endpoint, addr).await.unwrap();
         let (outbox, inbox) = connection.open_bi().await.unwrap();
         Self {
@@ -99,12 +102,15 @@ impl Client {
             .unwrap();
     }
 
-    /// What the server says next, but who's online, which channels are busy, and how long packets
-    /// may be. (Those that are about that see it with [`Client::hear_all`].)
+    /// What the server says next, but who's online, which channels are busy, how long packets may
+    /// be, and what was missed. (Those that are about that see it with [`Client::hear_all`].)
     async fn hear(&mut self) -> ToClient {
         loop {
             match self.hear_all().await {
-                ToClient::Online { .. } | ToClient::Active { .. } | ToClient::Room(_) => {}
+                ToClient::Online { .. }
+                | ToClient::Active { .. }
+                | ToClient::Room(_)
+                | ToClient::Missed(_) => {}
                 ToClient::Changed(user)
                     if user.picture.is_none() && user.role == Role::Member && self.newcomers => {}
                 heard => return heard,
@@ -1690,6 +1696,165 @@ async fn messages_are_edited_by_who_wrote_them(pool: PgPool) {
     assert_eq!(old.posted().await.body, "helo");
     assert_eq!(old.posted().await.body, "and then");
     assert_eq!(old.history(channel, None).await.0[0].body, "hello all");
+}
+
+/// What someone hears that they missed, right after they're welcome.
+async fn missed(addr: SocketAddr, name: &str) -> (Client, Vec<Missed>) {
+    let (client, missed) = missed_by(Client::connect(addr).await, name).await;
+    (client, missed.expect("it's always told"))
+}
+
+/// The same, or nothing if the server doesn't say.
+async fn missed_by(mut client: Client, name: &str) -> (Client, Option<Vec<Missed>>) {
+    let welcome = client.ask(ToServer::LogIn(login(name, PASSWORD))).await;
+    let ToClient::Welcome { you, session, .. } = welcome else {
+        panic!("{welcome:?}")
+    };
+    client.session = session;
+    // Whatever was missed comes before the answer to this.
+    client.tell(ToServer::GetPicture(PictureId([0; 32]))).await;
+    let mut missed = None;
+    loop {
+        match client.hear_all().await {
+            ToClient::Missed(all) => missed = Some(all),
+            ToClient::Picture { .. } => break,
+            ToClient::Online { .. } | ToClient::Room(_) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(you.name, name);
+    (client, missed)
+}
+
+#[sqlx::test]
+async fn who_was_away_hears_what_they_missed(pool: PgPool) {
+    let addr = start(pool.clone()).await;
+    let (mut ada, me, channels) = Client::join(addr, "ada").await;
+    let texts = channels.iter().filter(|c| c.kind == ChannelKind::Text);
+    let [general, random] = texts.map(|c| c.id).collect::<Vec<_>>()[..] else {
+        panic!("{channels:?}")
+    };
+    ada.tell(post(general, "for whoever comes later, @bob"))
+        .await;
+    ada.posted().await;
+    // What was there before someone came is no news to them.
+    drop(Client::join(addr, "bob").await);
+    let (mut bob, news) = missed(addr, "bob").await;
+    assert_eq!(news, []);
+    ada.tell(post(general, "one")).await;
+    let one = ada.posted().await.id;
+    bob.posted().await;
+    let seen = |channel, message| ToServer::Seen { channel, message };
+    bob.tell(seen(general, one)).await;
+    // (Voice channels have none, and there's none that's as late as that: neither does harm.)
+    bob.tell(seen(channels.last().unwrap().id, one)).await;
+    bob.tell(seen(random, MessageId(i64::MAX))).await;
+    bob.history(general, None).await;
+    drop(bob);
+
+    let mut said = Vec::new();
+    for (channel, body) in [
+        (general, "two"),
+        (random, "hey @BOB, look"),
+        (random, "nothing much"),
+        (random, "@bobby and bob@bob.example"),
+        (random, "@bob again"),
+    ] {
+        ada.tell(post(channel, body)).await;
+        said.push(ada.posted().await.id);
+    }
+    let call = |at: usize, body: &str| Call {
+        message: said[at],
+        author: me.id,
+        body: body.into(),
+    };
+    let (mut bob, news) = missed(addr, "bob").await;
+    let expected = [
+        Missed {
+            channel: general,
+            seen: one,
+            calls: vec![],
+        },
+        // (Which of them really call him, his koeyo knows.)
+        Missed {
+            channel: random,
+            seen: MessageId(0),
+            calls: vec![
+                call(1, "hey @BOB, look"),
+                call(3, "@bobby and bob@bob.example"),
+                call(4, "@bob again"),
+            ],
+        },
+    ];
+    assert_eq!(news, expected);
+    // Until they're seen, they're news each time; and one's own never are.
+    let (mut second, again) = missed(addr, "bob").await;
+    assert_eq!(again, expected);
+    assert_eq!(missed(addr, "ada").await.1, []);
+    // One's other clients hear of what's seen, but not the one that says so.
+    bob.tell(seen(random, said[4])).await;
+    let heard = ToClient::Seen {
+        channel: random,
+        message: said[4],
+    };
+    while second.hear_all().await != heard {}
+    bob.tell(seen(general, said[0])).await;
+    // It doesn't go back.
+    bob.tell(seen(random, said[1])).await;
+    bob.history(general, None).await;
+    assert_eq!(missed(addr, "bob").await.1, []);
+    // At most so many call someone.
+    sqlx::query("INSERT INTO messages (channel, author, body) SELECT $1, $2, '@bob' || n FROM generate_series(1, 150) n")
+        .bind(random.0)
+        .bind(me.id.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let news = missed(addr, "bob").await.1;
+    assert_eq!(news.len(), 1);
+    assert_eq!(news[0].calls.len(), MOST_MISSED);
+    assert_eq!(news[0].calls.last().unwrap().body, "@bob150");
+    // An older koeyo doesn't understand it, so it isn't told. But who writes has seen the rest.
+    let old = net::client_speaking(&[b"koeyo/6.1", VERSION]).unwrap();
+    let old = Client::connect_from(old, addr).await;
+    let (mut old, news) = missed_by(old, "bob").await;
+    assert_eq!(news, None);
+    old.tell(post(random, "what a lot")).await;
+    let said = old.posted().await.id;
+    old.history(random, None).await;
+    let (mut newer, news) = missed(addr, "bob").await;
+    assert_eq!(news, []);
+    newer.tell(seen(random, said)).await;
+    newer.history(random, None).await;
+    // (Anything that it doesn't understand would end its connection.)
+    old.history(random, None).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn what_there_was_before_is_no_news(pool: PgPool) {
+    // As the database was before it kept what everyone has seen.
+    let all = sqlx::migrate!("./migrations");
+    let mut before = sqlx::migrate!("./migrations");
+    before.migrations = all.iter().filter(|m| m.version < 6).cloned().collect();
+    before.run(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO users (name, password, created) VALUES ('ada', '', now()), ('bob', '', now());
+         INSERT INTO messages (channel, author, body)
+         SELECT c.id, u.id, '@ada, @bob' FROM users u CROSS JOIN channels c WHERE c.kind = 'text';",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    all.run(&pool).await.unwrap();
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM messages m JOIN users u ON true
+         LEFT JOIN seen s ON s.user_id = u.id AND s.channel = m.channel
+         WHERE m.id > coalesce(s.message, 0)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[sqlx::test]

@@ -262,6 +262,10 @@ component Chat inherits Rectangle {
     private property <bool> chat-there: !music || roomy || !browsing || watching;
     // Whether there are messages to be seen.
     out property <bool> chat-seen: chat-there && (!watching || (beside && !full));
+    public function show-chat() {
+        root.beside = true;
+        if (!root.chat-there) { root.browsing = false; }
+    }
 
     // Whether the newest message shows, so the next one is to show as well.
     private property <bool> following: true;
@@ -1071,6 +1075,7 @@ export component AppWindow inherits Window {
     callback set-share-game(game: bool);
 
     public function show-newest() { chat.show-newest(); }
+    public function show-chat() { chat.show-chat(); }
     public function follow() { chat.follow(); }
     public function follow-shorter() { chat.follow-shorter(); }
     public function follow-next() { chat.follow-next(); }

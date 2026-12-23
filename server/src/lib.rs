@@ -122,6 +122,10 @@ impl Shared {
             Refusal::ServerError
         })??;
         self.tell_everyone(&ToClient::Posted(message.clone()));
+        // (Who writes has seen what's before that. Older koeyos don't say what they've seen.)
+        if let Err(e) = self.db.see(author.id, channel, message.id).await {
+            error!("can't keep what someone has seen: {e:#}");
+        }
         Ok(message)
     }
 

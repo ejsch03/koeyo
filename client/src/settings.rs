@@ -72,6 +72,10 @@ pub struct Preferences {
     pub long_clock: bool,
     /// GIFs only move while the mouse is on them.
     pub still: bool,
+    /// Messages that name the user pop up (see [`crate::popup`])...
+    pub popups: bool,
+    /// ...and are heard.
+    pub call_chime: bool,
     /// Opened because the computer started (see [`crate::autostart`]), koeyo is hidden at first.
     pub starts_hidden: bool,
     /// Closing the window only hides it.
@@ -86,6 +90,8 @@ impl Default for Preferences {
             chimes: 100,
             long_clock: false,
             still: false,
+            popups: true,
+            call_chime: true,
             starts_hidden: true,
             stays: true,
             minimizes: false,

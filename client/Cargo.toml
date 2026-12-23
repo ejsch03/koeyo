@@ -46,7 +46,7 @@ two-face = { version = "0.5.3", default-features = false, features = ["syntect-f
 webpki-roots = "1.0.12"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation", "Foundation_Collections", "UI_Notifications", "Win32_UI_Notifications", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # What the code that windows' `implement` macro generates refers to.
 windows-core = "0.62.2"
 
@@ -59,6 +59,10 @@ cpal = { version = "0.18.2", features = ["pulseaudio"] }
 # Whether anything beside the clock shows koeyo's icon: GNOME has nothing there, unless an
 # extension adds it.
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# To pretend to be a desktop, without one.
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
 
 [build-dependencies]
 # The icon that Windows shows for the program.

@@ -1,6 +1,7 @@
 //! What happens when the user does something, or the server says something. All of it runs on
 //! the window's thread.
 
+pub mod calls;
 mod drops;
 mod files;
 mod manage;
@@ -20,6 +21,7 @@ use crate::{
     net::{self, Command, Event, Login},
     pictures::{BADGE, ICON, LARGE, MEMBER, Pictures},
     places::{Around, Calls, Layout},
+    popup::Popups,
     rooms::Rooms,
     settings::{self, LOUDEST, Settings},
     stage::{Stage, is_used},
@@ -91,6 +93,9 @@ struct App {
     update: Option<crate::update::Ready>,
     /// Messages that name the user in channels that they haven't looked at since.
     calls: Calls,
+    popups: Popups,
+    /// When one was last heard.
+    called: Option<Instant>,
     /// Whom the person panel is about.
     person: Option<Who>,
     /// Whether the user wants to be heard and to hear, in whatever voice channel.
@@ -417,6 +422,8 @@ pub fn start(
         entry: None,
         chat: None,
         calls: Calls::new(),
+        popups: Popups::new(calls::open),
+        called: None,
         person: None,
         muted: false,
         deafened: false,
@@ -989,6 +996,11 @@ impl App {
 
     /// Goes back to the form, with `error` if it isn't empty.
     fn back(&mut self, error: &str) {
+        self.forget_calls();
+        self.show_form(error);
+    }
+
+    fn show_form(&mut self, error: &str) {
         self.stage.end();
         self.close_person();
         self.close_setup();
@@ -997,7 +1009,6 @@ impl App {
             self.media.forget(slot);
         }
         (self.entry, self.chat) = (None, None);
-        self.calls.clear();
         let window = self.window();
         badge::show(&window, 0);
         window.set_page(Page::Form);
@@ -1298,17 +1309,15 @@ impl App {
         let was_resuming = self.entry.as_ref().is_some_and(|entry| entry.resuming);
         let address = self.settings.address.clone();
         let can_resume = self.settings.token(&address).is_some();
-        let calls = std::mem::take(&mut self.calls);
-        self.back(why);
+        self.show_form(why);
         let lost = was_in || was_resuming && self.reconnects > 0;
         let wait = RECONNECTS.get(self.reconnects).copied();
         let (true, true, Some(wait)) = (can_resume, lost, wait) else {
             self.reconnects = 0;
-            return;
+            return self.forget_calls();
         };
+        // (It's the same server, so what called the user still does.)
         self.reconnects += 1;
-        // (It's the same server: nobody looked at them.)
-        self.calls = calls;
         let window = self.window();
         window.set_busy(true);
         window.set_busy_text(format!("Reconnecting in {wait} s…").into());
@@ -1596,7 +1605,11 @@ impl App {
             chat.reply = None;
             window.global::<Talk>().set_replying("".into());
         }
-        chat.current = Some(channel);
+        if let Some(left) = chat.current.replace(channel).filter(|c| *c != channel)
+            && let Some(log) = chat.logs.get_mut(&left)
+        {
+            log.settle();
+        }
         let log = chat.logs.entry(channel).or_default();
         log.unread = false;
         let loaded = log.is_loaded();
@@ -1855,17 +1868,6 @@ impl App {
         badge::show(&self.window(), calls);
     }
 
-    /// Nothing in the channel that shows is news anymore, if the user looks at it. Whether
-    /// something was.
-    fn see(&mut self) -> bool {
-        let current = self.chat.as_ref().and_then(|chat| chat.current);
-        current.is_some_and(|channel| {
-            self.calls.contains_key(&channel)
-                && looks_at_chat(&self.window())
-                && self.calls.remove(&channel).is_some()
-        })
-    }
-
     /// Shows who's on the server.
     fn show_crowd(&self) {
         let Some(chat) = &self.chat else { return };
@@ -2088,24 +2090,36 @@ impl App {
         match message {
             ToClient::Posted(message) => {
                 let id = message.channel;
-                let is_seen = chat.current == Some(id) && looks_at_chat(&window);
-                let calls = !is_seen && log::calls(&message, &chat.me, &chat.people.names());
-                let number = message.id;
+                let is_current = chat.current == Some(id);
+                let is_seen = is_current && looks_at_chat(&window);
+                let (number, author) = (message.id, message.author.id);
+                let mine = author == chat.me.id;
+                let names = chat.people.names();
+                let calls = !is_seen && log::calls(&message.body, author, &chat.me, &names);
                 let log = chat.logs.entry(id).or_default();
                 let change = log.posted(message);
-                let calls = calls && change != Change::None;
-                if calls {
-                    self.calls.entry(id).or_default().insert(number);
-                }
-                if chat.current != Some(id) {
-                    if change != Change::None {
-                        log.unread = true;
-                        self.show_places();
-                    }
+                if change == Change::None {
                     return;
                 }
+                if !mine && !is_current {
+                    log.unread = true;
+                }
+                // Whether the line above what's new is elsewhere now, or gone.
+                let moved = match () {
+                    () if mine => self.has_seen(id, number, true),
+                    () if is_seen => false,
+                    () => log.unseen(MessageId(number.0 - 1)),
+                };
+                // (Those from before the connection was lost are known.)
+                let known = self.calls.get(&id).is_some_and(|c| c.contains(&number));
+                if calls && !known {
+                    self.called(id, number);
+                }
+                if !is_current {
+                    return self.show_places();
+                }
                 match change {
-                    Change::None => {}
+                    Change::Added if moved => self.refresh(),
                     Change::Added => {
                         if let Some((rows, _, _)) = self.shown_rows(false)
                             && let Some(chat) = &self.chat
@@ -2113,7 +2127,7 @@ impl App {
                             chat.message_rows.extend(rows);
                         }
                     }
-                    Change::Changed => self.show_all(),
+                    _ => self.show_all(),
                 }
                 window.invoke_follow();
                 if calls {
@@ -2140,6 +2154,13 @@ impl App {
                     self.show_all();
                     window.invoke_show_newest();
                 }
+                if self.see() {
+                    self.show_places();
+                }
+            }
+            ToClient::Missed(missed) => self.missed(missed),
+            ToClient::Seen { channel, message } => {
+                self.has_seen(channel, message, false);
             }
             ToClient::NotPosted { body, why, .. } => {
                 window.set_notice(format!("Your message wasn't sent. {why}").into());
@@ -2341,6 +2362,7 @@ impl App {
             ToClient::Deleted { channel, message } => {
                 let calls = self.calls.get_mut(&channel);
                 let called = calls.is_some_and(|calls| calls.remove(&message));
+                self.popups.deleted(message);
                 let log = chat.logs.entry(channel).or_default();
                 if log.deleted(message) && chat.current == Some(channel) {
                     let row = chat

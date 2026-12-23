@@ -11,7 +11,7 @@ export struct Devices {
     current: int,
 }
 
-export enum Tab { account, voice, appearance, accessibility, keyboard, system, updates, about }
+export enum Tab { account, notifications, voice, appearance, accessibility, keyboard, system, updates, about }
 
 export global Prefs {
     in-out property <bool> shown;
@@ -61,7 +61,18 @@ export global Prefs {
         self.backdrop = @image-url("");
         self.password-note = "";
         self.forget-passwords();
+        self.call-note = "";
     }
+
+    // Whether messages that mention the user pop up, and are heard.
+    in property <bool> popups: true;
+    in property <bool> call-chime: true;
+    callback set-popups(bool);
+    callback set-call-chime(bool);
+    // To see and hear how that is, and what there's to say about it.
+    callback try-call();
+    in-out property <string> call-note;
+    in-out property <bool> call-wrong;
 
     in property <Devices> microphones;
     in property <Devices> speakers;
@@ -98,8 +109,9 @@ export global Prefs {
     in property <bool> minimizes;
     callback set-stays(bool);
     callback set-minimizes(bool);
-    // Hides the window beside the clock. (`tray.rs` does.)
+    // Hides the window beside the clock, and shows it before all others. (`tray.rs` does.)
     callback hide();
+    callback bring-up();
 }
 
 // What goes together.
@@ -723,6 +735,43 @@ component SystemTab inherits VerticalLayout {
     }
 }
 
+component NotificationsTab inherits VerticalLayout {
+    spacing: 20px;
+    Group {
+        title: "WHEN A MESSAGE MENTIONS YOU";
+        Switch {
+            title: "Show a notification";
+            about: "In a corner of the screen, while you use another app. Not while you share a whole screen, where others would read it.";
+            on: Prefs.popups;
+            turned(on) => { Prefs.call-note = ""; Prefs.set-popups(on); }
+        }
+        Between { }
+        Switch {
+            title: "Play a sound";
+            about: "Unless you're looking at the channel. It's as loud as the chimes in Voice & Video.";
+            on: Prefs.call-chime;
+            turned(on) => { Prefs.call-note = ""; Prefs.set-call-chime(on); }
+        }
+        Between { }
+        Line {
+            title: "How that is";
+            about: Prefs.call-note != "" ? Prefs.call-note : "See and hear it for once.";
+            wrong: Prefs.call-wrong && Prefs.call-note != "";
+            enabled: Prefs.popups || Prefs.call-chime;
+            PrimaryButton {
+                width: 120px;
+                height: 38px;
+                text: "Try it";
+                enabled: Prefs.popups || Prefs.call-chime;
+                clicked => { Prefs.try-call(); }
+            }
+        }
+    }
+    Hint {
+        text: "Messages mention you with @ and your name. Those in channels that you muted never tell you: right-click a channel to mute it. What came while you weren't connected is counted once you are.";
+    }
+}
+
 component UpdatesTab inherits VerticalLayout {
     spacing: 20px;
     Group {
@@ -947,6 +996,7 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
                         TabButton { name: "Account"; icon: Icons.person; tab: Tab.account; }
+                        TabButton { name: "Notifications"; icon: Icons.bell; tab: Tab.notifications; }
                         TabButton { name: "Voice & Video"; icon: Icons.microphone; tab: Tab.voice; }
                         TabButton { name: "Appearance"; icon: Icons.palette; tab: Tab.appearance; }
                         TabButton { name: "Accessibility"; icon: Icons.accessibility; tab: Tab.accessibility; }
@@ -966,6 +1016,7 @@ export component SettingsPage inherits Rectangle {
                             padding-right: 14px;
                             Text {
                                 text: Prefs.tab == Tab.account ? "Account"
+                                    : Prefs.tab == Tab.notifications ? "Notifications"
                                     : Prefs.tab == Tab.voice ? "Voice & Video"
                                     : Prefs.tab == Tab.appearance ? "Appearance"
                                     : Prefs.tab == Tab.accessibility ? "Accessibility"
@@ -1001,6 +1052,7 @@ export component SettingsPage inherits Rectangle {
                                 initial: root.initial;
                                 tint: root.tint;
                             }
+                            if Prefs.tab == Tab.notifications: NotificationsTab { }
                             if Prefs.tab == Tab.voice: VoiceTab {
                                 trouble: root.trouble;
                                 fps: root.share-fps;

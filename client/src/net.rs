@@ -310,6 +310,7 @@ async fn stay(
     let mut screens = Screens::new(connection.clone(), events.clone(), messages.clone());
     let written = outbox.write_chunk(wire::encode(&login.hello)).await;
     written.map_err(|_| why_gone(connection))?;
+    let minor = net::minor(connection);
     let mut transfers = JoinSet::new();
     let started = Instant::now();
     let mut pings = tokio::time::interval(PING_EVERY);
@@ -331,6 +332,8 @@ async fn stay(
                 Err(e) => bail!("The server makes no sense: {e}."),
             },
             command = commands.recv() => match command {
+                // (An older server doesn't understand it.)
+                Some(Command::Tell(ToServer::Seen { .. })) if minor < MISSED => {}
                 Some(Command::Tell(message)) => {
                     voice.told(&message);
                     messages.send(message)?;
@@ -506,6 +509,49 @@ mod tests {
         let start = Instant::now();
         dial_any(&endpoint, "both", addrs).await.unwrap();
         assert!(start.elapsed() < CONNECT_TIMEOUT / 2);
+    }
+
+    /// It would end the connection.
+    #[tokio::test]
+    async fn older_servers_are_not_told_what_they_do_not_know() {
+        for (version, knows) in [(NEWER[0], true), (NEWER[1], false), (VERSION, false)] {
+            let any = "127.0.0.1:0".parse().unwrap();
+            let server = net::listen(any, net::Identity::generate().unwrap()).unwrap();
+            let addr = server.local_addr().unwrap();
+            let told = tokio::spawn(async move {
+                let connection = server.accept().await.unwrap().await.unwrap();
+                let (_outbox, inbox) = connection.accept_bi().await.unwrap();
+                let mut inbox = Reader::<ToServer>::new(inbox, wire::MAX_TO_SERVER);
+                let mut seen = false;
+                loop {
+                    match inbox.next().await.unwrap().unwrap() {
+                        ToServer::Seen { .. } => seen = true,
+                        ToServer::Leave => return seen,
+                        _ => {}
+                    }
+                }
+            });
+            let endpoint = net::client_speaking(&[version]).unwrap();
+            let (connection, fingerprint) = net::connect(&endpoint, addr).await.unwrap();
+            let login = Login {
+                address: addr.to_string(),
+                known: Some(fingerprint),
+                hello: ToServer::CanControl,
+                audio: Audio::default(),
+            };
+            let (commands, mut inbox) = mpsc::unbounded_channel();
+            let (events, _heard) = mpsc::unbounded_channel();
+            let (channel, message) = (ChannelId(1), MessageId(2));
+            for message in [ToServer::Seen { channel, message }, ToServer::Leave] {
+                commands.send(Command::Tell(message)).unwrap();
+            }
+            tokio::select! {
+                seen = told => assert_eq!(seen.unwrap(), knows),
+                left = stay(&connection, fingerprint, login, &mut inbox, &events) => {
+                    panic!("{left:?}")
+                }
+            }
+        }
     }
 
     #[test]

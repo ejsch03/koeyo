@@ -31,6 +31,7 @@ pub fn start(window: &AppWindow, now_hidden: bool) -> Result<Tray> {
         }
     };
     tray.on_open(show.clone());
+    window.global::<Prefs>().on_bring_up(show.clone());
     tray.on_quit(|| {
         let _ = slint::quit_event_loop();
     });
@@ -107,8 +108,8 @@ mod imp {
                 CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
             },
             UI::WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, GetSystemMetrics, SM_CXSMICON,
-                SetForegroundWindow,
+                ASFW_ANY, AllowSetForegroundWindow, GetForegroundWindow, GetSystemMetrics,
+                SM_CXSMICON, SetForegroundWindow, SwitchToThisWindow,
             },
         },
         core::{PCWSTR, w},
@@ -228,7 +229,14 @@ mod imp {
         }
         window.window().set_minimized(false);
         if let Ok(handle) = stage::handle(window) {
-            let _ = unsafe { SetForegroundWindow(handle) };
+            // (If Windows doesn't let it, as what was clicked isn't koeyo's own, there's still what
+            // switches windows by the keyboard.)
+            unsafe {
+                let _ = SetForegroundWindow(handle);
+                if GetForegroundWindow() != handle {
+                    SwitchToThisWindow(handle, true);
+                }
+            }
         }
     }
 

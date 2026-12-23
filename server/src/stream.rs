@@ -9,7 +9,7 @@ use bytes::Bytes;
 use koeyo_common::{
     datagram::{self, Kind},
     net,
-    proto::SessionId,
+    proto::{SessionId, TIGHT},
     video::{
         ALL, Credit, Gap, Header, LossEstimate, Missing, Recent, Report, is_newer, nearest_picture,
     },
@@ -62,7 +62,7 @@ impl Line for Connection {
     }
 
     fn takes_tight(&self) -> bool {
-        net::is_newest(self)
+        net::minor(self) >= TIGHT
     }
 
     fn room(&self) -> usize {

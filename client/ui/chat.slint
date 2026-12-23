@@ -91,6 +91,8 @@ export struct MessageRow {
     clock: string,
     // Not empty on the first message of a day.
     day: string,
+    // The first that the user hasn't seen.
+    fresh: bool,
     // Whether it starts a group, so the author shows.
     first: bool,
     // What it says, or its card.
@@ -278,8 +280,10 @@ export global Emoji {
     ];
 }
 
+// Above the first message of a day, or the first that's new to the user, or both.
 component DayLine inherits HorizontalLayout {
     in property <string> day;
+    in property <bool> fresh;
 
     padding: 20px;
     padding-bottom: 6px;
@@ -287,14 +291,20 @@ component DayLine inherits HorizontalLayout {
     VerticalLayout {
         alignment: center;
         horizontal-stretch: 1;
-        Rectangle { height: 1px; background: Theme.line; }
+        Rectangle { height: 1px; background: root.fresh ? Theme.danger.with-alpha(70%) : Theme.line; }
     }
-    Text { text: root.day; color: Theme.faint; font-size: 12px; font-weight: 600; }
-    VerticalLayout {
+    if root.day != "": Text {
+        text: root.day;
+        color: root.fresh ? Theme.danger : Theme.faint;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    if root.day != "": VerticalLayout {
         alignment: center;
         horizontal-stretch: 1;
-        Rectangle { height: 1px; background: Theme.line; }
+        Rectangle { height: 1px; background: root.fresh ? Theme.danger.with-alpha(70%) : Theme.line; }
     }
+    if root.fresh: Text { text: "New"; color: Theme.danger; font-size: 12px; font-weight: 700; }
 }
 
 // The line from the avatar up to what a message answers.
@@ -987,7 +997,7 @@ export component MessageItem inherits Rectangle {
 
     VerticalLayout {
         if root.headroom > 0px: Rectangle { height: root.headroom; }
-        if root.message.day != "": DayLine { day: root.message.day; }
+        if root.message.day != "" || root.message.fresh: DayLine { day: root.message.day; fresh: root.message.fresh; }
         Rectangle {
             // (Not behind the space above it.)
             Rectangle {

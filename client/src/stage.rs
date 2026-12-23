@@ -735,8 +735,13 @@ impl Stage {
         if !lending.get_viewers().iter().eq(rows.iter().cloned()) {
             lending.set_viewers(ModelRc::new(VecModel::from(rows)));
         }
-        let whole = |shared: &Shared| matches!(shared.what.target, Target::Screen(_));
-        lending.set_whole(self.shared.as_ref().is_some_and(whole));
+        lending.set_whole(self.shares_screen());
+    }
+
+    /// Whether others see all of a screen of the user's.
+    pub fn shares_screen(&self) -> bool {
+        let shared = self.shared.as_ref();
+        shared.is_some_and(|shared| matches!(shared.what.target, Target::Screen(_)))
     }
 
     /// There's no connection anymore, which ends all of it.

@@ -132,6 +132,16 @@ impl Voice {
         }
     }
 
+    /// Tells someone's other clients what one of them did, if they understand it: it's from
+    /// [`MISSED`] on.
+    fn tell_others_of(&self, user: UserId, but: SessionId, message: &ToClient) {
+        for (id, client) in &self.sessions().all {
+            if client.user.id == user && *id != but && net::minor(&client.connection) >= MISSED {
+                let _ = client.mailbox.send(message.clone());
+            }
+        }
+    }
+
     /// Someone isn't on the server anymore: all their clients leave, and are told why.
     pub fn remove(&self, shared: &Shared, user: UserId, why: &str) {
         self.remove_but(shared, user, None, why);
@@ -375,6 +385,12 @@ impl Place {
 }
 
 impl<'a> Seat<'a> {
+    /// Tells this client's user's other clients what it did (see [`Voice::tell_others_of`]).
+    pub fn tell_own(&self, message: &ToClient) {
+        let user = self.user().id;
+        self.shared.voice.tell_others_of(user, self.id, message);
+    }
+
     /// Takes a place. The others in voice channels are as they were just when what's live
     /// begins. `None` if there are no more places.
     pub fn take(

@@ -108,6 +108,15 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     prefs.on_set_still(move |still| on.borrow_mut().prefer(|prefs| prefs.still = still));
 
     let on = app.clone();
+    prefs.on_set_popups(move |pop| on.borrow_mut().prefer(|prefs| prefs.popups = pop));
+    let on = app.clone();
+    prefs.on_set_call_chime(move |chime| {
+        on.borrow_mut().prefer(|prefs| prefs.call_chime = chime);
+    });
+    let on = app.clone();
+    prefs.on_try_call(move || on.borrow().try_call());
+
+    let on = app.clone();
     prefs.on_set_opens_at_start(move |opens| on.borrow().open_at_start(opens));
     let on = app.clone();
     prefs.on_set_starts_hidden(move |hidden| {
@@ -127,6 +136,8 @@ pub fn show(window: &AppWindow, chosen: &Preferences) {
     prefs.set_chimes(chosen.chimes.min(LOUDEST) as f32);
     prefs.set_long_clock(chosen.long_clock);
     prefs.set_still(chosen.still);
+    prefs.set_popups(chosen.popups);
+    prefs.set_call_chime(chosen.call_chime);
     prefs.set_starts_hidden(chosen.starts_hidden);
     prefs.set_stays(chosen.stays);
     prefs.set_minimizes(chosen.minimizes);

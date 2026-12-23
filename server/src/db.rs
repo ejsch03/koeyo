@@ -846,6 +846,74 @@ impl Db {
         Ok(())
     }
 
+    /// Someone has seen what's in a text channel, up to this message.
+    pub async fn see(&self, user: UserId, channel: ChannelId, message: MessageId) -> Result<()> {
+        // (No further than there are messages: those that come later aren't seen yet.)
+        sqlx::query(
+            "INSERT INTO seen (user_id, channel, message)
+             SELECT $1, m.channel, max(m.id) FROM messages m
+             WHERE m.channel = $2 AND m.id <= $3 GROUP BY m.channel
+             ON CONFLICT (user_id, channel) DO UPDATE SET message = greatest(seen.message, excluded.message)",
+        )
+        .bind(user.0)
+        .bind(channel.0)
+        .bind(message.0)
+        .execute(&self.0)
+        .await?;
+        Ok(())
+    }
+
+    /// The text channels with others' messages that someone hasn't seen.
+    pub async fn missed(&self, user: &User) -> Result<Vec<Missed>> {
+        let news: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT c.id, s.message FROM users u CROSS JOIN channels c
+             LEFT JOIN seen ON seen.user_id = u.id AND seen.channel = c.id
+             CROSS JOIN LATERAL (SELECT coalesce(seen.message, (
+                 SELECT max(m.id) FROM messages m WHERE m.channel = c.id AND m.sent <= u.created
+             ), 0) AS message) s
+             WHERE u.id = $1 AND c.kind <> 'voice' AND EXISTS (
+                 SELECT FROM messages m WHERE m.channel = c.id AND m.id > s.message AND m.author <> $1
+             )
+             ORDER BY c.position, c.id",
+        )
+        .bind(user.id.0)
+        .fetch_all(&self.0)
+        .await?;
+        if news.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (channels, seen): (Vec<i64>, Vec<i64>) = news.iter().copied().unzip();
+        let mut calls: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "SELECT m.channel, m.id, m.author, m.body
+             FROM unnest($2::bigint[], $3::bigint[]) AS n (channel, seen)
+             JOIN messages m ON m.channel = n.channel AND m.id > n.seen
+             WHERE m.author <> $1 AND position(lower($4) IN lower(m.body)) > 0
+             ORDER BY m.id DESC LIMIT $5",
+        )
+        .bind(user.id.0)
+        .bind(channels)
+        .bind(seen)
+        .bind(format!("@{}", user.name))
+        .bind(MOST_MISSED as i64)
+        .fetch_all(&self.0)
+        .await?;
+        calls.reverse();
+        let missed = |(channel, seen): (i64, i64)| Missed {
+            channel: ChannelId(channel),
+            seen: MessageId(seen),
+            calls: calls
+                .iter()
+                .filter(|(there, ..)| *there == channel)
+                .map(|(_, message, author, body)| Call {
+                    message: MessageId(*message),
+                    author: UserId(*author),
+                    body: body.clone(),
+                })
+                .collect(),
+        };
+        Ok(news.into_iter().map(missed).collect())
+    }
+
     /// The newest messages of a channel (of those before `before`), oldest first: up to
     /// [`HISTORY_PAGE`].
     pub async fn history(&self, channel: ChannelId, before: Option<MessageId>) -> Result<Page> {
