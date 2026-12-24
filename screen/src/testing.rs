@@ -1,8 +1,15 @@
 //! For tests: pictures to share, and what to compare them by.
 
-use crate::gpu::Gpu;
-use std::{thread, time::Duration};
-use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*};
+use crate::gpu::{Gpu, Texture};
+use std::thread;
+#[cfg(windows)]
+use {
+    std::time::Duration,
+    windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*},
+};
+
+#[cfg(target_os = "linux")]
+pub use crate::linux::testing::{finish, luma, texture};
 
 /// All that can do video. Machines that build this may have none.
 pub fn gpus() -> Vec<Gpu> {
@@ -13,8 +20,11 @@ pub fn gpus() -> Vec<Gpu> {
 
 /// Something like a page of text that scrolls, beside something that moves in colors.
 pub struct Scene {
+    #[cfg(windows)]
     gpu: Gpu,
-    pub texture: ID3D11Texture2D,
+    #[cfg(target_os = "linux")]
+    upload: crate::gpu::Upload,
+    pub texture: Texture,
     size: (u32, u32),
     pixels: Vec<[u8; 4]>,
     /// Other noise in each picture, which takes as many bits as there are.
@@ -23,9 +33,17 @@ pub struct Scene {
 
 impl Scene {
     pub fn new(gpu: &Gpu, size: (u32, u32)) -> Self {
+        #[cfg(target_os = "linux")]
+        let upload = crate::linux::testing::upload(gpu, size);
         Self {
+            #[cfg(windows)]
+            texture: texture(gpu, size),
+            #[cfg(windows)]
             gpu: gpu.clone(),
-            texture: gpu.texture(DXGI_FORMAT_B8G8R8A8_UNORM, size, None).unwrap(),
+            #[cfg(target_os = "linux")]
+            texture: Texture::new(upload.image().unwrap(), size),
+            #[cfg(target_os = "linux")]
+            upload,
             size,
             pixels: vec![[0; 4]; (size.0 * size.1) as usize],
             grain: false,
@@ -51,11 +69,16 @@ impl Scene {
                 });
             }
         });
+        #[cfg(windows)]
         unsafe {
             let pixels = self.pixels.as_ptr().cast();
             let context = &self.gpu.context;
             context.UpdateSubresource(&self.texture, 0, None, pixels, width * 4, 0);
         }
+        #[cfg(target_os = "linux")]
+        (self.upload)
+            .fill(self.pixels.as_flattened(), width as usize * 4)
+            .unwrap();
     }
 
     /// How bright each pixel is, as BT.601 has it, from 16 to 235.
@@ -103,7 +126,14 @@ fn add_grain(row: &mut [[u8; 4]], y: u32, time: u32) {
     }
 }
 
+/// Something to share, with nothing in it.
+#[cfg(windows)]
+pub fn texture(gpu: &Gpu, size: (u32, u32)) -> Texture {
+    gpu.texture(DXGI_FORMAT_B8G8R8A8_UNORM, size, None).unwrap()
+}
+
 /// The luma of a decoded picture.
+#[cfg(windows)]
 pub fn luma(gpu: &Gpu, texture: &ID3D11Texture2D, size: (u32, u32)) -> Vec<u8> {
     let (bytes, pitch) = gpu.read(texture).unwrap();
     let rows = bytes.chunks(pitch).take(size.1 as usize);
@@ -121,6 +151,7 @@ pub fn psnr(a: &[u8], b: &[u8]) -> f64 {
 }
 
 /// Waits until the GPU has done all it was told.
+#[cfg(windows)]
 pub fn finish(gpu: &Gpu) {
     let desc = D3D11_QUERY_DESC {
         Query: D3D11_QUERY_EVENT,

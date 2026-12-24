@@ -14,12 +14,14 @@ mod clocks;
 pub mod control;
 #[cfg(windows)]
 pub mod decoder;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod encoder;
 #[cfg(windows)]
 pub mod gpu;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod hevc;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 pub mod scale;
 #[cfg(windows)]
@@ -37,7 +39,10 @@ pub mod timer;
 #[cfg(windows)]
 pub mod watch;
 
-#[cfg(all(test, windows))]
+#[cfg(target_os = "linux")]
+use linux::{decoder, gpu};
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod testing;
 
 #[cfg(not(windows))]
@@ -48,10 +53,12 @@ pub use elsewhere::{capture, share, sound, sources, surface, watch};
 #[cfg(windows)]
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
-use std::time::Duration;
 #[cfg(windows)]
+use std::sync::OnceLock;
+use std::time::Duration;
+#[cfg(any(windows, target_os = "linux"))]
 use std::{
-    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Mutex, MutexGuard, PoisonError},
     thread,
 };
 #[cfg(windows)]
@@ -73,16 +80,16 @@ pub trait Network: Send + Sync + 'static {
 
 /// Locks what's only ever left in order. So when a thread crashes, those it shares something
 /// with, like the one for the network, don't.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn lock<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Does something if the thread crashes: without a word, one would wait for it forever.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct IfCrashed<F: Fn()>(F);
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 impl<F: Fn()> Drop for IfCrashed<F> {
     fn drop(&mut self) {
         if thread::panicking() {
@@ -92,7 +99,7 @@ impl<F: Fn()> Drop for IfCrashed<F> {
 }
 
 /// What's told then.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 const CRASHED: &str = "something unexpected went wrong";
 
 /// Lets any thread use Windows' components (COM).
@@ -103,7 +110,7 @@ fn start_com() -> Result<()> {
     started.clone().context("starting COM")
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 mod tests {
     use super::*;
     use std::sync::Arc;

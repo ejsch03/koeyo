@@ -18,6 +18,9 @@ use windows::{
 /// Who makes GPUs, as they call themselves.
 const NVIDIA: u32 = 0x10de;
 
+/// A picture in its memory.
+pub type Texture = ID3D11Texture2D;
+
 /// A GPU. Any thread may use it, though one at a time.
 #[derive(Clone, Debug)]
 pub struct Gpu {

@@ -1,14 +1,18 @@
-//! The video encoder: NVENC on NVIDIA's GPUs, and Media Foundation's on others. Both encode
-//! HEVC for the least delay, straight from a texture on the GPU.
+//! The video encoder: NVENC on NVIDIA's GPUs, and Media Foundation's on others. On Linux, it's
+//! VA-API's (`../linux/encoder`). All encode HEVC for the least delay, straight from a texture on
+//! the GPU.
 
+#[cfg(windows)]
 mod mf;
+#[cfg(windows)]
 mod nvenc;
-mod references;
+pub(crate) mod references;
 
-use crate::gpu::Gpu;
+#[cfg(target_os = "linux")]
+use crate::linux::encoder as va;
+use crate::gpu::{Gpu, Texture};
 use anyhow::Result;
 use std::time::Duration;
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
 /// What an encoder starts with.
 #[derive(Clone, Copy, Debug)]
@@ -82,7 +86,7 @@ pub fn references_kept(width: u32, height: u32) -> u32 {
 
 /// How many textures an encoder keeps ready to read again: as many as pictures come in, in turns
 /// (see `capture.rs`), and one more.
-const MOST_INPUTS: usize = 4;
+pub(crate) const MOST_INPUTS: usize = 4;
 
 /// What an encoder is for.
 #[derive(Clone)]
@@ -90,7 +94,7 @@ pub struct Source {
     /// The GPU it's on.
     pub gpu: Gpu,
     /// What it reads first (see [`Encoder::encode`]).
-    pub texture: ID3D11Texture2D,
+    pub texture: Texture,
     pub size: (u32, u32),
 }
 
@@ -99,16 +103,24 @@ unsafe impl Send for Source {}
 
 /// One encoding session of an HEVC stream.
 pub enum Encoder {
+    #[cfg(windows)]
     Nvenc(Box<nvenc::Encoder>),
+    #[cfg(windows)]
     Mf(Box<mf::Encoder>),
+    #[cfg(target_os = "linux")]
+    Va(Box<va::Encoder>),
 }
 
 /// Calls the same on whichever encoder it is.
 macro_rules! either {
     ($encoder:expr, $e:ident => $call:expr) => {
         match $encoder {
+            #[cfg(windows)]
             Encoder::Nvenc($e) => $call,
+            #[cfg(windows)]
             Encoder::Mf($e) => $call,
+            #[cfg(target_os = "linux")]
+            Encoder::Va($e) => $call,
         }
     };
 }
@@ -117,10 +129,13 @@ impl Encoder {
     /// Opens a session on the source's GPU. That may take long, and so may closing it: see
     /// [`Encoder::reuse`].
     pub fn new(source: &Source, cfg: &EncoderConfig) -> Result<Self> {
-        if source.gpu.is_nvidia {
-            return Ok(Self::Nvenc(Box::new(nvenc::Encoder::new(source, cfg)?)));
-        }
-        Ok(Self::Mf(Box::new(mf::Encoder::new(source, cfg)?)))
+        #[cfg(windows)]
+        return match source.gpu.is_nvidia {
+            true => Ok(Self::Nvenc(Box::new(nvenc::Encoder::new(source, cfg)?))),
+            false => Ok(Self::Mf(Box::new(mf::Encoder::new(source, cfg)?))),
+        };
+        #[cfg(target_os = "linux")]
+        Ok(Self::Va(Box::new(va::Encoder::new(source, cfg)?)))
     }
 
     /// How large pictures may be, in all.
@@ -142,9 +157,13 @@ impl Encoder {
     /// sent, before the picture is drawn into again (see `nvenc::Encoder::release`).
     pub fn release(&mut self) -> Result<()> {
         match self {
+            #[cfg(windows)]
             Self::Nvenc(e) => e.release(),
-            // (It reads a copy.)
+            // (These read a copy.)
+            #[cfg(windows)]
             Self::Mf(_) => Ok(()),
+            #[cfg(target_os = "linux")]
+            Self::Va(_) => Ok(()),
         }
     }
 
@@ -162,8 +181,12 @@ impl Encoder {
     /// had so many bits per pixel, with the same ones before it.
     pub fn is_good(&self, spent: f64) -> bool {
         match self {
+            #[cfg(windows)]
             Self::Nvenc(e) => e.is_good(),
+            #[cfg(windows)]
             Self::Mf(e) => e.is_good(spent),
+            #[cfg(target_os = "linux")]
+            Self::Va(e) => e.is_good(spent),
         }
     }
 
@@ -188,15 +211,15 @@ impl Encoder {
     /// Encodes what `texture` has now into `out`, as frame `id` (the id the viewer will know
     /// it by). Then [`Encoder::release`].
     ///
-    /// The texture is `B8G8R8A8`, and at least as large as the picture, which is in its top left
-    /// corner. The encoder keeps some that it read, until [`Encoder::rest`].
+    /// The texture is at least as large as the picture, which is in its top left corner. (On
+    /// Windows, it's `B8G8R8A8`.) The encoder keeps some that it read, until [`Encoder::rest`].
     ///
     /// Returns how many frames back it's predicted from (0 makes it a keyframe), see
     /// [`Header::depth`](koeyo_common::video::Header::depth), or `None` if the encoder
     /// produced no output.
     pub fn encode(
         &mut self,
-        texture: &ID3D11Texture2D,
+        texture: &Texture,
         out: &mut impl Out,
         id: u32,
     ) -> Result<Option<u8>> {

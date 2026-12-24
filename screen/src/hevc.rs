@@ -9,6 +9,9 @@ use anyhow::{Context as _, Result, bail, ensure};
 struct Bits {
     bytes: Vec<u8>,
     at: usize,
+    /// How many there were before each byte that was left out.
+    #[cfg(target_os = "linux")]
+    left_out: Vec<usize>,
 }
 
 impl Bits {
@@ -16,15 +19,24 @@ impl Bits {
     fn new(nal: &[u8], most: usize) -> Self {
         // Three zeros would look like the start of another, so there's a 3 among them.
         let (mut bytes, mut zeros) = (Vec::with_capacity(nal.len().min(most)), 0);
+        #[cfg(target_os = "linux")]
+        let mut left_out = Vec::new();
         for &byte in nal.iter().take(most) {
             if zeros >= 2 && byte == 3 {
                 zeros = 0;
+                #[cfg(target_os = "linux")]
+                left_out.push(bytes.len());
                 continue;
             }
             zeros = if byte == 0 { zeros + 1 } else { 0 };
             bytes.push(byte);
         }
-        Self { bytes, at: 0 }
+        Self {
+            bytes,
+            at: 0,
+            #[cfg(target_os = "linux")]
+            left_out,
+        }
     }
 
     fn bit(&mut self) -> Result<u32> {
@@ -557,29 +569,43 @@ impl<'a> Start<'a> {
             short_term_bits: 0,
             other_pictures: 0,
         };
-        if idr {
-            return Ok(Some(start));
+        if !idr {
+            start.read_order(b)?;
         }
-        start.poc_lsb = b.u(sps.log2_max_poc_lsb)?;
+        Ok(Some(start))
+    }
+
+    /// Its place in the order, and which pictures it refers to.
+    fn read_order(&mut self, b: &mut Bits) -> Result<()> {
+        let sps = self.sps;
+        self.poc_lsb = b.u(sps.log2_max_poc_lsb)?;
         let sets = &sps.short_term;
         if !b.flag()? {
             let before = b.at;
-            (start.short_term, start.other_pictures) = ShortTerm::read(b, sets, true)?;
-            start.short_term_bits = (b.at - before) as u16;
+            (self.short_term, self.other_pictures) = ShortTerm::read(b, sets, true)?;
+            self.short_term_bits = (b.at - before) as u16;
         } else {
             let set = match sets.len() {
                 0 => bail!("it refers to references that aren't there"),
                 count => b.u(usize::BITS - (count - 1).leading_zeros())?,
             };
             let set = sets.get(set as usize);
-            start.short_term = set.context("there are no such references")?.clone();
+            self.short_term = set.context("there are no such references")?.clone();
         }
         if let Some(sets) = &sps.long_term {
-            start.read_long_term(b, sets)?;
+            self.read_long_term(b, sets)?;
         }
-        let pictures = start.short_term.len() + start.long_term.len();
+        let pictures = self.short_term.len() + self.long_term.len();
         ensure!(pictures <= MOST_KEPT, "too many references");
-        Ok(Some(start))
+        Ok(())
+    }
+
+    /// How many pictures it's predicted from.
+    #[cfg(target_os = "linux")]
+    pub fn used(&self) -> usize {
+        let short = self.short_term.before.iter().chain(&self.short_term.after);
+        let long = self.long_term.iter().filter(|(_, _, used)| *used);
+        short.filter(|(_, used)| *used).count() + long.count()
     }
 
     fn read_long_term(&mut self, b: &mut Bits, sets: &[(u32, bool)]) -> Result<()> {
@@ -617,6 +643,219 @@ impl<'a> Start<'a> {
             self.long_term.push((poc, whole, used));
         }
         Ok(())
+    }
+}
+
+/// All that a slice's header tells. (Windows' decoders read that by themselves.)
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Slice {
+    /// It goes on with what the last one told.
+    pub dependent: bool,
+    /// The number of its first block.
+    pub address: u32,
+    /// 0 is predicted from up to two pictures (B), 1 from one (P), and 2 from none (I).
+    pub kind: u8,
+    pub temporal_mvp: bool,
+    pub sao_luma: bool,
+    pub sao_chroma: bool,
+    /// How many pictures it's predicted from: the lists' lengths, minus 1.
+    pub references_minus1: [u8; 2],
+    /// Which of the pictures that the picture is predicted from go where in the lists, if it's
+    /// not in their order.
+    pub changed: [Option<Vec<u8>>; 2],
+    pub mvd_l1_zero: bool,
+    pub cabac_init: bool,
+    pub collocated_from_l1: bool,
+    pub collocated: u8,
+    pub weights: Weights,
+    pub five_minus_merge_candidates: u8,
+    pub qp_delta: i8,
+    pub cb_qp_offset: i8,
+    pub cr_qp_offset: i8,
+    pub deblocking_disabled: bool,
+    pub beta_offset_div2: i8,
+    pub tc_offset_div2: i8,
+    pub loop_filter_across: bool,
+    pub entry_points: u16,
+    /// Where what comes after the header starts, from the unit's start, not counting the bytes
+    /// that were only there to break up zeros. And how many of those there were.
+    pub data_at: u32,
+    pub left_out: u16,
+}
+
+/// How much the pictures that a slice is predicted from count.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Weights {
+    pub log2_denominator: u8,
+    pub chroma_log2_denominator_delta: i8,
+    /// For each list: the brightness' weights and offsets, and the colors'.
+    pub luma: [[(i8, i8); 15]; 2],
+    pub chroma: [[[(i8, i8); 2]; 15]; 2],
+}
+
+#[cfg(target_os = "linux")]
+impl Slice {
+    /// Reads one of the picture that `start` is about, after `last`.
+    pub fn read(unit: &[u8], start: &Start, last: Option<&Self>) -> Result<Self> {
+        let (sps, pps) = (start.sps, start.pps);
+        let kind = kind(unit);
+        let b = &mut Bits::new(&unit[2..], 1 << 14);
+        let is_first = b.flag()?;
+        if nal::IRAP.contains(&kind) {
+            b.skip(1);
+        }
+        b.ue(63)?;
+        let dependent = !is_first && pps.dependent_slices && b.flag()?;
+        let mut address = 0;
+        if !is_first {
+            let block = 8 << sps.log2_min_cb_minus3 << sps.log2_diff_max_min_cb;
+            let (width, height) = sps.coded;
+            let blocks = width.div_ceil(block) * height.div_ceil(block);
+            address = b.u(blocks.next_power_of_two().ilog2())?;
+            ensure!(address < blocks, "it's beyond the picture");
+        }
+        let mut slice = match dependent {
+            true => last.context("it goes on with nothing")?.clone(),
+            false => Self::default(),
+        };
+        (slice.dependent, slice.address) = (dependent, address);
+        if !dependent {
+            slice.read_independent(b, start)?;
+        }
+        if pps.tiles.is_some() || pps.entropy_coding_sync {
+            let count = b.ue(1 << 14)?;
+            if count > 0 {
+                let bits = b.ue(31)? + 1;
+                b.skip((count * bits) as usize);
+            }
+            slice.entry_points = count as u16;
+        }
+        if pps.slice_header_extension {
+            let bytes = b.ue(256)?;
+            b.skip(bytes as usize * 8);
+        }
+        ensure!(b.flag()?, "it doesn't end where it should");
+        let bytes = b.at.div_ceil(8);
+        ensure!(bytes < b.bytes.len(), "there's nothing after it");
+        slice.data_at = bytes as u32 + 2;
+        slice.left_out = b.left_out.iter().filter(|at| **at < bytes).count() as u16;
+        Ok(slice)
+    }
+
+    fn read_independent(&mut self, b: &mut Bits, start: &Start) -> Result<()> {
+        let (sps, pps) = (start.sps, start.pps);
+        b.skip(pps.extra_slice_header_bits.into());
+        self.kind = b.ue(2)? as u8;
+        if pps.output_flag_present {
+            b.skip(1);
+        }
+        if !start.idr {
+            // (All slices of a picture tell the same.)
+            let mut same = start.clone();
+            same.long_term.clear();
+            same.read_order(b)?;
+            self.temporal_mvp = sps.temporal_mvp && b.flag()?;
+        }
+        if sps.sao {
+            (self.sao_luma, self.sao_chroma) = (b.flag()?, b.flag()?);
+        }
+        if self.kind < 2 {
+            self.read_prediction(b, start)?;
+        }
+        self.qp_delta = b.se(51)? as i8;
+        if pps.slice_chroma_qp_offsets {
+            (self.cb_qp_offset, self.cr_qp_offset) = (b.se(12)? as i8, b.se(12)? as i8);
+        }
+        self.deblocking_disabled = pps.deblocking_disabled;
+        (self.beta_offset_div2, self.tc_offset_div2) = (pps.beta_offset_div2, pps.tc_offset_div2);
+        if pps.deblocking_override && b.flag()? {
+            self.deblocking_disabled = b.flag()?;
+            if !self.deblocking_disabled {
+                (self.beta_offset_div2, self.tc_offset_div2) = (b.se(6)? as i8, b.se(6)? as i8);
+            }
+        }
+        self.loop_filter_across = pps.loop_filter_across_slices;
+        let filters = self.sao_luma || self.sao_chroma || !self.deblocking_disabled;
+        if self.loop_filter_across && filters {
+            self.loop_filter_across = b.flag()?;
+        }
+        Ok(())
+    }
+
+    fn read_prediction(&mut self, b: &mut Bits, start: &Start) -> Result<()> {
+        let pps = start.pps;
+        let is_b = self.kind == 0;
+        self.references_minus1 = pps.ref_idx_default_minus1;
+        if b.flag()? {
+            self.references_minus1[0] = b.ue(14)? as u8;
+            if is_b {
+                self.references_minus1[1] = b.ue(14)? as u8;
+            }
+        }
+        let used = start.used();
+        ensure!(used > 0, "it's predicted from nothing");
+        if pps.lists_modification && used > 1 {
+            let bits = (used as u32).next_power_of_two().ilog2();
+            for list in 0..if is_b { 2 } else { 1 } {
+                if b.flag()? {
+                    let count = self.references_minus1[list] + 1;
+                    let entries = (0..count).map(|_| Ok(b.u(bits)? as u8));
+                    self.changed[list] = Some(entries.collect::<Result<_>>()?);
+                }
+            }
+        }
+        self.mvd_l1_zero = is_b && b.flag()?;
+        self.cabac_init = pps.cabac_init_present && b.flag()?;
+        if self.temporal_mvp {
+            self.collocated_from_l1 = is_b && !b.flag()?;
+            let list = usize::from(self.collocated_from_l1);
+            if self.references_minus1[list] > 0 {
+                self.collocated = b.ue(self.references_minus1[list].into())? as u8;
+            }
+        }
+        if (pps.weighted_pred && !is_b) || (pps.weighted_bipred && is_b) {
+            self.weights = Weights::read(b, self.references_minus1, is_b)?;
+        }
+        self.five_minus_merge_candidates = b.ue(4)? as u8;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Weights {
+    fn read(b: &mut Bits, references_minus1: [u8; 2], is_b: bool) -> Result<Self> {
+        let mut weights = Self {
+            log2_denominator: b.ue(7)? as u8,
+            ..Self::default()
+        };
+        weights.chroma_log2_denominator_delta = b.se(7)? as i8;
+        let of_colors = i32::from(weights.log2_denominator)
+            + i32::from(weights.chroma_log2_denominator_delta);
+        ensure!((0..8).contains(&of_colors), "a weight makes no sense");
+        for list in 0..if is_b { 2 } else { 1 } {
+            // (15 at most, as its length was read.)
+            let count = usize::from(references_minus1[list]) + 1;
+            let mut flags = || (0..count).map(|_| b.flag()).collect::<Result<Vec<_>>>();
+            let (luma, chroma) = (flags()?, flags()?);
+            for i in 0..count {
+                if luma[i] {
+                    weights.luma[list][i] = (b.se(128)? as i8, b.se(128)? as i8);
+                }
+                if chroma[i] {
+                    for color in 0..2 {
+                        let weight = b.se(128)?;
+                        let offset = b.se(512)?;
+                        // (7.4.7.3 of the standard.)
+                        let all = (1 << of_colors) + weight;
+                        let offset = (128 + offset - ((128 * all) >> of_colors)).clamp(-128, 127);
+                        weights.chroma[list][i][color] = (weight as i8, offset as i8);
+                    }
+                }
+            }
+        }
+        Ok(weights)
     }
 }
 
@@ -754,7 +993,13 @@ mod tests {
             let mut unit = vec![kind << 1, 1];
             unit.extend((0..40).map(|_| byte() & byte()));
             let _ = sets.take(&unit);
-            let _ = Start::read(&unit, &sets);
+            let start = Start::read(&unit, &sets);
+            #[cfg(target_os = "linux")]
+            if let Ok(Some(start)) = start {
+                let _ = Slice::read(&unit, &start, None);
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = start;
         }
     }
 }

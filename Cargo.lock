@@ -3592,9 +3592,16 @@ dependencies = [
  "anyhow",
  "bytes",
  "koeyo-common",
+ "libloading",
+ "pulseaudio",
  "tracing",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "x11rb",
+ "zbus",
 ]
 
 [[package]]

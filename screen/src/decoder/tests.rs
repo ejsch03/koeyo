@@ -3,7 +3,7 @@ use crate::{
     encoder::{Encoder, EncoderConfig, LEAST_SIZE, Source},
     testing::{self, Scene},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Every GPU that encodes, with every one that decodes: a moving scene comes out as it went in,
 /// and it goes on after pictures got lost.
