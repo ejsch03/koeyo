@@ -4,7 +4,7 @@ use crate::kinds::sources::Thumbnail;
 use anyhow::{Context as _, Result};
 use windows::{
     Win32::{
-        Foundation::HMODULE,
+        Foundation::{HMODULE, LUID},
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0},
             Direct3D11::*,
@@ -26,6 +26,8 @@ pub struct Gpu {
     pub is_nvidia: bool,
     /// What it's called.
     pub name: String,
+    /// What Windows knows it by.
+    id: LUID,
 }
 
 impl Gpu {
@@ -34,17 +36,22 @@ impl Gpu {
         Self::on(None)
     }
 
-    /// The one that a monitor is connected to.
-    pub fn of_monitor(monitor: HMONITOR) -> Result<Self> {
-        for gpu in adapters()? {
-            let mut outputs = 0..;
-            while let Some(Ok(output)) = outputs.next().map(|i| unsafe { gpu.EnumOutputs(i) }) {
-                if unsafe { output.GetDesc()? }.Monitor == monitor {
-                    return Self::on(Some(&gpu));
-                }
-            }
+    /// The one that a monitor is connected to: `open`, if that's the one. (Opening one takes a
+    /// tenth of a second, as that loads its driver.)
+    pub fn of_monitor(monitor: HMONITOR, open: Option<Self>) -> Result<Self> {
+        let Some(adapter) = adapter_of(monitor)? else {
+            return Self::new();
+        };
+        let id = unsafe { adapter.GetDesc1()? }.AdapterLuid;
+        match open {
+            Some(open) if open.id == id && open.works() => Ok(open),
+            _ => Self::on(Some(&adapter)),
         }
-        Self::new()
+    }
+
+    /// Whether it can still be used. It can't once its driver was updated, say.
+    fn works(&self) -> bool {
+        unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
     }
 
     /// All there are.
@@ -94,6 +101,7 @@ impl Gpu {
             context,
             is_nvidia: desc.VendorId == NVIDIA,
             name: name.trim_end_matches('\0').into(),
+            id: desc.AdapterLuid,
         })
     }
 
@@ -163,6 +171,19 @@ impl Gpu {
 unsafe impl Send for Gpu {}
 unsafe impl Sync for Gpu {}
 
+/// What a monitor is connected to, if that's known.
+fn adapter_of(monitor: HMONITOR) -> Result<Option<IDXGIAdapter1>> {
+    for adapter in adapters()? {
+        let mut outputs = 0..;
+        while let Some(Ok(output)) = outputs.next().map(|i| unsafe { adapter.EnumOutputs(i) }) {
+            if unsafe { output.GetDesc()? }.Monitor == monitor {
+                return Ok(Some(adapter));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn adapters() -> Result<Vec<IDXGIAdapter1>> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
     Ok((0..)
@@ -190,5 +211,28 @@ pub fn texture_desc(
         BindFlags: bind,
         CPUAccessFlags: 0,
         MiscFlags: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint},
+    };
+
+    #[test]
+    fn one_that_is_open_is_used_again_if_it_is_the_right_one() {
+        let monitor = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+        if adapter_of(monitor).unwrap().is_none() {
+            return; // no screen
+        }
+        let gpu = Gpu::of_monitor(monitor, None).unwrap();
+        for open in [gpu.clone()].into_iter().chain(Gpu::all().unwrap()) {
+            let used = Gpu::of_monitor(monitor, Some(open.clone())).unwrap();
+            assert_eq!(used.id, gpu.id);
+            assert_eq!(used.device == open.device, open.id == gpu.id);
+        }
     }
 }

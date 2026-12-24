@@ -22,6 +22,64 @@ fn pictures_fit_in() {
 }
 
 #[test]
+fn what_is_behind_another_window_is_not_seen() {
+    // (Beyond all screens, and without a button in the taskbar.)
+    let window = |x, y, width, height| unsafe {
+        let style = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let (class, x, y) = (w!("STATIC"), x - 20_000, y - 20_000);
+        CreateWindowExW(
+            style, class, None, WS_POPUP, x, y, width, height, None, None, None, None,
+        )
+        .unwrap()
+    };
+    let show = |window, how| unsafe {
+        let _ = ShowWindow(window, how);
+    };
+    let app = window(0, 0, 400, 300);
+    let surface = Surface::new(app).unwrap();
+    surface.place(area(50, 50, 200, 100), area(50, 50, 200, 100));
+    assert!(!surface.is_seen(), "the app's window is hidden");
+    show(app, SW_SHOWNOACTIVATE);
+    assert!(surface.is_seen());
+    surface.hide();
+    assert!(!surface.is_seen());
+    surface.place(area(50, 50, 200, 100), area(50, 50, 200, 100));
+    assert!(surface.is_seen());
+
+    // It's behind another that's just as large.
+    let other = window(50, 50, 200, 100);
+    assert!(!seen::is_behind(surface.window, other), "that's hidden");
+    show(other, SW_SHOWNOACTIVATE);
+    assert!(seen::is_behind(surface.window, other));
+    // Not all of it is.
+    surface.place(area(49, 50, 200, 100), area(49, 50, 200, 100));
+    assert!(!seen::is_behind(surface.window, other));
+    surface.place(area(60, 60, 100, 50), area(60, 60, 100, 50));
+    assert!(seen::is_behind(surface.window, other));
+    // The other one may be see-through, or below.
+    let style = |style: WINDOW_EX_STYLE| unsafe {
+        SetWindowLongPtrW(other, GWL_EXSTYLE, style.0 as isize);
+    };
+    style(WS_EX_TOOLWINDOW | WS_EX_LAYERED);
+    assert!(!seen::is_behind(surface.window, other));
+    style(WS_EX_TOOLWINDOW);
+    assert!(seen::is_behind(surface.window, other));
+    let only_order = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+    unsafe { SetWindowPos(other, Some(app), 0, 0, 0, 0, only_order) }.unwrap();
+    assert!(!seen::is_behind(surface.window, other));
+    assert!(!seen::is_behind(surface.window, app), "it's in that one");
+
+    show(app, SW_SHOWMINNOACTIVE);
+    assert!(!surface.is_seen(), "it's minimized");
+    show(app, SW_SHOWNOACTIVATE);
+    assert!(surface.is_seen());
+    drop(surface);
+    for window in [app, other] {
+        unsafe { DestroyWindow(window) }.unwrap();
+    }
+}
+
+#[test]
 fn a_small_picture_tells_what_shows() {
     for gpu in crate::testing::gpus() {
         // Never shown.

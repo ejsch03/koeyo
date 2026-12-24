@@ -7,6 +7,7 @@ use crate::{
     scale::{Scaled, Scaler, readable},
 };
 use anyhow::{Context as _, Result};
+use std::sync::Arc;
 use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM};
 
 /// There's nothing to encode.
@@ -33,14 +34,14 @@ struct Content {
 }
 
 enum Pixels {
-    /// What Windows captured.
-    Captured(Frame),
+    /// What Windows captured. Nothing else is drawn there until all let go of it.
+    Captured(Arc<Frame>),
     /// A copy of that with a black border, as it's too small.
     Bordered(ID3D11Texture2D),
 }
 
 impl Content {
-    const fn texture(&self) -> &ID3D11Texture2D {
+    fn texture(&self) -> &ID3D11Texture2D {
         match &self.pixels {
             Pixels::Captured(frame) => &frame.texture,
             Pixels::Bordered(texture) => texture,
@@ -55,6 +56,14 @@ impl Picture {
             content: None,
             scaler: None,
         }
+    }
+
+    /// One that's there already.
+    #[cfg(test)]
+    pub fn of(gpu: &Gpu, texture: ID3D11Texture2D, size: (u32, u32)) -> Self {
+        let mut picture = Self::new(gpu);
+        picture.take(Frame::of(texture, size)).unwrap();
+        picture
     }
 
     /// Its size, once there's one.
@@ -72,7 +81,7 @@ impl Picture {
         let captured = frame.size;
         let size = picture_size(captured.0, captured.1);
         let pixels = match size.0 <= captured.0 && size.1 <= captured.1 {
-            true => Pixels::Captured(frame),
+            true => Pixels::Captured(Arc::new(frame)),
             false => {
                 let last = self.content.take().filter(|last| last.captured == captured);
                 let bordered = match last.map(|last| last.pixels) {
@@ -130,7 +139,19 @@ impl Picture {
         let picture = readable(&self.gpu, self.content()?.texture())?;
         let scaler = self.scaler.as_ref().context(NOTHING)?;
         scaler.scale(&picture, copy);
+        // Windows waits for what the GPU was told to read before it draws the next picture there,
+        // but the GPU isn't told by itself until something needs the copy, maybe too late.
+        unsafe { self.gpu.context.Flush() };
         Ok(())
+    }
+
+    /// What Windows captured: while someone has it, the picture stays as it is, whatever comes
+    /// next. `None` if the next one goes to the same place.
+    pub fn frame(&self) -> Option<Arc<Frame>> {
+        match &self.content.as_ref()?.pixels {
+            Pixels::Captured(frame) => Some(frame.clone()),
+            Pixels::Bordered(_) => None,
+        }
     }
 
     /// Where the picture is, or a copy of it. That's another texture for each picture.

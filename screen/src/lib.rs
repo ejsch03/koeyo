@@ -9,6 +9,8 @@ mod kinds;
 #[cfg(windows)]
 pub mod capture;
 #[cfg(windows)]
+mod clocks;
+#[cfg(windows)]
 pub mod control;
 #[cfg(windows)]
 pub mod decoder;

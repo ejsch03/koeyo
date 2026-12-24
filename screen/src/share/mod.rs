@@ -13,8 +13,10 @@ pub use crate::kinds::share::{Event, Settings, Stats};
 use crate::{
     CRASHED, IfCrashed, Network,
     capture::{Capture, Waker, can_hide_pointer},
+    clocks::{Clocks, Work},
     control::act::{self, Controlled, Terms},
     encoder::EncoderConfig,
+    gpu::Gpu,
     lock,
     timer::{Awake, FineTimer},
 };
@@ -51,6 +53,10 @@ const EVERY: Duration = Duration::from_millis(1);
 
 /// In game mode, every picture that the screen shows is sent, up to this many a second.
 const GAME_FPS: u32 = 240;
+
+/// The GPU is open for so long before someone watches, or after: opening it takes longer than all
+/// else that there is to do until they see something. (But it takes much memory.)
+const OPEN: Duration = Duration::from_secs(30);
 
 /// What fails is tried again, unless it just was: the GPU may have been reset.
 const RETRY_AFTER: Duration = Duration::from_secs(5);
@@ -238,35 +244,40 @@ impl Sharer {
         let tell = self.tell.clone();
         let _guard = IfCrashed(move || tell(Event::Ended(Some(CRASHED.into()))));
         let mut failed: Option<Instant> = None;
+        let (mut gpu, mut used) = (self.settings().target.gpu(None).ok(), Instant::now());
         while !self.is_over() {
             let settings = self.settings();
             if !settings.target.exists() {
                 return (self.tell)(Event::Ended(None));
             }
             if self.audience.len() == 0 {
+                gpu.take_if(|_| used.elapsed() > OPEN);
                 self.audience.waker().wait(IDLE);
                 continue;
             }
-            match self.stream(settings) {
+            match self.stream(settings, &mut gpu) {
                 Ok(Stop::ForNow) => {}
                 Ok(Stop::Closed) => return (self.tell)(Event::Ended(None)),
                 Err(e) if failed.is_none_or(|last| last.elapsed() > RETRY_AFTER) => {
                     tracing::warn!("sharing failed, and is tried again: {e:#}");
                     failed = Some(Instant::now());
+                    gpu = None;
                 }
                 Err(e) => {
                     tracing::error!("sharing failed: {e:#}");
                     return (self.tell)(Event::Ended(Some(format!("{e:#}"))));
                 }
             }
+            used = Instant::now();
         }
     }
 
-    /// Captures and sends, as long as someone watches.
-    fn stream(&self, settings: Settings) -> Result<Stop> {
+    /// Captures and sends, as long as someone watches. `open` is the GPU that's used, or was last.
+    fn stream(&self, settings: Settings, open: &mut Option<Gpu>) -> Result<Stop> {
         let _timer = FineTimer::start();
         let _awake = Awake::start();
-        let gpu = settings.target.gpu().context("can't use the GPU")?;
+        let gpu = settings.target.gpu(open.take());
+        let gpu = open.insert(gpu.context("can't use the GPU")?).clone();
         let refresh = settings.target.refresh_rate();
         let fps = match settings.game {
             true => rhythm(refresh.unwrap_or(GAME_FPS).min(GAME_FPS), refresh),
@@ -287,6 +298,7 @@ impl Sharer {
             self.audience.clone(),
             self.wire.clone(),
         );
+        let mut clocks = Clocks::new(&gpu);
         tracing::info!(gpu = gpu.name, fps, game = settings.game, "sharing");
         let mut told = Instant::now();
         loop {
@@ -298,7 +310,7 @@ impl Sharer {
                 // (Windows being resized may be as small as that.)
                 if frame.size.0 >= 2 && frame.size.1 >= 2 {
                     if !picture.fits(frame.size) {
-                        renditions.release();
+                        renditions.release()?;
                     }
                     let now = Instant::now();
                     renditions.captured(now.checked_sub(frame.age).unwrap_or(now));
@@ -317,7 +329,9 @@ impl Sharer {
             };
             if told.elapsed() >= CLOCK {
                 let size = picture.size().unwrap_or_default();
-                self.tell_how_it_goes(&mut renditions, size, told.elapsed());
+                let since = told.elapsed();
+                let work = self.tell_how_it_goes(&mut renditions, size, since);
+                clocks.follow(work, since);
                 told = Instant::now();
             }
             let next = due.map_or(told + CLOCK, |due| due.min(told + CLOCK));
@@ -325,8 +339,13 @@ impl Sharer {
         }
     }
 
-    /// Tells viewers how late pictures are, and this client how it goes.
-    fn tell_how_it_goes(&self, renditions: &mut Renditions, size: (u32, u32), since: Duration) {
+    /// Tells viewers how late pictures are, and this client how it goes. Returns what was encoded.
+    fn tell_how_it_goes(
+        &self,
+        renditions: &mut Renditions,
+        size: (u32, u32),
+        since: Duration,
+    ) -> Work {
         let (best, all) = renditions.take_tally();
         let took = all.took.checked_div(all.new).unwrap_or_default();
         let us = |time: Duration| u32::try_from(time.as_micros()).unwrap_or(u32::MAX);
@@ -345,6 +364,7 @@ impl Sharer {
             bitrate: (all.bytes as f64 * 8.0 / secs) as u32,
             took,
         }));
+        all.work
     }
 }
 

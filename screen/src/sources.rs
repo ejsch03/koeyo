@@ -3,6 +3,7 @@
 pub use crate::kinds::sources::{Source, Thumbnail};
 use crate::{
     capture::{Capture, Target, Waker},
+    gpu::Gpu,
     scale::{Scaled, Scaler, readable},
     start_com,
     surface::Area,
@@ -103,13 +104,8 @@ fn describe(window: HWND) -> Option<Source> {
         if !IsWindowVisible(window).as_bool() || IsIconic(window).as_bool() || helper {
             return None;
         }
-        // On another desktop, or kept ready by Windows.
-        let mut cloaked = 0u32;
-        let to = (&raw mut cloaked).cast();
-        let size = size_of::<u32>() as u32;
-        let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, to, size);
         let area = frame(window)?;
-        if cloaked != 0 || area.width < 64 || area.height < 64 {
+        if is_cloaked(window) || area.width < 64 || area.height < 64 {
             return None;
         }
         let mut process = 0;
@@ -163,8 +159,17 @@ impl Target {
     }
 }
 
+/// Whether a window is on another desktop, or kept ready by Windows.
+pub(crate) fn is_cloaked(window: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let to = (&raw mut cloaked).cast();
+    let len = size_of::<u32>() as u32;
+    let _ = unsafe { DwmGetWindowAttribute(window, DWMWA_CLOAKED, to, len) };
+    cloaked != 0
+}
+
 /// Where a window is, without its shadow.
-fn frame(window: HWND) -> Option<Area> {
+pub(crate) fn frame(window: HWND) -> Option<Area> {
     let mut area = RECT::default();
     let to = (&raw mut area).cast();
     let len = size_of::<RECT>() as u32;
@@ -208,8 +213,9 @@ pub fn thumbnails(
     most: (u32, u32),
     mut each: impl FnMut(Target, Option<Thumbnail>) -> bool,
 ) {
+    let mut gpu = None;
     for &target in targets {
-        let thumbnail = thumbnail(target, most);
+        let thumbnail = thumbnail(target, most, &mut gpu);
         if let Err(e) = &thumbnail {
             tracing::debug!(?target, "no small picture: {e:#}");
         }
@@ -219,11 +225,13 @@ pub fn thumbnails(
     }
 }
 
-fn thumbnail(target: Target, most: (u32, u32)) -> Result<Thumbnail> {
+/// `open` is the GPU that the last one was taken with.
+fn thumbnail(target: Target, most: (u32, u32), open: &mut Option<Gpu>) -> Result<Thumbnail> {
     start_com()?;
-    let gpu = target.gpu()?;
+    let gpu = target.gpu(open.take())?;
+    let gpu = open.insert(gpu);
     let waker = Waker::new()?;
-    let mut capture = Capture::new(target, &gpu, Duration::from_millis(16), &waker)?;
+    let mut capture = Capture::new(target, gpu, Duration::from_millis(16), &waker)?;
     let deadline = Instant::now() + PATIENCE;
     let frame = loop {
         if let Some(frame) = capture.take()? {
@@ -246,7 +254,7 @@ fn thumbnail(target: Target, most: (u32, u32)) -> Result<Thumbnail> {
         side(fit.width, frame.size.0),
         side(fit.height, frame.size.1),
     );
-    let copy = Scaled::new(&gpu, frame.size, size)?;
-    Scaler::new(&gpu)?.scale(&readable(&gpu, &frame.texture)?, &copy);
+    let copy = Scaled::new(gpu, frame.size, size)?;
+    Scaler::new(gpu)?.scale(&readable(gpu, &frame.texture)?, &copy);
     gpu.thumbnail(copy.texture(), size)
 }

@@ -1,7 +1,12 @@
 //! Small programs for the GPU.
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use std::{ffi::c_void, ptr::null, slice};
+use std::{
+    ffi::{CStr, c_void},
+    ptr::null,
+    slice,
+    sync::OnceLock,
+};
 use windows::{
     Win32::{
         Graphics::{Direct3D::ID3DBlob, Direct3D11::*},
@@ -9,6 +14,42 @@ use windows::{
     },
     core::{HRESULT, PCSTR, s, w},
 };
+
+/// What a [`Program`] is made from: a text, with the names of its functions for vertices and for
+/// pixels.
+pub struct Source {
+    text: &'static str,
+    functions: [&'static CStr; 2],
+    /// It's compiled once: that takes 30 ms for the longest one, and the GPU makes a program of it
+    /// in no time.
+    code: OnceLock<Result<[Vec<u8>; 2], String>>,
+}
+
+impl Source {
+    pub const fn new(text: &'static str, functions: [&'static CStr; 2]) -> Self {
+        Self {
+            text,
+            functions,
+            code: OnceLock::new(),
+        }
+    }
+
+    /// What the GPU takes. Whoever asks first compiles it, and others wait for that.
+    pub fn code(&self) -> Result<&[Vec<u8>; 2]> {
+        let [vertices, pixels] = self.functions;
+        let compile = |function: &CStr, kind| {
+            let code = compile(self.text, PCSTR(function.as_ptr().cast()), kind);
+            code.map_err(|e| format!("{e:#}"))
+        };
+        let code = self.code.get_or_init(|| {
+            Ok([
+                compile(vertices, s!("vs_5_0"))?,
+                compile(pixels, s!("ps_5_0"))?,
+            ])
+        });
+        code.as_ref().map_err(|e| anyhow!("{e}"))
+    }
+}
 
 /// What draws something: a triangle that covers everything, and what's in it.
 pub struct Program {
@@ -19,14 +60,9 @@ pub struct Program {
 }
 
 impl Program {
-    /// Of a source text, with the names of its two functions, and told a `T`.
-    pub fn new<T>(
-        device: &ID3D11Device,
-        source: &str,
-        [vertices, pixels]: [PCSTR; 2],
-    ) -> Result<Self> {
-        let vertex_code = compile(source, vertices, s!("vs_5_0"))?;
-        let pixel_code = compile(source, pixels, s!("ps_5_0"))?;
+    /// One that's told a `T`.
+    pub fn new<T>(device: &ID3D11Device, source: &Source) -> Result<Self> {
+        let [vertex_code, pixel_code] = source.code()?;
         let (mut vertices, mut pixels, mut settings) = (None, None, None);
         let desc = D3D11_BUFFER_DESC {
             ByteWidth: size_of::<T>() as u32,
@@ -35,8 +71,8 @@ impl Program {
             ..Default::default()
         };
         unsafe {
-            device.CreateVertexShader(bytes(&vertex_code), None, Some(&mut vertices))?;
-            device.CreatePixelShader(bytes(&pixel_code), None, Some(&mut pixels))?;
+            device.CreateVertexShader(vertex_code, None, Some(&mut vertices))?;
+            device.CreatePixelShader(pixel_code, None, Some(&mut pixels))?;
             device.CreateBuffer(&desc, None, Some(&mut settings))?;
         }
         Ok(Self {
@@ -108,7 +144,7 @@ type Compile = unsafe extern "system" fn(
 ) -> HRESULT;
 
 /// Compiles a shader, with the compiler that comes with Windows.
-fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
+fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
     let (mut code, mut errors) = (None, None);
     // SAFETY: the library is never unloaded, and the type is the function's.
     let status = unsafe {
@@ -132,7 +168,7 @@ fn compile(source: &str, entry: PCSTR, target: PCSTR) -> Result<ID3DBlob> {
         )
     };
     match (status.is_ok(), code) {
-        (true, Some(code)) => Ok(code),
+        (true, Some(code)) => Ok(bytes(&code).to_vec()),
         _ => {
             let errors = errors.map(|errors| String::from_utf8_lossy(bytes(&errors)).into_owned());
             bail!(

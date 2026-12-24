@@ -37,7 +37,7 @@ sonora-agc2 = "0.3.0"
 sonora-simd = "0.3.0"
 # Code in its colors, by the grammars that `bat` has.
 syntect = { version = "5.3.0", default-features = false, features = ["dump-load", "parsing", "regex-fancy"] }
-thiserror = "2.0.21"
+thiserror = "2.0.24"
 tokio = { workspace = true }
 toml = "0.9.12"
 tracing = { workspace = true }

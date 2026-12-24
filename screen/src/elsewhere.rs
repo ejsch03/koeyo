@@ -57,6 +57,10 @@ pub mod surface {
             match self.0 {}
         }
 
+        pub fn is_seen(&self) -> bool {
+            match self.0 {}
+        }
+
         pub fn canvas(&self) -> Canvas {
             match self.0 {}
         }

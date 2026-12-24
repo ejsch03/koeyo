@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     Network,
+    clocks::Work,
     encoder::{Encoder, Out},
     lock,
 };
@@ -22,6 +23,7 @@ use koeyo_common::{
 use std::{
     cell::Cell,
     mem,
+    ops::AddAssign,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU8, AtomicUsize, Ordering},
@@ -178,6 +180,18 @@ pub struct Tally {
     /// there were.
     pub took: Duration,
     pub new: u32,
+    /// What the encoder did.
+    pub work: Work,
+}
+
+impl AddAssign for Tally {
+    fn add_assign(&mut self, other: Self) {
+        self.pictures += other.pictures;
+        self.bytes += other.bytes;
+        self.took += other.took;
+        self.new += other.new;
+        self.work += other.work;
+    }
 }
 
 /// The stream of one rendition.

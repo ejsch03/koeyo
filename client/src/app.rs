@@ -238,6 +238,14 @@ fn with_app(act: impl FnOnce(&mut App)) {
     }
 }
 
+/// The picture of what's watched may be out of sight now, or back: see
+/// [`Stage::mind_who_looks`].
+fn mind_who_looks() {
+    Timer::single_shot(Duration::ZERO, || {
+        with_app(|app| app.stage.mind_who_looks())
+    });
+}
+
 /// What has a hint about it has this too, while it's hovered. The hint goes away with it.
 struct Hint {
     window: Weak<AppWindow>,
@@ -380,7 +388,9 @@ pub fn start(
                         hide_minimized(&window);
                     }
                 });
+                mind_who_looks();
             }
+            WindowEvent::Focused(true) => mind_who_looks(),
             WindowEvent::RedrawRequested => tray::drawing(),
             // Text takes these and tells nobody. (Once the window itself knows where that was.)
             WindowEvent::MouseInput {
@@ -584,7 +594,10 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
         app.update_stage();
     });
     let on = app.clone();
-    window.on_stream_moved(move || on.borrow().stage.place());
+    window.on_stream_moved(move || {
+        on.borrow().stage.place();
+        mind_who_looks();
+    });
     let on = app.clone();
     window.on_toggle_full(move || on.borrow().stage.toggle_full());
     let on = app.clone();

@@ -6,6 +6,7 @@ mod reception;
 pub use crate::kinds::watch::{Event, Stats};
 use crate::{
     CRASHED, IfCrashed, Network,
+    clocks::{Clocks, Work},
     control::take::Controller,
     decoder::Decoder,
     gpu::Gpu,
@@ -21,6 +22,7 @@ use koeyo_common::{
 };
 use reception::Reception;
 use std::{
+    iter,
     sync::{
         Arc,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -168,6 +170,8 @@ struct Tally {
     pictures: u32,
     /// How long they took from their first packet to being shown, in all.
     took: Duration,
+    /// How many pixels they had, in all.
+    pixels: u64,
 }
 
 impl Default for Tally {
@@ -176,6 +180,7 @@ impl Default for Tally {
             since: Instant::now(),
             pictures: 0,
             took: Duration::ZERO,
+            pixels: 0,
         }
     }
 }
@@ -184,20 +189,25 @@ impl Default for Tally {
 struct Screen {
     decoder: Decoder,
     painter: Painter,
+    clocks: Clocks,
 }
 
 impl Screen {
     fn new(canvas: &Canvas) -> Result<Self> {
+        // That's done by the time that the GPU is open.
+        let _ = thread::Builder::new().spawn(Painter::prepare);
         let first = canvas.gpu()?;
         let mut why = None;
-        // One that the window isn't on will do, if that can't decode.
-        for gpu in [first].into_iter().chain(Gpu::all()?) {
+        // One that the window isn't on will do, if that can't decode. (They're only opened then.)
+        let others = iter::once_with(Gpu::all).flatten().flatten();
+        for gpu in [first].into_iter().chain(others) {
             match Decoder::new(&gpu) {
                 Ok(decoder) => {
                     tracing::info!(gpu = gpu.name, "watching");
                     return Ok(Self {
                         decoder,
                         painter: Painter::new(&gpu, canvas)?,
+                        clocks: Clocks::new(&gpu),
                     });
                 }
                 Err(e) => why = why.or(Some(e)),
@@ -274,7 +284,10 @@ impl Watcher {
             let trip = self.clock.map_or(0, |clock| 2 * u64::from(clock.trip_us));
             let network = &self.network;
             (self.reception).look(now, rtt, trip, |datagram| network.send(datagram));
-            if self.tally.since.elapsed() >= TOLD {
+            let since = self.tally.since.elapsed();
+            if since >= TOLD {
+                let work = Work::decoding(self.tally.pixels);
+                screen.clocks.follow(work, since);
                 self.tell_how_it_goes();
             }
         }
@@ -316,9 +329,10 @@ impl Watcher {
             let picture = screen.decoder.decode(&frame.data)?;
             let decoded = started.elapsed();
             next = self.reception.take();
-            if self.size != Some(picture.size) {
-                self.size = Some(picture.size);
-                (self.tell)(Event::Size(picture.size));
+            let size = picture.size;
+            if self.size != Some(size) {
+                self.size = Some(size);
+                (self.tell)(Event::Size(size));
             }
             if next.is_none() {
                 screen.painter.paint(&picture)?;
@@ -327,6 +341,7 @@ impl Watcher {
             let took = self.now().saturating_sub(frame.came);
             self.tally.took += Duration::from_micros(took);
             self.tally.pictures += 1;
+            self.tally.pixels += u64::from(size.0) * u64::from(size.1);
         }
         Ok(any)
     }

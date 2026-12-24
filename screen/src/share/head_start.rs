@@ -1,9 +1,9 @@
 //! Game mode's head start: while something is shared, the GPU does this process's work before
 //! a game's.
 //!
-//! A game that keeps the GPU busy otherwise makes whatever the GPU draws wait for the game's frame
-//! to be done. (Encoders don't: they read pictures from where they were captured, see
-//! [`super::picture`]. But smaller ones have to be drawn first.) Measured on an RTX 3070 with
+//! A game that keeps the GPU busy otherwise makes all else wait for the game's frame to be done:
+//! encoders once for each picture, as they read it from where it was captured (see
+//! [`super::picture`]), and what draws smaller ones before that. Measured on an RTX 3070 with
 //! Windows' hardware-accelerated GPU scheduling, sharing a window at 42 frames a second in 720p:
 //! 40 of them arrived instead of 17 to 22, and the "game" lost 1 to 3 % of its frames. Neither
 //! the device's priority, the "high" class nor the thread's priority (MMCSS) made a difference

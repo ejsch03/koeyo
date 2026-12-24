@@ -2,13 +2,12 @@
 
 use crate::{
     gpu::Gpu,
-    shader::{Program, whole},
+    shader::{Program, Source, whole},
 };
 use anyhow::{Context as _, Result};
-use windows::{
-    Win32::Graphics::{Direct3D11::*, Dxgi::Common::*},
-    core::s,
-};
+use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::*};
+
+static RESIZE: Source = Source::new(include_str!("scale.hlsl"), [c"cover", c"resize"]);
 
 /// A smaller copy of a picture.
 pub struct Scaled {
@@ -19,6 +18,9 @@ pub struct Scaled {
     from: (u32, u32),
     pub size: (u32, u32),
 }
+
+// SAFETY: any thread may use textures and views of them.
+unsafe impl Send for Scaled {}
 
 impl Scaled {
     /// Of a picture of size `from`.
@@ -80,10 +82,9 @@ pub struct Scaler {
 
 impl Scaler {
     pub fn new(gpu: &Gpu) -> Result<Self> {
-        let source = include_str!("scale.hlsl");
         Ok(Self {
             gpu: gpu.clone(),
-            program: Program::new::<Step>(&gpu.device, source, [s!("cover"), s!("resize")])?,
+            program: Program::new::<Step>(&gpu.device, &RESIZE)?,
         })
     }
 

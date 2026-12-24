@@ -137,15 +137,36 @@ there hear a chime, and choose to watch. Nothing is captured while nobody does.
 - **Pictures** are encoded as HEVC on the GPU: by NVENC on NVIDIA's, and else by what Windows
   has for it (`screen/src/encoder`). The viewer's GPU decodes them and draws them straight to the
   window, as soon as they're there. They never get to the CPU uncompressed. On an RTX 3070 with a
-  screen at 144 Hz, that takes 7 to 14 ms from screen to screen, and 3 to 5 % of a CPU core to
-  share (the network's part not counted).
+  screen at 144 Hz, that takes 7 to 14 ms from screen to screen, and 2 to 4 % of a CPU core to
+  share, with 2 % more for the network at 20 Mbit/s.
+- **To begin**, a GPU has to be opened, which takes longer than all the rest: a tenth of a second.
+  Whoever shares has theirs open when the first viewer comes, and keeps it when they choose
+  something else to share or another quality (`screen/src/share/mod.rs`). So the first picture
+  is on its way after 50 ms instead of 180, and a change stops the others for 35 instead of 165.
+  As its driver takes much memory, it's closed after half a minute without viewers. Whoever
+  watches opens the one GPU that their window is on, and has the rest prepared meanwhile.
+- **The GPU's speed** follows what it draws, and video doesn't count: with nothing else to do, an
+  RTX 3070 encodes and decodes at less than half of its speed. That keeps it busy most of the time
+  with 1440p at 144 pictures a second, or with 4K at 60, so koeyo asks NVIDIA's driver for full
+  speed then (`screen/src/clocks.rs`): the first takes 7 ms from screen to screen instead of 14,
+  and the second 14 instead of 21. That's 15 to 25 W more, so it ends a few seconds after there's
+  less to do, and doesn't happen on battery.
 - **A game that keeps the GPU busy** makes everything else wait until its frame is done, so there's
   nothing in the way that would: encoders read each picture from where Windows captured it. Next
   to one at 83 frames a second, 81 of them arrive (57 at best while each was copied first).
+  What some viewers get in another quality is encoded on threads of its own, so that the others
+  don't wait for it. At worst, next to a game that hands the GPU each of its 90 frames a second in
+  one piece, that many still arrive when someone's connection takes less, and 70 when someone wants
+  720p, which has to be drawn first. (It was 48 and 33.)
 - **What nobody would see** isn't sent: past the point where a picture gets no better to the eye
   (a QP of 20), NVIDIA's encoder stops spending, and what scrolls takes little, as it's looked for
   where it went. Of 20 Mbit/s, a page of code that scrolls takes 0.3, and a game that isn't
   demanding 11.
+- **Who can't see it now** gets the least of it after 5 seconds, 360 lines and 10 pictures a
+  second: while koeyo is minimized, hidden beside the clock, or all behind the window that they use
+  (`screen/src/surface/seen.rs`). That leaves 0.5 of a stream's 8 Mbit/s, and a third of the work
+  for whoever shares it. When they turn to it again, all of it is back in 40 ms, 20 of which are
+  the network's here. If only the other window went away, that's noticed within half a second.
 - **Packets** are as large as the connections on their way take, up to 1452 bytes, and mostly have 9
   bytes that say what they are. At 20 Mbit/s, all there is around the pictures (IP, UDP, QUIC and
   its encryption as well, but not what makes up for losses) comes to 4.5 % of them.

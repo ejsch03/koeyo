@@ -85,9 +85,9 @@ impl Target {
         (found.as_bool() && mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency)
     }
 
-    /// The GPU that draws it.
-    pub fn gpu(self) -> Result<Gpu> {
-        Gpu::of_monitor(self.monitor())
+    /// The GPU that draws it: `open`, if that's the one.
+    pub fn gpu(self, open: Option<Gpu>) -> Result<Gpu> {
+        Gpu::of_monitor(self.monitor(), open)
     }
 
     fn item(self) -> Result<GraphicsCaptureItem> {
@@ -152,12 +152,32 @@ pub struct Frame {
     pub size: (u32, u32),
     /// How long ago it was on the screen.
     pub age: Duration,
-    frame: windows::Graphics::Capture::Direct3D11CaptureFrame,
+    /// (There's none in tests.)
+    frame: Option<windows::Graphics::Capture::Direct3D11CaptureFrame>,
+}
+
+// SAFETY: any thread may use textures, and close what a free-threaded pool gave.
+unsafe impl Send for Frame {}
+unsafe impl Sync for Frame {}
+
+#[cfg(test)]
+impl Frame {
+    /// One that was drawn to this texture.
+    pub const fn of(texture: ID3D11Texture2D, size: (u32, u32)) -> Self {
+        Self {
+            texture,
+            size,
+            age: Duration::ZERO,
+            frame: None,
+        }
+    }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        let _ = self.frame.Close();
+        if let Some(frame) = &self.frame {
+            let _ = frame.Close();
+        }
     }
 }
 
@@ -182,6 +202,10 @@ const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
 /// One that's drawn to, one that waits, and one that's kept for as long as it's the newest (see
 /// [`crate::share`]).
+///
+/// An encoder may still read one that was. What changes meanwhile comes as soon as it's done, if
+/// there's no other left. With a fourth, less arrives next to a game that keeps the GPU busy, 86
+/// pictures a second instead of 93: its few turns go to pictures that nobody gets to.
 const BUFFERS: i32 = 3;
 
 impl Capture {
@@ -273,7 +297,7 @@ impl Capture {
             texture,
             size: seen,
             age,
-            frame,
+            frame: Some(frame),
         };
         if resized {
             self.size = size;

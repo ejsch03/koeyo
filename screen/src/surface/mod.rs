@@ -1,6 +1,8 @@
 //! Where a shared picture shows: a window of its own inside the app's, which the GPU draws to
 //! as soon as a picture is decoded, whatever the app is busy with.
 
+mod seen;
+
 pub use crate::kinds::surface::Area;
 use crate::{
     control::cursor,
@@ -8,7 +10,7 @@ use crate::{
     gpu::Gpu,
     kinds::sources::Thumbnail,
     lock,
-    shader::{Program, whole},
+    shader::{Program, Source, whole},
 };
 use anyhow::{Context as _, Result};
 use koeyo_common::input::Look;
@@ -33,7 +35,7 @@ use windows::{
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::*,
     },
-    core::{Interface, s, w},
+    core::{Interface, w},
 };
 
 /// What the window's size and place are, for who draws.
@@ -65,7 +67,8 @@ unsafe impl Send for Canvas {}
 impl Canvas {
     /// The GPU that shows it.
     pub fn gpu(&self) -> Result<Gpu> {
-        Gpu::of_monitor(unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) })
+        let monitor = unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) };
+        Gpu::of_monitor(monitor, None)
     }
 
     pub(crate) const fn window(&self) -> HWND {
@@ -202,6 +205,12 @@ impl Surface {
         let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
     }
 
+    /// Whether it can be seen, as far as Windows tells: not while the app's window is minimized,
+    /// say, or behind the one that's used.
+    pub fn is_seen(&self) -> bool {
+        seen::is_seen(self.window)
+    }
+
     pub fn canvas(&self) -> Canvas {
         Canvas {
             window: self.window,
@@ -266,6 +275,8 @@ struct Show {
     shift: f32,
 }
 
+static SHOW: Source = Source::new(include_str!("video.hlsl"), [c"cover", c"show"]);
+
 /// Draws pictures on a [`Canvas`].
 pub struct Painter {
     gpu: Gpu,
@@ -304,6 +315,11 @@ const LOOK_SIZE: Area = Area {
 };
 
 impl Painter {
+    /// Does what takes longest for the first one, and needs no GPU.
+    pub fn prepare() {
+        let _ = SHOW.code(); // whoever needs it hears what's wrong
+    }
+
     pub fn new(gpu: &Gpu, canvas: &Canvas) -> Result<Self> {
         let desc = DXGI_SWAP_CHAIN_DESC1 {
             Width: 1,
@@ -349,13 +365,12 @@ impl Painter {
                 .context("making a sampler")?;
             chain
         };
-        let source = include_str!("video.hlsl");
         Ok(Self {
             gpu: gpu.clone(),
             canvas: canvas.clone(),
             chain,
             target: None,
-            program: Program::new::<Show>(&gpu.device, source, [s!("cover"), s!("show")])?,
+            program: Program::new::<Show>(&gpu.device, &SHOW)?,
             sampler: made.context("CreateSamplerState returned nothing")?,
             shown: None,
         })

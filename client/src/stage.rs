@@ -37,6 +37,17 @@ const WATCHED_LINES: [u16; 4] = [0, 1080, 720, 480];
 const WATCHED_FPS: [u16; 3] = [0, 30, 15];
 const WATCHED_MBPS: [u32; 4] = [0, 20, 10, 5];
 
+/// While nobody can see the picture, there's the least of it: just enough for it to be there at
+/// once, and sharp soon after, when someone can again.
+const LEAST: Quality = Quality {
+    lines: 360,
+    fps: 10,
+    kbps: 1_000,
+};
+
+/// It has to be out of sight for so long for that. (Changing between windows is no reason.)
+const UNSEEN: Duration = Duration::from_secs(5);
+
 /// The size of the small pictures of what there is to share: enough for sharp screens.
 const THUMBNAIL: (u32, u32) = (480, 270);
 
@@ -104,6 +115,9 @@ struct Watched {
     size: Option<(u32, u32)>,
     /// How many times in a row there were none.
     silent: u32,
+    /// Since when nobody can see it, and whether there's only the [`LEAST`] of it for that.
+    unseen: Option<Instant>,
+    is_least: bool,
     /// The sharer lets the user control it.
     lent: bool,
     /// How it looked when it was asked last (see [`Stage::ask_look`]).
@@ -260,6 +274,8 @@ impl Stage {
             wishes,
             size: None,
             silent: 0,
+            unseen: None,
+            is_least: false,
             lent: false,
             look: None,
         });
@@ -289,10 +305,35 @@ impl Stage {
         }
     }
 
+    /// Goes by whether the picture can be seen: what's sent for nobody takes as much of
+    /// everyone's connections and GPUs.
+    pub fn mind_who_looks(&mut self) {
+        let is_seen = (self.surface.as_ref()).is_none_or(|surface| surface.is_seen());
+        let Some(watched) = &mut self.watched else {
+            return;
+        };
+        // (Before there's a picture, nothing shows anyway.)
+        let is_least = match is_seen || watched.size.is_none() {
+            true => {
+                watched.unseen = None;
+                false
+            }
+            false => watched.unseen.get_or_insert_with(Instant::now).elapsed() >= UNSEEN,
+        };
+        if watched.is_least != is_least {
+            watched.is_least = is_least;
+            tracing::debug!(is_least, "who watches can see it, or not");
+            self.tell_wishes();
+        }
+    }
+
     /// Asks for what the user watches, the way they want it.
     fn tell_wishes(&mut self) {
         let Some(watched) = &self.watched else { return };
-        let (sharer, wishes) = (watched.sharer, watched.wishes);
+        let (sharer, mut wishes) = (watched.sharer, watched.wishes);
+        if watched.is_least {
+            wishes.quality = LEAST;
+        }
         match self.surface() {
             Ok(surface) => {
                 let canvas = surface.canvas();
@@ -500,6 +541,7 @@ impl Stage {
                 });
                 // Should it have moved without a word.
                 self.place();
+                self.mind_who_looks();
             }
             watch::Event::Failed(why) => {
                 watched.size = None;

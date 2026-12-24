@@ -24,6 +24,8 @@ use std::{
 };
 use tracing::{info, warn};
 
+use crate::hevc::{self, nal};
+
 use super::{
     EncoderConfig, LEAST_RISE, MOST_INPUTS, Out, SLICES, Source, references::References,
     references_kept,
@@ -43,8 +45,16 @@ const BGRA: sys::NV_ENC_BUFFER_FORMAT = sys::NV_ENC_BUFFER_FORMAT_ARGB;
 /// that grows doesn't take another one each time.
 const ROOM: u32 = 128;
 
-/// How often NVENC is asked for more of a frame, while it's encoding the rest.
+/// How often NVENC is asked for more of a frame, while it's encoding the rest. (Windows makes
+/// half a millisecond of it.)
 const POLL_EVERY: Duration = Duration::from_micros(100);
+
+/// NVENC has no slice of a frame sooner than this many nanoseconds for each of its pixels, so
+/// it's not asked before. (An RTX 3070 at full speed takes 0.33 for 3840x2160, and more for less.)
+const SOONEST: f64 = 0.2;
+
+/// How long it takes at most to get a frame that was done before.
+const AT_ONCE: Duration = Duration::from_millis(1);
 
 /// What `NV_ENC_LOCK_BITSTREAM::hwEncodeStatus` says of a frame that's all encoded. The
 /// header doesn't say; NVIDIA's examples on their forum go by it. On an RTX 3070 (driver
@@ -355,10 +365,10 @@ impl Encoder {
     /// Unmaps the input the last frame was encoded from. The texture mustn't be drawn into
     /// (or read by OpenGL) before this: call it once the frame was sent.
     ///
-    /// [`Encoder::encode`] leaves that to the caller because unmapping takes long for
-    /// nothing the frame needs: 0.2 ms at full clocks, 0.4-0.5 ms at idle ones, and while a
-    /// game keeps the GPU busy, as long as one of its frames (30 ms with one at 30 fps),
-    /// as it waits its turn on the GPU. Sent first, the frame doesn't wait for it.
+    /// [`Encoder::encode`] leaves that to the caller because unmapping may take long for
+    /// nothing the frame needs: it was seen to take 0.2 to 0.5 ms, and while a game keeps the
+    /// GPU busy, as long as one of its frames. (With driver 621.47, it takes nothing.) Sent
+    /// first, the frame doesn't wait for it.
     pub fn release(&mut self) -> Result<()> {
         let mapped = mem::replace(&mut self.mapped, ptr::null_mut());
         if mapped.is_null() {
@@ -568,19 +578,29 @@ impl Encoder {
             return Ok(None);
         }
         self.check(status, "nvEncEncodePicture")?;
+        self.collect(out, depth).map(Some)
+    }
+
+    /// Takes the frame that's being encoded, and returns the same of it.
+    fn collect(&mut self, out: &mut impl Out, depth: u8) -> Result<(bool, bool)> {
         out.frame().clear();
-        let (early, done) = match self.polls() {
+        let polls = self.polls();
+        let (early, done) = match polls {
             true => self.hand_over(out, depth)?,
             false => (false, None),
         };
+        let mut silent = false;
         let (keyframe, changed) = match done {
             Some(done) => done,
             // Synchronous mode: this blocks until the frame is encoded.
             None => {
+                let asked = Instant::now();
                 let mut lock = self.lock_params();
                 let status =
                     unsafe { (self.api.nvEncLockBitstream.unwrap())(self.session, &mut lock) };
                 self.check(status, "nvEncLockBitstream")?;
+                // It was done, and wasn't seen to be. Otherwise the GPU was busy.
+                silent = polls && !early && asked.elapsed() < AT_ONCE;
                 let done = self.take(&lock, out.frame(), early);
                 let status = unsafe {
                     (self.api.nvEncUnlockBitstream.unwrap())(self.session, self.bitstream)
@@ -589,10 +609,18 @@ impl Encoder {
                 done
             }
         };
+        if silent {
+            self.late += 1;
+            if self.late == GIVE_UP {
+                warn!("NVENC doesn't tell when slices are done; frames go out whole");
+            }
+        } else if polls {
+            self.late = 0;
+        }
         if changed {
             self.spoil(out);
         }
-        Ok(Some((keyframe, early)))
+        Ok((keyframe, early))
     }
 
     /// Puts the frame `lock` has, all of it encoded, into `frame`, which has what went
@@ -642,17 +670,24 @@ impl Encoder {
     /// Whether to hand frames over slice by slice: once a frame told how many slices
     /// there are, unless that didn't work out.
     fn polls(&self) -> bool {
-        self.subframe && self.slices > 0 && self.late < GIVE_UP && self.spoiled < GIVE_UP
+        self.subframe && self.slices > 1 && self.late < GIVE_UP && self.spoiled < GIVE_UP
     }
 
-    /// Hands `out` what's done of the frame being encoded, as more is, until all of it
-    /// is or that takes too long; it's predicted from `depth` frames before. Returns
+    /// Hands `out` what's done of the frame being encoded, as more is, until there's only a
+    /// slice to come or that takes too long; it's predicted from `depth` frames before. Returns
     /// whether `out` got any, and what [`Encoder::take`] says of the frame if it got done
     /// meanwhile: NVENC hands a finished frame over once, so it's not to be locked again.
+    ///
+    /// The last slice is waited for otherwise, as that ends the moment it's done: on an RTX
+    /// 3070, frames are complete 0.2 to 0.4 ms sooner than when they're asked for.
     fn hand_over(&mut self, out: &mut impl Out, depth: u8) -> Result<(bool, Option<(bool, bool)>)> {
         let deadline = Instant::now() + self.frame_time() * 2;
-        let mut early = false;
+        let (mut early, mut slices) = (false, 0);
+        let pixels = f64::from(self.width) * f64::from(self.height);
+        let mut pause = Duration::from_nanos((pixels * SOONEST) as u64).max(POLL_EVERY);
         loop {
+            thread::sleep(pause);
+            pause = POLL_EVERY;
             let mut lock = self.lock_params();
             lock.set_doNotWait(1);
             let status = unsafe { (self.api.nvEncLockBitstream.unwrap())(self.session, &mut lock) };
@@ -676,7 +711,11 @@ impl Encoder {
                                     len,
                                 )
                             };
-                            frame.extend_from_slice(&data[frame.len()..]);
+                            let new = &data[frame.len()..];
+                            slices += hevc::units(new)
+                                .filter(|unit| nal::SLICES.contains(&hevc::kind(unit)))
+                                .count() as u32;
+                            frame.extend_from_slice(new);
                         }
                     }
                     let status = unsafe {
@@ -698,18 +737,9 @@ impl Encoder {
                     return Ok((early, None));
                 }
             }
-            if done.is_some() {
-                self.late = 0;
+            if done.is_some() || slices + 1 >= self.slices || Instant::now() >= deadline {
                 return Ok((early, done));
             }
-            if Instant::now() >= deadline {
-                self.late += 1;
-                if self.late == GIVE_UP {
-                    warn!("NVENC doesn't tell when slices are done; frames go out whole");
-                }
-                return Ok((early, None));
-            }
-            thread::sleep(POLL_EVERY);
         }
     }
 

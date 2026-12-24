@@ -204,6 +204,8 @@ pub struct RateControl {
     max: f64,
     min: f64,
     target: f64,
+    /// What it would be if `max` weren't less, if that's known.
+    free: Option<f64>,
     /// The video bitrate that got through when the network was last congested.
     capacity: Option<f64>,
     /// Where the bitrate goes once the queue from the last congestion drained.
@@ -248,6 +250,7 @@ impl RateControl {
             max,
             min: f64::from(MIN_BITRATE).min(max),
             target: max,
+            free: None,
             capacity: None,
             settle: None,
             hold_until: 0,
@@ -275,11 +278,20 @@ impl RateControl {
     }
 
     /// Never exceeds `max` from now on. A bitrate that was at the highest, so that nothing is
-    /// known to be too much for the network, stays there.
+    /// known to be too much for the network, stays there. But if it was less before the highest
+    /// was, it's back at that.
     pub fn set_max(&mut self, max: u32) {
         let max = f64::from(max.max(1));
-        let highest = self.target >= self.max;
-        self.target = if highest { max } else { self.target.min(max) };
+        let free = match self.target < self.max {
+            true => Some(self.target),
+            false => self.free.take(),
+        };
+        self.target = free.map_or(max, |free| free.min(max));
+        self.free = free.filter(|free| *free > max);
+        if self.free.is_none() {
+            // It's near what the network carries, if that's known: no time to rise any faster.
+            self.rising = self.rising.min(BACK_AFTER);
+        }
         self.max = max;
         self.min = f64::from(MIN_BITRATE).min(max);
     }
@@ -819,6 +831,34 @@ mod tests {
             link.report(300.0, 0.0, 9.0);
         }
         assert_eq!(link.rate.bitrate(), MIN_BITRATE / 2);
+    }
+
+    #[test]
+    fn what_a_link_takes_is_known_after_it_had_less() {
+        // 10 Mbps, for a stream that would take 20.
+        let mut link = Link::new(20_000_000);
+        let mut queue = link.saturate(10.0, 10_000, 0.0);
+        let takes = mbps(&link.rate);
+        assert!((7.0..10.0).contains(&takes), "{:?}", link.rate);
+        // For a minute, a small picture does.
+        link.rate.set_max(1_000_000);
+        assert_eq!(link.rate.bitrate(), 1_000_000);
+        queue = link.saturate(10.0, 60_000, queue);
+        // It's back where it was at once, and no higher: that would be too much.
+        link.rate.set_max(20_000_000);
+        assert_eq!(mbps(&link.rate), takes);
+        let mut longest = 0.0f64;
+        for _ in 0..40 {
+            queue = link.saturate(10.0, 50, queue);
+            longest = longest.max(queue);
+        }
+        assert!(longest < 30.0, "{longest} ms, {:?}", link.rate);
+        // Nothing is known to be too much once it was at the highest.
+        link.saturate(100.0, 20_000, queue);
+        assert_eq!(link.rate.bitrate(), 20_000_000);
+        link.rate.set_max(1_000_000);
+        link.rate.set_max(20_000_000);
+        assert_eq!(link.rate.bitrate(), 20_000_000);
     }
 
     #[test]
