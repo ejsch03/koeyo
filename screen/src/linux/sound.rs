@@ -368,7 +368,7 @@ mod tests {
         let about = |all: &[(Prop, &str)]| {
             let mut about = protocol::Props::new();
             for (what, it) in all {
-                about.set(what.clone(), CString::new(*it).unwrap());
+                about.set(*what, CString::new(*it).unwrap());
             }
             about
         };
