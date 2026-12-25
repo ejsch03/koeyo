@@ -14,7 +14,7 @@ use std::{
     ffi::{CStr, CString},
     io::{BufReader, Read as _},
     net::Shutdown,
-    os::unix::net::UnixStream,
+    os::unix::{ffi::OsStrExt as _, net::UnixStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -34,6 +34,9 @@ const MOST: usize = samples(Duration::from_millis(100));
 
 /// How long to wait before trying again when recording fails.
 const RETRY: Duration = Duration::from_secs(1);
+
+/// How long a cookie is, which shows the sound server that one may use it.
+const COOKIE: usize = 256;
 
 /// How long the sound server gets to answer.
 const ANSWER: Duration = Duration::from_secs(5);
@@ -94,7 +97,10 @@ impl Server {
         let path = pulseaudio::socket_path_from_env().context("there's no sound server")?;
         let socket = UnixStream::connect(path).context("the sound server isn't there")?;
         socket.set_read_timeout(Some(ANSWER))?;
+        // Flatpaks can't see it and don't need it, but one of another length is turned down.
         let cookie = pulseaudio::cookie_path_from_env();
+        let cookie = cookie.and_then(|path| std::fs::read(path).ok());
+        let cookie = cookie.filter(|cookie| cookie.len() == COOKIE);
         let mut server = Self {
             socket: BufReader::new(socket),
             version: protocol::MAX_VERSION,
@@ -104,7 +110,7 @@ impl Server {
             version: protocol::MAX_VERSION,
             supports_shm: false,
             supports_memfd: false,
-            cookie: (cookie.and_then(|path| std::fs::read(path).ok())).unwrap_or_default(),
+            cookie: cookie.unwrap_or_else(|| vec![0; COOKIE]),
         };
         let auth: protocol::AuthReply = server.ask(&Command::Auth(auth))?;
         server.version = server.version.min(auth.version);
@@ -189,7 +195,7 @@ fn record(is_over: &impl Fn() -> bool, hear: &mut impl FnMut(&[f32])) -> Result<
             let all: protocol::SinkInputInfoList = server.ask(&Command::GetSinkInputInfoList)?;
             let all: Vec<_> = all
                 .iter()
-                .filter(|it| !is_own(it))
+                .filter(|it| !is_own(&it.props))
                 .map(|it| it.index)
                 .collect();
             heard.retain(|index, _| all.contains(index));
@@ -224,11 +230,21 @@ fn record(is_over: &impl Fn() -> bool, hear: &mut impl FnMut(&[f32])) -> Result<
     Ok(())
 }
 
-/// Whether koeyo plays it. (That's what it's called there.)
-fn is_own(it: &protocol::SinkInputInfo) -> bool {
-    let own = format!("cpal-pulseaudio-{}", std::process::id());
-    let name = it.props.get(Prop::ApplicationName).unwrap_or_default();
-    CStr::from_bytes_until_nul(name).map_or(name, CStr::to_bytes) == own.as_bytes()
+/// Whether koeyo plays it. It's either called that, or tells which program it's from: that's when
+/// it plays through ALSA, as it does in Flatpaks. (There, others have the same number.)
+fn is_own(about: &protocol::Props) -> bool {
+    let is = |what, expected: &[u8]| {
+        let it = about.get(what).unwrap_or_default();
+        CStr::from_bytes_until_nul(it).map_or(it, CStr::to_bytes) == expected
+    };
+    let number = std::process::id().to_string();
+    let program = std::env::current_exe().unwrap_or_default();
+    let program = program.file_name().unwrap_or_default();
+    is(
+        Prop::ApplicationName,
+        format!("cpal-pulseaudio-{number}").as_bytes(),
+    ) || is(Prop::ApplicationProcessId, number.as_bytes())
+        && is(Prop::ApplicationProcessBinary, program.as_bytes())
 }
 
 /// Has `changed` say that something else plays, and `gone` that nobody tells anymore.
@@ -345,6 +361,32 @@ mod tests {
         waiting.samples.extend(vec![0.5; 3 * MOST]);
         assert!(waiting.mix(&mut mix));
         assert_eq!(waiting.samples.len(), MOST - mix.len());
+    }
+
+    #[test]
+    fn it_knows_itself() {
+        let about = |all: &[(Prop, &str)]| {
+            let mut about = protocol::Props::new();
+            for (what, it) in all {
+                about.set(what.clone(), CString::new(*it).unwrap());
+            }
+            about
+        };
+        let number = std::process::id().to_string();
+        let program = std::env::current_exe().unwrap();
+        let program = program.file_name().unwrap().to_str().unwrap();
+        let name = format!("cpal-pulseaudio-{number}");
+        assert!(is_own(&about(&[(Prop::ApplicationName, &name)])));
+        let alsa = |number, program| {
+            is_own(&about(&[
+                (Prop::ApplicationName, "ALSA plug-in"),
+                (Prop::ApplicationProcessId, number),
+                (Prop::ApplicationProcessBinary, program),
+            ]))
+        };
+        assert!(alsa(&number, program));
+        assert!(!alsa(&number, "firefox") && !alsa("1", program));
+        assert!(!is_own(&about(&[])));
     }
 
     /// Needs a sound server, and something that plays, which isn't koeyo.

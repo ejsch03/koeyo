@@ -586,7 +586,7 @@ mod tests {
                     scene.draw(id);
                     let mut data = Vec::new();
                     encoder.encode(&scene.texture, &mut data, id).unwrap();
-                    let mut read = |sets: &mut Sets, data: &[u8]| {
+                    let read = |sets: &mut Sets, data: &[u8]| {
                         let units: Vec<_> = units(data).collect();
                         units.iter().for_each(|unit| sets.take(unit).unwrap());
                         let unit = units.last().unwrap();
