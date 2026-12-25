@@ -86,10 +86,13 @@ impl Child {
 
     pub fn place(&self, seen: Area, picture: Area, hole: Option<(Area, i32)>, scale: f64) -> Place {
         let ((x, y), place) = lay_out(seen, picture, hole, scale);
-        self.subsurface.set_position(x, y);
-        // That counts as soon as the window has something new.
-        self.parent.commit();
-        let _ = self.connection.flush();
+        // (Once its window is gone, desktops end the connection of who still moves it.)
+        if self.has_window() {
+            self.subsurface.set_position(x, y);
+            // That counts as soon as the window has something new.
+            self.parent.commit();
+            let _ = self.connection.flush();
+        }
         place
     }
 

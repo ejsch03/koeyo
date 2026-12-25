@@ -89,7 +89,10 @@ impl Surface {
                 }
                 Parent::X11(connection, window) => {
                     let display = egl::Display::of_x11(connection.as_ptr())?;
-                    (Child::X11(x11::Child::new(window)?), display)
+                    (
+                        Child::X11(x11::Child::new(window, &display.visuals()?)?),
+                        display,
+                    )
                 }
             }
         };

@@ -5,6 +5,10 @@
 //! mouse is, and where a stream shows.
 
 use crate::AppWindow;
+use i_slint_core::{
+    lengths::{LogicalRect, logical_size_from_api},
+    window::WindowInner,
+};
 use slint::{
     ComponentHandle, LogicalSize, PhysicalSize, Timer, Weak,
     platform::WindowEvent as Told,
@@ -140,6 +144,7 @@ impl Zoom {
 
     /// The window is about to be this large.
     fn fit(&self, size: dpi::PhysicalSize<u32>) {
+        draw_all_soon(&self.window);
         let (Some(scale), Some(window)) = (self.scale.get(), self.window.upgrade()) else {
             return;
         };
@@ -154,6 +159,24 @@ impl Zoom {
             tell(&window, Told::ScaleFactorChanged { scale_factor });
         }
     }
+}
+
+/// Has all of the window drawn anew, once it has its new size. Slint only does so if that's another
+/// in its own units, too. If it's not, as on a screen with another scale, what's left from before
+/// would show, for a window that's shared memory (Wayland's) keeps that.
+fn draw_all_soon(window: &Weak<AppWindow>) {
+    let window = window.clone();
+    Timer::single_shot(Duration::ZERO, move || {
+        let Some(window) = window.upgrade() else {
+            return;
+        };
+        let window = window.window();
+        let size = window.size().to_logical(window.scale_factor());
+        let all = LogicalRect::from_size(logical_size_from_api(size));
+        let slint = WindowInner::from_pub(window).window_adapter();
+        slint.renderer().mark_dirty_region(all.into());
+        window.request_redraw();
+    });
 }
 
 /// What the user wants with a key, in percent, if it's this that they want.

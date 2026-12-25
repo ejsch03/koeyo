@@ -434,6 +434,22 @@ impl Display {
     /// How windows are drawn to: 8 bits for each color and for how much of it shows. `visual`
     /// is X11's number for that, if it has to have one.
     fn window_config(&self, visual: Option<c_int>) -> Result<Handle> {
+        let fits = |id| visual.is_none_or(|visual| visual == id);
+        let mut configs = self.window_configs(visual.is_none())?.into_iter();
+        let config = configs.find(|(_, id)| fits(*id));
+        Ok(config.context("there's no way to draw to such windows")?.0)
+    }
+
+    /// The numbers that X11 has for how windows can be drawn to.
+    pub fn visuals(&self) -> Result<Vec<u32>> {
+        let configs = self.window_configs(false)?.into_iter();
+        Ok(configs
+            .filter_map(|(_, id)| u32::try_from(id).ok())
+            .collect())
+    }
+
+    /// The ways to draw to windows with 8 bits for each color, and X11's numbers for them.
+    fn window_configs(&self, see_through: bool) -> Result<Vec<(Handle, c_int)>> {
         let egl = egl()?;
         let wanted = [
             SURFACE_TYPE,
@@ -447,10 +463,10 @@ impl Display {
             BLUE_SIZE,
             8,
             ALPHA_SIZE,
-            if visual.is_some() { 0 } else { 8 },
+            if see_through { 8 } else { 0 },
             NONE,
         ];
-        let mut configs = [ptr::null_mut(); 64];
+        let mut configs = [ptr::null_mut(); 1024];
         let mut count = 0;
         let most = configs.len() as c_int;
         let found = unsafe {
@@ -463,14 +479,12 @@ impl Display {
             unsafe { (egl.eglGetConfigAttrib)(self.raw, config, what, &mut value) };
             value
         };
-        let fits = |config: &&Handle| {
-            // (More bits come first in the list.)
-            get(**config, RED_SIZE) == 8
-                && visual.is_none_or(|visual| get(**config, NATIVE_VISUAL_ID) == visual)
-        };
-        let mut configs = configs[..count as usize].iter();
-        let config = configs.find(fits).copied();
-        config.context("there's no way to draw to such windows")
+        // (More bits come first in the list.)
+        let configs = configs[..count as usize].iter().copied();
+        let configs = configs.filter(|config| get(*config, RED_SIZE) == 8);
+        Ok(configs
+            .map(|config| (config, get(config, NATIVE_VISUAL_ID)))
+            .collect())
     }
 }
 

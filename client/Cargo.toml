@@ -12,7 +12,8 @@ bytes = { workspace = true }
 cpal = "0.18.2"
 dirs = "7.0.0"
 fast_image_resize = "6.2.0"
-# Where mentions are in a message, which slint itself doesn't tell. (Of the version that slint has.)
+# Where mentions are in a message, which slint itself doesn't tell, and having it draw all of the
+# window. (Of the version that slint has.)
 i-slint-core = { version = "=1.19.1", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 jiff = "1.1.1"

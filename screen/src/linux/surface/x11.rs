@@ -1,7 +1,7 @@
 //! On X11, it's a window in the app's window.
 
 use super::{Area, Place};
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use x11rb::{
     connection::Connection as _,
     protocol::{
@@ -20,7 +20,7 @@ pub struct Child {
     root: u32,
     parent: u32,
     pub window: u32,
-    /// How its pixels are, which are like the app's window's.
+    /// How its pixels are.
     pub visual: u32,
     /// What the desktop says of windows, and that they're minimized.
     states: u32,
@@ -28,18 +28,31 @@ pub struct Child {
 }
 
 impl Child {
-    pub fn new(parent: u32) -> Result<Self> {
+    /// Its pixels are as one of `visuals` has them, which is what EGL can draw to. (The app's window
+    /// may have others.)
+    pub fn new(parent: u32, visuals: &[u32]) -> Result<Self> {
         let (connection, _) = x11rb::connect(None)?;
-        let about = connection.get_window_attributes(parent)?.reply()?;
-        let geometry = connection.get_geometry(parent)?.reply()?;
+        let root = connection.get_geometry(parent)?.reply()?.root;
+        let mut screens = connection.setup().roots.iter();
+        let screen = screens.find(|screen| screen.root == root);
+        let depths = screen.context("the window is on no screen")?;
+        let depths = depths.allowed_depths.iter();
+        let ways = depths.flat_map(|depth| {
+            let visuals = depth.visuals.iter().map(|visual| visual.visual_id);
+            visuals.map(|visual| (depth.depth, visual))
+        });
+        // (With 32 bits, the desktop would see what's behind it through it.)
+        let ways = ways.filter(|(depth, id)| *depth <= 24 && visuals.contains(id));
+        let (depth, visual) = (ways.max_by_key(|(depth, _)| *depth))
+            .context("the GPU can't draw to X11's windows")?;
         let (window, colors) = (connection.generate_id()?, connection.generate_id()?);
-        connection.create_colormap(ColormapAlloc::NONE, colors, parent, about.visual)?;
+        connection.create_colormap(ColormapAlloc::NONE, colors, root, visual)?;
         let look = CreateWindowAux::new()
             .background_pixel(0)
             .border_pixel(0)
             .colormap(colors);
         (connection.create_window(
-            geometry.depth,
+            depth,
             window,
             parent,
             0,
@@ -48,7 +61,7 @@ impl Child {
             1,
             0,
             WindowClass::INPUT_OUTPUT,
-            about.visual,
+            visual,
             &look,
         )?)
         .check()?;
@@ -60,11 +73,11 @@ impl Child {
         let (states, hidden) = (atom("_NET_WM_STATE")?, atom("_NET_WM_STATE_HIDDEN")?);
         let (states, hidden) = (states.reply()?.atom, hidden.reply()?.atom);
         Ok(Self {
-            root: geometry.root,
+            root,
             connection,
             parent,
             window,
-            visual: about.visual,
+            visual,
             states,
             hidden,
         })
