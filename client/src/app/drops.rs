@@ -6,6 +6,10 @@
 #[cfg(windows)]
 pub use imp::listen;
 
+/// On Wayland, `wayland.rs` hears of them.
+#[cfg(target_os = "linux")]
+pub mod offered;
+
 use super::files::Unread;
 
 /// What happens to something that's dragged.
@@ -17,7 +21,7 @@ pub enum Drag {
     Dropped(Unread),
 }
 
-/// Hears what winit tells of drags, one file at a time. (It only does with X11, not with Wayland.)
+/// Hears what winit tells of drags, one file at a time. (It only does with X11.)
 #[cfg(not(windows))]
 pub fn hear(event: &slint::winit_030::winit::event::WindowEvent) {
     use super::files;

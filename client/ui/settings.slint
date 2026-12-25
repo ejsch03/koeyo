@@ -707,7 +707,7 @@ component SystemTab inherits VerticalLayout {
         title: "STARTING";
         Switch {
             title: "Open koeyo when the computer starts";
-            about: Prefs.can-open-at-start ? "Once you've logged in to it." : "For a Flatpak, your desktop's own settings decide that.";
+            about: Prefs.can-open-at-start ? "Once you've logged in to it." : "Your desktop's own settings decide that.";
             enabled: Prefs.can-open-at-start;
             on: Prefs.opens-at-start;
             turned(on) => { Prefs.set-opens-at-start(on); }

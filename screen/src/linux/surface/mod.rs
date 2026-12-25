@@ -2,8 +2,8 @@
 //! draws to as soon as a picture is decoded, whatever the app is busy with.
 
 mod paint;
-mod wayland;
-mod x11;
+pub(super) mod wayland;
+pub(super) mod x11;
 
 use super::{egl, gpu::Gpu};
 pub use crate::kinds::surface::Area;
@@ -30,10 +30,12 @@ pub enum Parent {
 /// What the surface's size and place are, for who draws. All of it is in pixels, from its own top
 /// left.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Place {
+pub(super) struct Place {
     size: (u32, u32),
-    /// How large that is in the desktop's own units, if it goes by those.
+    /// How large that is in the desktop's own units, if it goes by those, and where it is in the
+    /// app's window.
     logical: (i32, i32),
+    at: (i32, i32),
     /// What's black where there's no picture. It's as if the rest weren't there.
     seen: Area,
     /// Where the picture goes. It may be larger.
@@ -41,6 +43,66 @@ struct Place {
     /// What's cut out of it, and how round its corners are.
     hole: Option<(Area, i32)>,
     is_shown: bool,
+}
+
+/// Some of the app's window, in the desktop's own units.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Part {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Part {
+    /// How far across it a place is, from 0 to 1 while it's in it.
+    pub fn share(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        ((x - self.x) / self.width, (y - self.y) / self.height)
+    }
+
+    /// The place that's so far across it.
+    pub fn spot(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        (self.x + x * self.width, self.y + y * self.height)
+    }
+}
+
+/// Where the picture is in the app's window, which may be larger than what shows, and what shows
+/// of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Shown {
+    pub picture: Part,
+    pub seen: Part,
+}
+
+impl Place {
+    /// What of the picture shows, if any of it does.
+    fn shown(&self) -> Option<Shown> {
+        let (seen, picture) = (self.seen, self.picture);
+        let (left, top) = (seen.x.max(picture.x), seen.y.max(picture.y));
+        let right = (seen.x + seen.width).min(picture.x + picture.width);
+        let bottom = (seen.y + seen.height).min(picture.y + picture.height);
+        if !self.is_shown || right <= left || bottom <= top {
+            return None;
+        }
+        let across = f64::from(self.logical.0) / f64::from(self.size.0.max(1));
+        let down = f64::from(self.logical.1) / f64::from(self.size.1.max(1));
+        let part = |area: Area| Part {
+            x: f64::from(self.at.0) + f64::from(area.x) * across,
+            y: f64::from(self.at.1) + f64::from(area.y) * down,
+            width: f64::from(area.width) * across,
+            height: f64::from(area.height) * down,
+        };
+        let seen = Area {
+            x: left,
+            y: top,
+            width: right - left,
+            height: bottom - top,
+        };
+        Some(Shown {
+            picture: part(picture),
+            seen: part(seen),
+        })
+    }
 }
 
 /// The surface, for the thread that the app's window belongs to.
@@ -67,7 +129,7 @@ struct Inside {
 }
 
 /// What it is to the system.
-enum Child {
+pub(super) enum Child {
     Wayland(wayland::Child),
     X11(x11::Child),
 }
@@ -180,6 +242,15 @@ impl Canvas {
     /// opened when they're asked for.
     pub fn gpus(&self) -> Result<impl Iterator<Item = Result<Gpu>>> {
         Gpu::for_display(&self.0.display)
+    }
+
+    /// What of the picture shows in the app's window.
+    pub(super) fn shown(&self) -> Option<Shown> {
+        lock(&self.0.place).shown()
+    }
+
+    pub(super) fn child(&self) -> &Child {
+        &self.0.child
     }
 
     /// Has this thread draw to it, once whoever did it before is done.

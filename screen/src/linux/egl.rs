@@ -163,6 +163,7 @@ functions! {
     glUniform1f: fn(c_int, f32),
     glUniform2f: fn(c_int, f32, f32),
     glUniform2i: fn(c_int, c_int, c_int),
+    glUniform4i: fn(c_int, c_int, c_int, c_int, c_int),
     glUniform4fv: fn(c_int, c_int, *const f32),
     glDrawArrays: fn(c_uint, c_int, c_int),
     glReadPixels: fn(c_int, c_int, c_int, c_int, c_uint, c_uint, *mut c_void),

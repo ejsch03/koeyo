@@ -43,7 +43,7 @@ pub mod timer;
 pub mod watch;
 
 #[cfg(target_os = "linux")]
-pub use linux::{capture, sound, sources, surface};
+pub use linux::{capture, portal, signal, sound, sources, surface, wayland};
 #[cfg(target_os = "linux")]
 use linux::{clocks, control, decoder, gpu, timer};
 
@@ -73,7 +73,7 @@ use windows::Win32::System::Com::CoIncrementMTAUsage;
 pub const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 
 /// Whether a viewer can be handed control of what's shared here, or be handed someone else's.
-pub const CONTROLLED: bool = cfg!(windows);
+pub const CONTROLLED: bool = cfg!(any(windows, target_os = "linux"));
 
 /// The way to the server.
 pub trait Network: Send + Sync + 'static {

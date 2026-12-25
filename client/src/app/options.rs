@@ -6,7 +6,7 @@ use super::{
     look_for_devices,
 };
 use crate::{
-    AppWindow, Lending, Prefs, Tab, autostart, backdrop,
+    AppWindow, Prefs, Tab, autostart, backdrop,
     chime::Chime,
     settings::{LOUDEST, Preferences},
 };
@@ -15,6 +15,7 @@ use slint::ComponentHandle;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    thread,
     time::{Duration, Instant},
 };
 use tracing::warn;
@@ -148,11 +149,9 @@ pub fn show_system(window: &AppWindow) {
     let prefs = window.global::<Prefs>();
     prefs.set_can_share(koeyo_screen::SUPPORTED);
     prefs.set_can_control(koeyo_screen::CONTROLLED);
-    let lending = window.global::<Lending>();
-    lending.set_possible(koeyo_screen::CONTROLLED);
     prefs.set_can_open_at_start(autostart::is_possible());
     prefs.set_opens_at_start(autostart::is_on());
-    // (Linux doesn't tell apps, or not all of them.)
+    // (Wayland doesn't tell apps. With X11, that's known once there's a window.)
     prefs.set_can_tell_minimized(cfg!(windows));
 }
 
@@ -180,14 +179,22 @@ impl App {
     }
 
     fn open_at_start(&self, opens: bool) {
-        let window = self.window();
-        if let Err(e) = autostart::set(opens) {
-            warn!("can't change what's opened at the start: {e:#}");
-            window.set_notice(format!("That can't be changed: {e:#}.").into());
-        }
-        window
-            .global::<Prefs>()
-            .set_opens_at_start(autostart::is_on());
+        let window = self.window.clone();
+        // (Linux' desktops may ask the user first.)
+        thread::spawn(move || {
+            let done = autostart::set(opens);
+            let is_on = autostart::is_on();
+            let told = window.upgrade_in_event_loop(move |window| {
+                if let Err(e) = done {
+                    warn!("can't change what's opened at the start: {e:#}");
+                    window.set_notice(format!("That can't be changed: {e:#}.").into());
+                }
+                window.global::<Prefs>().set_opens_at_start(is_on);
+            });
+            if let Err(e) = told {
+                warn!("can't say whether koeyo opens at the start: {e}");
+            }
+        });
     }
 
     /// The user wants another password, which they typed twice.

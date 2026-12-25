@@ -158,6 +158,8 @@ impl Share {
         let heard = move |event| match event {
             act::Event::Held(held) => tell(Event::Held(held)),
             act::Event::TakenBack => tell(Event::TakenBack),
+            #[cfg(target_os = "linux")]
+            act::Event::Refused(why) => tell(Event::Refused(why)),
             act::Event::Pictured(pictured) => {
                 orders.pictured.store(pictured, Ordering::Relaxed);
                 waker.wake();

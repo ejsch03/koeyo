@@ -45,6 +45,11 @@ use windows::{
 };
 
 impl Target {
+    /// Whether a viewer can be let control it.
+    pub const fn can_be_controlled(self) -> bool {
+        true
+    }
+
     /// The screen it's on.
     fn monitor(self) -> HMONITOR {
         match self {

@@ -211,9 +211,10 @@ mod imp {
 /// Linux' desktops open what has a file in a folder of the user's settings.
 #[cfg(not(windows))]
 mod imp {
-    use super::entry;
+    use super::{AT_START, entry};
     use crate::APP_ID;
-    use anyhow::{Context, Result};
+    use anyhow::{Context, Result, ensure};
+    use koeyo_screen::portal;
     use std::{
         fs, io,
         path::{Path, PathBuf},
@@ -224,9 +225,15 @@ mod imp {
         Some(folder.join(format!("{APP_ID}.desktop")))
     }
 
-    /// A Flatpak doesn't get to that folder, but to one of its own that nobody looks in.
+    /// A Flatpak doesn't get to that folder, but to one of its own that nobody looks in. So the
+    /// desktop is asked to do it. As it doesn't tell how it is, the file is in that other folder
+    /// as well.
+    fn is_sandboxed() -> bool {
+        std::env::var_os("FLATPAK_ID").is_some()
+    }
+
     pub fn is_possible() -> bool {
-        std::env::var_os("FLATPAK_ID").is_none() && file().is_some()
+        file().is_some()
     }
 
     pub fn is_on() -> bool {
@@ -235,6 +242,14 @@ mod imp {
 
     pub fn turn_on(program: &Path) -> Result<()> {
         let file = file().context("there's no folder for settings")?;
+        if is_sandboxed() {
+            let name = program.file_name().and_then(|name| name.to_str());
+            let command = [name.unwrap_or("koeyo"), AT_START];
+            ensure!(
+                portal::open_at_start(Some(&command))?,
+                "the desktop doesn't allow it"
+            );
+        }
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
         }
@@ -244,6 +259,9 @@ mod imp {
 
     pub fn turn_off() -> Result<()> {
         let file = file().context("there's no folder for settings")?;
+        if is_sandboxed() {
+            portal::open_at_start(None)?;
+        }
         match fs::remove_file(&file) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
                 Err(e).with_context(|| format!("can't remove {}", file.display()))

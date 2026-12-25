@@ -30,6 +30,9 @@ pub const FORMATS: [(u32, u32); 4] = [
     (SPA_VIDEO_FORMAT_RGBA, fourcc(b"AB24")),
 ];
 
+/// The largest pointer that there's room for, how large it usually is, and the smallest.
+const POINTERS: [u32; 3] = [64, 1, 1024];
+
 /// How many pictures there may be at once: one is drawn, one is the newest, and some are read.
 const BUFFERS: [i32; 3] = [6, 3, 10];
 
@@ -67,9 +70,31 @@ struct Buffer {
     number: u64,
 }
 
+/// How a pointer looks: red, green, blue and how much of it covers what's below, row after row.
+/// (The colors are as much less as it's see-through.)
+#[derive(Debug, PartialEq, Eq)]
+pub struct Drawing {
+    pub size: (u32, u32),
+    pub pixels: Vec<u8>,
+}
+
+/// The pointer, where the desktop doesn't draw it into the pictures.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pointer {
+    /// Whether it's there: apps may hide it, and it may be elsewhere.
+    pub shows: bool,
+    /// Where it is on the picture, and how far that's from the top left of the drawing.
+    pub at: (i32, i32),
+    pub inside: (i32, i32),
+    pub drawing: Option<Arc<Drawing>>,
+}
+
 #[derive(Default)]
 struct State {
     format: Option<Format>,
+    /// If the desktop tells of it, and whether that's news.
+    pointer: Option<Pointer>,
+    pointed: bool,
     buffers: Vec<Buffer>,
     /// How many there have been.
     count: u64,
@@ -315,6 +340,13 @@ impl Stream {
         })
     }
 
+    /// The pointer, if it moved or changed since the last time.
+    pub fn pointer(&self) -> Option<Pointer> {
+        let mut state = lock(&self.told.state);
+        let is_news = std::mem::take(&mut state.pointed);
+        state.pointer.clone().filter(|_| is_news)
+    }
+
     /// Whether pictures still come to that place.
     pub fn has(&self, number: u64) -> bool {
         let state = lock(&self.told.state);
@@ -428,6 +460,29 @@ impl Told {
         }
     }
 
+    /// Takes note of the pointer, if that comes with a picture. (Or without one.) Returns whether
+    /// it's another than before.
+    ///
+    /// # Safety
+    /// As for [`Self::picture`].
+    unsafe fn follow_pointer(&self, buffer: NonNull<pw_buffer>) -> bool {
+        // SAFETY: PipeWire says how many there are, and what they are.
+        let new = unsafe {
+            let raw = buffer.as_ref().buffer.as_ref();
+            let about = raw.map_or(&[][..], |raw| list(raw.metas, raw.n_metas));
+            let about = about.iter().find(|it| it.type_ == SPA_META_Cursor);
+            about.and_then(|it| memory(it))
+        };
+        let Some(told) = new else { return false };
+        let mut state = lock(&self.state);
+        let before = state.pointer.take();
+        let new = pointed(told, before.as_ref());
+        let is_news = before.as_ref() != new.as_ref();
+        state.pointer = new.or(before);
+        state.pointed |= is_news;
+        is_news
+    }
+
     /// What's in a place, if that's a picture.
     ///
     /// # Safety
@@ -477,6 +532,80 @@ fn age(at: i64) -> Duration {
     let now = now.tv_sec as i64 * 1_000_000_000 + now.tv_nsec as i64;
     let age = u64::try_from(now - at).map(Duration::from_nanos);
     age.ok().filter(|age| *age < MOST).unwrap_or_default()
+}
+
+/// What the desktop says of the pointer, given how that was before. `None` if that's nothing.
+fn pointed(told: &[u8], before: Option<&Pointer>) -> Option<Pointer> {
+    let about: spa_meta_cursor = read(told, 0)?;
+    let before = before.cloned().unwrap_or_default();
+    if about.id == 0 {
+        // (Where it was, it may be again.)
+        return Some(Pointer {
+            shows: false,
+            ..before
+        });
+    }
+    let drawing = match about.bitmap_offset as usize {
+        // It looks as before.
+        0 => before.drawing,
+        offset => drawing(told, offset).map(Arc::new),
+    };
+    Some(Pointer {
+        shows: drawing.is_some(),
+        at: (about.position.x, about.position.y),
+        inside: (about.hotspot.x, about.hotspot.y),
+        drawing,
+    })
+}
+
+/// The pointer's looks, unless it has none.
+fn drawing(told: &[u8], offset: usize) -> Option<Drawing> {
+    let about: spa_meta_bitmap = read(told, offset)?;
+    let (width, height) = (about.size.width as usize, about.size.height as usize);
+    let pitch = usize::try_from(about.stride).ok()?;
+    if width == 0 || height == 0 || pitch < width * 4 {
+        return None;
+    }
+    let is_blue_first = match about.format {
+        SPA_VIDEO_FORMAT_BGRA => true,
+        SPA_VIDEO_FORMAT_RGBA => false,
+        _ => return None,
+    };
+    let from = told.get(offset.checked_add(about.offset as usize)?..)?;
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for row in 0..height {
+        pixels.extend_from_slice(from.get(row * pitch..)?.get(..width * 4)?);
+    }
+    if is_blue_first {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+    }
+    Some(Drawing {
+        size: (about.size.width, about.size.height),
+        pixels,
+    })
+}
+
+/// One of PipeWire's plain structures, from that far into some memory.
+fn read<T: Copy + Plain>(from: &[u8], offset: usize) -> Option<T> {
+    let from = from.get(offset..)?.get(..size_of::<T>())?;
+    // SAFETY: there's as much, and it may be anything.
+    Some(unsafe { from.as_ptr().cast::<T>().read_unaligned() })
+}
+
+/// Whatever is in memory, it's one of these.
+trait Plain {}
+impl Plain for spa_meta_cursor {}
+impl Plain for spa_meta_bitmap {}
+
+/// What's in memory for something that comes with a picture.
+///
+/// # Safety
+/// It must be as PipeWire has it.
+unsafe fn memory(about: &spa_meta) -> Option<&[u8]> {
+    // SAFETY: that's up to the caller.
+    (!about.data.is_null()).then(|| unsafe { list(about.data.cast::<u8>(), about.size) })
 }
 
 /// What comes with a picture, if it does.
@@ -587,17 +716,24 @@ unsafe extern "C" fn param_changed(data: *mut c_void, id: u32, param: *const spa
         ),
         (SPA_PARAM_BUFFERS_dataType, 0, Pod::Flags(places)),
     ];
-    let meta = |kind, size: usize| {
+    let meta = |kind, size: Pod| {
         let about = [
             (SPA_PARAM_META_type, 0, Pod::Id(kind)),
-            (SPA_PARAM_META_size, 0, Pod::Int(size as i32)),
+            (SPA_PARAM_META_size, 0, size),
         ];
         Object::new(SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta, &about)
     };
+    let size = |size: usize| Pod::Int(size as i32);
+    // (Only from desktops that don't draw it into the picture.)
+    let pointers = POINTERS.map(|side| {
+        let pixels = side as usize * side as usize * 4;
+        size(size_of::<spa_meta_cursor>() + size_of::<spa_meta_bitmap>() + pixels)
+    });
     told.tell(&[
         Object::new(SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, &buffers),
-        meta(SPA_META_Header, size_of::<spa_meta_header>()),
-        meta(SPA_META_VideoCrop, size_of::<spa_meta_region>()),
+        meta(SPA_META_Header, size(size_of::<spa_meta_header>())),
+        meta(SPA_META_VideoCrop, size(size_of::<spa_meta_region>())),
+        meta(SPA_META_Cursor, Pod::Range(Box::new(pointers))),
     ]);
 }
 
@@ -627,6 +763,8 @@ unsafe extern "C" fn process(data: *mut c_void) {
     while let Some(raw) =
         NonNull::new(unsafe { (told.library).pw_stream_dequeue_buffer(told.stream) })
     {
+        // SAFETY: as above.
+        any |= unsafe { told.follow_pointer(raw) };
         let state = lock(&told.state);
         let buffer = state.buffers.iter().find(|it| it.raw == raw).copied();
         let format = state.format;
@@ -649,5 +787,57 @@ unsafe extern "C" fn process(data: *mut c_void) {
     }
     if any {
         told.waker.wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a desktop writes of a pointer, whose drawing is 2x2 pixels in rows of 12 bytes.
+    fn told(id: u32, at: i32, drawing: Option<(u32, u32)>) -> Vec<u8> {
+        let words = [
+            id,
+            0,
+            at as u32,
+            7,
+            1,
+            2,
+            if drawing.is_some() { 28 } else { 0 },
+        ];
+        let mut told: Vec<u8> = words.iter().flat_map(|word| word.to_ne_bytes()).collect();
+        if let Some((format, side)) = drawing {
+            let about = [format, side, side, 12, 20];
+            told.extend(about.iter().flat_map(|word| word.to_ne_bytes()));
+            for row in 0..side as u8 {
+                told.extend([10, 20, 30, 40, 50, 60, 70, 80].map(|it| it + row));
+                told.extend([0xff; 4]);
+            }
+        }
+        told
+    }
+
+    #[test]
+    fn the_pointer_is_as_the_desktop_says() {
+        let blue_first = Some((SPA_VIDEO_FORMAT_BGRA, 2));
+        let first = pointed(&told(1, -3, blue_first), None).unwrap();
+        assert!(first.shows);
+        assert_eq!((first.at, first.inside), ((-3, 7), (1, 2)));
+        let drawing = first.drawing.clone().unwrap();
+        assert_eq!(drawing.size, (2, 2));
+        assert_eq!(drawing.pixels[..8], [30, 20, 10, 40, 70, 60, 50, 80]);
+        assert_eq!(drawing.pixels[8..12], [31, 21, 11, 41]);
+        // It moves, and looks as before.
+        let second = pointed(&told(1, 5, None), Some(&first)).unwrap();
+        assert_eq!((second.at.0, &second.drawing), (5, &first.drawing));
+        // Gone, or without looks, is hidden.
+        assert!(!pointed(&told(0, 0, None), Some(&second)).unwrap().shows);
+        let empty = Some((SPA_VIDEO_FORMAT_RGBA, 0));
+        assert!(!pointed(&told(1, 5, empty), Some(&second)).unwrap().shows);
+        // What's cut short is nothing.
+        let mut short = told(1, 5, blue_first);
+        short.truncate(60);
+        assert!(!pointed(&short, None).unwrap().shows);
+        assert_eq!(pointed(&short[..20], None), None);
     }
 }

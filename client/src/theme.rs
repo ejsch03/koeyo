@@ -457,7 +457,7 @@ pub fn title_bar(window: &AppWindow, look: &Look) {
 }
 
 /// Linux draws the bar at the top as its own theme has it, or the window does, as on GNOME: light
-/// or dark, as the theme is, once there's a window.
+/// or dark, as the theme is, once there's a window. KDE takes the theme's colors, too.
 #[cfg(not(windows))]
 pub fn title_bar(window: &AppWindow, look: &Look) {
     bar(window, look.light);
@@ -476,6 +476,8 @@ fn bar(window: &AppWindow, light: bool) {
     window
         .window()
         .with_winit_window(|window| window.set_theme(Some(bar)));
+    #[cfg(target_os = "linux")]
+    crate::title::color(window);
 }
 
 #[cfg(test)]

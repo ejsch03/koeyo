@@ -57,6 +57,13 @@ arboard = { version = "3.7.0", default-features = false, features = ["image-data
 # Sound through PulseAudio (or PipeWire, which speaks it), with its names for devices; ALSA if neither
 # is there.
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
+# What winit leaves out on Wayland: files that are dragged into the window, its title bar's colors on
+# KDE, and coming to the front.
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-protocols-plasma = { version = "0.3.12", features = ["client"] }
+# The same on X11, and hiding a window that's minimized.
+x11rb = "0.13.2"
 # Whether anything beside the clock shows koeyo's icon: GNOME has nothing there, unless an
 # extension adds it.
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }

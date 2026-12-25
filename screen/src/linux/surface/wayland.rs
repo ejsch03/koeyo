@@ -1,7 +1,7 @@
 //! On Wayland, it's a "subsurface" of the app's window.
 
 use super::{Area, Place};
-use crate::lock;
+use crate::{linux::wayland, lock};
 use anyhow::{Context as _, Result, anyhow, ensure};
 use libloading::Library;
 use std::{
@@ -10,7 +10,6 @@ use std::{
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
-use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -30,11 +29,12 @@ use wayland_protocols::wp::viewporter::client::{
 
 /// A surface in the app's window.
 pub struct Child {
-    connection: Connection,
+    pub connection: Connection,
     /// What the desktop has to tell of it. (The app's own thread reads that, among all else.)
     queue: Mutex<(EventQueue<Frames>, Frames)>,
     handle: QueueHandle<Frames>,
-    parent: WlSurface,
+    /// The app's window.
+    pub parent: WlSurface,
     pub surface: WlSurface,
     subsurface: WlSubsurface,
     /// Says how large it is, whatever the pictures' size.
@@ -50,12 +50,11 @@ impl Child {
     /// They must be a `wl_display` that lasts as long as the program, and a `wl_surface`.
     pub unsafe fn new(display: NonNull<c_void>, window: NonNull<c_void>) -> Result<Self> {
         // SAFETY: that's up to the caller.
-        let (connection, window) = unsafe {
-            let backend = Backend::from_foreign_display(display.as_ptr().cast());
-            let surface = ObjectId::from_ptr(WlSurface::interface(), window.as_ptr().cast());
-            (Connection::from_backend(backend), surface)
+        let (connection, parent) = unsafe {
+            let connection = wayland::connection(display);
+            let parent = wayland::window(&connection, window).context("that's no window")?;
+            (connection, parent)
         };
-        let parent = WlSurface::from_id(&connection, window.context("that's no window")?)?;
         let (globals, queue) = registry_queue_init::<Frames>(&connection)?;
         let handle = queue.handle();
         let compositor: WlCompositor = globals.bind(&handle, 1..=4, ())?;
@@ -170,6 +169,7 @@ fn lay_out(
     let place = Place {
         size: ((across * pixels) as u32, (down * pixels) as u32),
         logical: (across * units, down * units),
+        at: (left * units, top * units),
         seen: inside(seen),
         picture: inside(picture),
         hole: hole.map(|(hole, corner)| (inside(hole), corner)),

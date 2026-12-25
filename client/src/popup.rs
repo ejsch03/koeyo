@@ -653,6 +653,7 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::{Open, Popup, Shows};
+    use crate::wayland;
     use anyhow::Result;
     use koeyo_common::proto::ChannelId;
     use std::{
@@ -689,14 +690,27 @@ mod imp {
             let proxy = Proxy::new(bus, NAME, PATH, NAME)?;
             let can: Vec<String> = proxy.call("GetCapabilities", &())?;
             let shown: Arc<Mutex<HashMap<ChannelId, u32>>> = Arc::default();
-            let (clicks, there) = (proxy.receive_signal("ActionInvoked")?, shown.clone());
+            let (told, there) = (proxy.receive_all_signals()?, shown.clone());
             thread::Builder::new()
                 .name("popup clicks".into())
                 .spawn(move || {
-                    for click in clicks {
-                        let Ok((clicked, _)) = click.body().deserialize::<(u32, String)>() else {
-                            continue;
+                    for told in told {
+                        let name = told.header().member().map(ToString::to_string);
+                        let Ok((clicked, said)) = told.body().deserialize::<(u32, String)>() else {
+                            continue; // it's about something else
                         };
+                        match name.as_deref() {
+                            Some("ActionInvoked") => {}
+                            // This comes first: the click may bring koeyo to the front. (All that
+                            // listen are told, whoever's was clicked.)
+                            Some("ActivationToken") => {
+                                if there.lock().unwrap().values().any(|id| *id == clicked) {
+                                    wayland::allow(said);
+                                }
+                                continue;
+                            }
+                            _ => continue,
+                        }
                         let there = there.lock().unwrap();
                         let channel = there.iter().find(|(_, id)| **id == clicked);
                         let channel = channel.map(|(channel, _)| *channel);

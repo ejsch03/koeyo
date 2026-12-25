@@ -7,6 +7,12 @@ const NOT_HERE: &str = "screens can't be shared or watched on this system yet";
 
 pub mod capture {
     pub use crate::kinds::capture::Target;
+
+    impl Target {
+        pub const fn can_be_controlled(self) -> bool {
+            false
+        }
+    }
 }
 
 pub mod sources {

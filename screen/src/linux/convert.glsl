@@ -9,12 +9,27 @@ uniform highp sampler2D picture;
 uniform ivec2 seen;  // how much of it there is; what's beyond is black...
 uniform ivec2 size;  // ...as far as this, and from there on, it's as at the edge
 uniform bool colors;
+uniform highp sampler2D pointer;
+uniform ivec4 pointer_at; // where it is, and its size: nowhere if that's nothing
 
 out vec4 value;
 
+// With the pointer over it. (Its colors are as much less as it's see-through.)
+vec3 with_pointer(ivec2 spot, vec3 color) {
+    ivec2 inside = spot - pointer_at.xy;
+    if (any(lessThan(inside, ivec2(0))) || any(greaterThanEqual(inside, pointer_at.zw))) {
+        return color;
+    }
+    vec4 over = texelFetch(pointer, inside, 0);
+    return over.rgb + color * (1.0 - over.a);
+}
+
 vec3 at(ivec2 spot) {
     spot = min(spot, size - 1);
-    return any(greaterThanEqual(spot, seen)) ? vec3(0.0) : texelFetch(picture, spot, 0).rgb;
+    if (any(greaterThanEqual(spot, seen))) {
+        return vec3(0.0);
+    }
+    return with_pointer(spot, texelFetch(picture, spot, 0).rgb);
 }
 
 void main() {

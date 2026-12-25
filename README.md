@@ -26,12 +26,12 @@ only does with an extension).
 ## Text
 
 Messages may have up to 10 files of up to 25 MB each, which the server keeps in the database.
-Pictures, GIFs among them, show in the channel; other files are saved from it. They're chosen
-with the plus next to the box, pasted like text (a screenshot is too), or dragged into the window
-from another program, a browser's pictures included. (On Linux, that takes X11: it doesn't work
-with Wayland.) The GIF button finds GIFs at [KLIPY](https://klipy.com), with the server's key in
-`KOEYO_KLIPY_KEY` (free, from partner.klipy.com); there are none without one. GIFs only move while at least a third of them is on the screen, and koeyo is; or only while the
-mouse is on them, for those who'd rather have it quiet.
+Pictures, GIFs among them, show in the channel; other files are saved from it. They're chosen with
+the plus next to the box, pasted like text (a screenshot is too), or dragged into the window from
+another program, a browser's pictures included. The GIF button finds GIFs at
+[KLIPY](https://klipy.com), with the server's key in `KOEYO_KLIPY_KEY` (free, from
+partner.klipy.com); there are none without one. GIFs only move while at least a third of them is on
+the screen, and koeyo is; or only while the mouse is on them, for those who'd rather have it quiet.
 
 Addresses of websites (`https://…`, `www.…`) are links, which open in the browser, and
 `[text](address)` is one that shows the text instead (`client/src/links.rs`). One that shows the
@@ -52,12 +52,13 @@ admin. The up arrow in an empty box edits one's last message, too. Others see th
 edited if that was later than 15 seconds after it was posted. Esc goes to the newest message.
 
 `@name` stands out, and calls whom it names: until they look at the channel, it has a red circle
-with the number of such messages, instead of the white dot of others that are new. On Windows,
-koeyo's icon in the taskbar has the number in all channels (`client/src/badge.rs`). It's heard, too,
-and while they use another app, the message pops up in a corner of the screen: clicking it leads to
-the channel (`client/src/popup.rs`). The system shows that, so nothing pops up while it's set not to
-disturb. Nor does it while someone shares a whole screen, where others would read it. Channels that
-someone muted don't call them at all.
+with the number of such messages, instead of the white dot of others that are new. koeyo's icon in
+the taskbar has the number in all channels (`client/src/badge.rs`): on Linux, that's the one beside
+the clock, and in KDE and others that show such numbers, the one among the windows too. It's heard,
+too, and while they use another app, the message pops up in a corner of the screen: clicking it
+leads to the channel (`client/src/popup.rs`). The system shows that, so nothing pops up while it's
+set not to disturb. Nor does it while someone shares a whole screen, where others would read it.
+Channels that someone muted don't call them at all.
 
 The server keeps which message was the last that each person has seen in each channel. So what came
 while they weren't connected is there once they are, and what they read with one koeyo isn't new to
@@ -109,17 +110,19 @@ They're kept on the computer, for whoever uses it (`client/src/settings.rs`), bu
 - **Notifications**: whether messages that mention one pop up and are heard, and a button to try it.
 - **Voice & Video**: the microphone and the speakers, whether noise is removed, how loud chimes are
   (or that there are none), and how one's screen is shared.
-- **Appearance**: the theme, and whether the clock goes to 12 or to 24.
+- **Appearance**: the theme, and whether the clock goes to 12 or to 24. The window's title bar takes
+  the theme's colors with Windows and KDE (`client/src/title.rs`), and is light or dark with others.
 - **Accessibility**: how large everything is, and whether GIFs move by themselves.
 - **Keyboard**: which keys do what.
 - **System**: opening koeyo when the computer starts, with its window or only beside the clock;
-  whether closing the window quits, and whether minimizing it hides it, too (on Windows).
+  whether closing the window quits, and whether minimizing it hides it, too. (Not with Wayland,
+  which doesn't tell apps that they're minimized.)
 - **Updates**: a button that looks for a newer koeyo at once, and one that installs it.
 - **About**: the version, the website and the source code.
 
 What opens when the computer starts is written where the system keeps that
-(`client/src/autostart.rs`): Windows' own settings and the Task Manager show it, too. A Flatpak can't
-do that, but the desktop's settings may.
+(`client/src/autostart.rs`): Windows' own settings and the Task Manager show it, too. For a Flatpak,
+the desktop does that, and may ask first.
 
 ## Voice
 
@@ -208,10 +211,10 @@ different: those on Windows and those on Linux watch each other.
   With NVIDIA's, koeyo can't share or watch on Linux yet, as their driver has no VA-API.
 - **Sound** is all that plays except koeyo's (`sound.rs`), for windows as well: the desktop doesn't
   say which app a window is of.
-- **Not possible yet**: giving someone control, or taking it; hiding the pointer; and asking the GPU
-  for more speed, or for koeyo's work to come before a game's.
+- **Not possible**: asking the GPU for more speed, or for koeyo's work to come before a game's, as
+  only the system's administrator can.
 
-The one who shares sees who watches, and may give one of them **control** (on Windows, both): that viewer then uses
+The one who shares sees who watches, and may give one of them **control**: that viewer then uses
 what's shared with their own mouse and keyboard, after "Take control" or Ctrl+Alt+Shift+Z.
 
 - **It ends** when the one who shares takes it back (with the button, or with Ctrl+Alt+Shift+Z
@@ -227,6 +230,14 @@ what's shared with their own mouse and keyboard, after "Take control" or Ctrl+Al
   that hide it, they get how the mouse moved, rather than where it is.
 - **Not possible**: apps that run as administrator, and Windows' own questions about that, don't
   take it, as Windows keeps other apps from using them. Gamepads aren't passed on.
+- **On Linux**, the desktop asks the one who shares whether it's all right, each time, and shows
+  while someone has control (`screen/src/linux/control`). It goes by its portal for remote desktops,
+  which KDE and GNOME have, but not Sway or Hyprland. It's only for whole screens, as nobody but the
+  desktop knows where a window is. What takes control back is a shortcut that the desktop has to
+  know of, and asks about the first time. Where it doesn't have such shortcuts, only koeyo's own
+  window hears it. The pointer is always in the pictures, so viewers see it a moment later than
+  their own. Controlling others' screens works with all desktops, but some keep Alt+Tab and such for
+  themselves, or ask first.
 
 ## Pictures
 

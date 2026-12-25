@@ -134,6 +134,9 @@ pub mod share {
         Held(bool),
         /// The user took control back, with the keys that do so.
         TakenBack,
+        /// Nobody can control it, for that reason if the user doesn't know it: some desktops ask
+        /// them.
+        Refused(Option<String>),
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq)]

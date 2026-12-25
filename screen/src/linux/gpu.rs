@@ -2,6 +2,7 @@
 
 use super::{
     egl::{Context, Display, For, Image, Shared, gl},
+    pipewire::Pointer,
     va,
 };
 use crate::lock;
@@ -166,7 +167,9 @@ pub struct Texture {
     pub image: Arc<Image>,
     /// How much of it is a picture, from the top left.
     pub size: (u32, u32),
-    /// Whoever reads it makes it this large, if that's not all there is to do.
+    /// Whoever reads it draws the pointer over it, if that isn't in it already...
+    pub pointer: Option<Arc<Pointer>>,
+    /// ...and makes it this large, if that's not all there is to do.
     pub scaled: Option<(u32, u32)>,
 }
 
@@ -175,6 +178,7 @@ impl Texture {
         Self {
             image: Arc::new(image),
             size,
+            pointer: None,
             scaled: None,
         }
     }

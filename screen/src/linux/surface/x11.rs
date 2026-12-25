@@ -18,7 +18,8 @@ use x11rb::{
 pub struct Child {
     connection: RustConnection,
     root: u32,
-    parent: u32,
+    /// The app's window.
+    pub parent: u32,
     pub window: u32,
     /// How its pixels are.
     pub visual: u32,
@@ -93,6 +94,7 @@ impl Child {
         let place = Place {
             size: (size.0 as u32, size.1 as u32),
             logical: size,
+            at: (seen.x, seen.y),
             seen: Area { x: 0, y: 0, ..seen },
             picture: inside(picture),
             // (It's the window that has it.)

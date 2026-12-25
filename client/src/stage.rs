@@ -75,7 +75,7 @@ pub fn handle(window: &AppWindow) -> Result<HWND> {
 
 /// The window, as Wayland or X11 knows it.
 #[cfg(target_os = "linux")]
-fn parent(window: &AppWindow) -> Result<Parent> {
+pub fn parent(window: &AppWindow) -> Result<Parent> {
     use anyhow::{Context, bail};
     use raw_window_handle::{
         HasDisplayHandle, HasWindowHandle, RawDisplayHandle as Display, RawWindowHandle as Window,
@@ -620,6 +620,13 @@ impl Stage {
                 // (It may have ended meanwhile.)
                 let holds = holds && watched.lent;
                 window.global::<Lending>().set_holds(holds);
+                // (It may have been hidden, which only the window itself undoes on Wayland.)
+                #[cfg(target_os = "linux")]
+                {
+                    use slint::winit_030::WinitWindowAccessor;
+                    let window = window.window();
+                    window.with_winit_window(|window| window.set_cursor_visible(true));
+                }
                 if holds {
                     // The window may never hear of their release. (Not at once, as this may be
                     // because of one.)
@@ -834,6 +841,10 @@ impl Stage {
                 self.lend(None);
                 None
             }
+            share::Event::Refused(why) => {
+                self.lend(None);
+                why.map(|why| format!("You can't give control: {why}."))
+            }
             share::Event::Give(..) => None,
         }
     }
@@ -888,6 +899,14 @@ impl Stage {
             lending.set_viewers(ModelRc::new(VecModel::from(rows)));
         }
         lending.set_whole(self.shares_screen());
+        let shared = self.shared.as_ref();
+        lending.set_possible(shared.is_some_and(|it| it.what.target.can_be_controlled()));
+    }
+
+    /// Whether the user lets someone control what they share.
+    #[cfg(target_os = "linux")]
+    pub fn is_lent(&self) -> bool {
+        (self.shared.as_ref()).is_some_and(|shared| shared.lent.is_some())
     }
 
     /// Whether others see all of a screen of the user's.

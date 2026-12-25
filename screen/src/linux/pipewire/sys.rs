@@ -1372,3 +1372,23 @@ impl PipeWire {
         (self.pw_init)(argc, argv)
     }
 }
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct spa_meta_bitmap {
+    pub format: u32,
+    pub size: spa_rectangle,
+    pub stride: i32,
+    pub offset: u32,
+}
+const _: () = assert!(::std::mem::size_of::<spa_meta_bitmap>() == 20);
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct spa_meta_cursor {
+    pub id: u32,
+    pub flags: u32,
+    pub position: spa_point,
+    pub hotspot: spa_point,
+    pub bitmap_offset: u32,
+}
+const _: () = assert!(::std::mem::size_of::<spa_meta_cursor>() == 28);

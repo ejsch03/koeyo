@@ -10,6 +10,8 @@ use slint::{CloseRequestResponse, ComponentHandle, Image, Rgba8Pixel, SharedPixe
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use tracing::warn;
 
+#[cfg(not(windows))]
+pub use imp::folder;
 pub use imp::{drawing, has_tray, show_hidden};
 
 /// How often a hidden one looks whether it was told.
@@ -19,7 +21,9 @@ const LOOK: Duration = Duration::from_millis(200);
 /// hidden at first.
 pub fn start(window: &AppWindow, now_hidden: bool) -> Result<Tray> {
     let tray = Tray::new()?;
-    tray.set_logo(logo(imp::icon_size()));
+    tray.set_logo(icon(0));
+    #[cfg(not(windows))]
+    crate::badge::follow(&tray);
     window.set_logo(logo(64));
 
     let hidden = Rc::new(RefCell::new(None));
@@ -36,6 +40,8 @@ pub fn start(window: &AppWindow, now_hidden: bool) -> Result<Tray> {
         let _ = slint::quit_event_loop();
     });
     // Has whoever starts koeyo again show this one, from when it's hidden.
+    #[cfg(not(windows))]
+    let hides = window.as_weak();
     let wait = Rc::new(move || {
         // (Not at once, as it ends what calls it.)
         let show = show.clone();
@@ -44,6 +50,8 @@ pub fn start(window: &AppWindow, now_hidden: bool) -> Result<Tray> {
             Ok(now) => *hidden.borrow_mut() = Some(now),
             Err(e) => warn!("only the icon can show this again: {e:#}"),
         }
+        #[cfg(not(windows))]
+        imp::hiding(&hides);
     });
     if now_hidden {
         wait();
@@ -80,9 +88,27 @@ pub fn start(window: &AppWindow, now_hidden: bool) -> Result<Tray> {
     Ok(tray)
 }
 
+/// The icon beside the clock, while so many messages name the user. (Windows has that number on
+/// the taskbar.)
+pub fn icon(calls: usize) -> Image {
+    let size = imp::icon_size();
+    if cfg!(windows) || calls == 0 {
+        return logo(size);
+    }
+    #[allow(unused_mut)]
+    let mut pixels = crate::logo::draw(size);
+    #[cfg(not(windows))]
+    crate::badge::put(&mut pixels, size, calls);
+    image(size, pixels)
+}
+
 /// koeyo's logo, this many pixels wide.
 fn logo(size: u32) -> Image {
-    let bytes: Vec<u8> = crate::logo::draw(size).into_iter().flatten().collect();
+    image(size, crate::logo::draw(size))
+}
+
+fn image(size: u32, pixels: Vec<[u8; 4]>) -> Image {
+    let bytes: Vec<u8> = pixels.into_iter().flatten().collect();
     Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
         &bytes, size, size,
     ))
@@ -265,34 +291,49 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::LOOK;
-    use crate::AppWindow;
+    use crate::{AppWindow, stage, wayland, x11};
     use anyhow::{Context, Result};
-    use slint::{ComponentHandle, Timer, TimerMode, winit_030::WinitWindowAccessor as _};
+    use koeyo_screen::surface::Parent;
+    use slint::{ComponentHandle, Timer, TimerMode, Weak, winit_030::WinitWindowAccessor as _};
     use std::{
-        fs, io,
+        fs,
+        io::{self, Read as _, Write as _},
         os::unix::net::{UnixListener, UnixStream},
         path::PathBuf,
+        time::Duration,
     };
     use tracing::warn;
 
-    /// Where the socket is: with the user's others, which nobody else gets into. (A Flatpak's
-    /// are its own, but for its app's folder, which each one that runs shares.)
-    fn address() -> Option<PathBuf> {
+    /// Where the user's programs have what's only there while they run, which nobody else gets
+    /// into. (A Flatpak's is its own, but for its app's folder, which each one that runs shares,
+    /// and which the desktop finds in the same place.)
+    pub fn folder() -> Option<PathBuf> {
         let mut path = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
         if let Some(app) = std::env::var_os("FLATPAK_ID") {
             path.push("app");
             path.push(app);
         }
+        Some(path)
+    }
+
+    /// Where the socket is.
+    fn address() -> Option<PathBuf> {
         // (Tests leave alone the one that's used on this computer.)
-        Some(path.join(match cfg!(test) {
+        Some(folder()?.join(match cfg!(test) {
             true => "koeyo-test-show",
             false => "koeyo-show",
         }))
     }
 
     /// Shows the koeyo that's hidden, if there is one: whoever starts it again means that one.
+    /// (Whatever started this one lets it come to the front, which is for that one, then.)
     pub fn show_hidden() -> bool {
-        address().is_some_and(|address| UnixStream::connect(address).is_ok())
+        let Some(mut hidden) = address().and_then(|it| UnixStream::connect(it).ok()) else {
+            return false;
+        };
+        let token = wayland::passed_on().unwrap_or_default();
+        let _ = hidden.write_all(token.as_bytes());
+        true
     }
 
     /// There while the window is hidden.
@@ -312,7 +353,10 @@ mod imp {
             listener.set_nonblocking(true)?;
             let look = Timer::default();
             look.start(TimerMode::Repeated, LOOK, move || {
-                if told(&listener) {
+                if let Some(token) = told(&listener) {
+                    if !token.is_empty() {
+                        wayland::allow(token);
+                    }
                     show();
                 }
             });
@@ -329,12 +373,19 @@ mod imp {
         }
     }
 
-    /// Whether another koeyo connected since it was last looked at.
-    fn told(listener: &UnixListener) -> bool {
-        let mut told = false;
+    /// What another koeyo passed on, if one connected since it was last looked at.
+    fn told(listener: &UnixListener) -> Option<String> {
+        /// It writes as soon as it's connected.
+        const PATIENCE: Duration = Duration::from_millis(100);
+        let mut told = None;
         loop {
             match listener.accept() {
-                Ok(_) => told = true,
+                Ok((from, _)) => {
+                    let mut token = String::new();
+                    let _ = from.set_read_timeout(Some(PATIENCE));
+                    let _ = from.take(4096).read_to_string(&mut token);
+                    told = Some(token);
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return told,
                 Err(e) => {
                     warn!("can't hear another koeyo: {e}");
@@ -366,6 +417,20 @@ mod imp {
     /// The window is being drawn.
     pub fn drawing() {}
 
+    /// The window is about to be hidden.
+    pub fn hiding(window: &Weak<AppWindow>) {
+        let window = window.clone();
+        // (Once it is.)
+        Timer::single_shot(Duration::ZERO, move || {
+            let hidden = window.upgrade().filter(|it| !it.window().is_visible());
+            if let Some(Ok(Parent::X11(_, number))) = hidden.map(|it| stage::parent(&it))
+                && let Err(e) = x11::withdraw(number)
+            {
+                warn!("the window may still be in the taskbar: {e:#}");
+            }
+        });
+    }
+
     pub fn bring_up(window: &AppWindow) {
         if let Err(e) = window.show() {
             return warn!("can't show the window: {e}");
@@ -379,7 +444,9 @@ mod imp {
             };
             if let Ok(shown) = window.window().winit_window().await {
                 crate::theme::title_bar_again(&window);
+                // (The one is for X11, the other for Wayland.)
                 shown.focus_window();
+                wayland::bring_up(&window);
             }
         };
         if let Err(e) = slint::spawn_local(shown) {
@@ -397,10 +464,10 @@ mod imp {
             let address = address().unwrap();
             let listener = UnixListener::bind(&address).unwrap();
             listener.set_nonblocking(true).unwrap();
-            assert!(!told(&listener));
+            assert_eq!(told(&listener), None);
             assert!(show_hidden() && show_hidden());
-            assert!(told(&listener), "twice is once");
-            assert!(!told(&listener));
+            assert!(told(&listener).is_some(), "twice is once");
+            assert_eq!(told(&listener), None);
             drop(listener);
             fs::remove_file(&address).unwrap();
             assert!(!show_hidden());

@@ -4,7 +4,7 @@ use super::{
     egl::{Context, Image, UNKNOWN_LAYOUT, fourcc, gl},
     gpu::{Gpu, Texture, Upload},
     outputs,
-    pipewire::{Lease, Picture, Stream},
+    pipewire::{Lease, Picture, Pointer, Stream},
     portal,
 };
 pub use crate::kinds::capture::Target;
@@ -21,9 +21,15 @@ const UPLOADS: usize = 6;
 
 impl Target {
     /// What the user chose, as the desktop has it.
-    fn session(self) -> Option<Arc<portal::Session>> {
+    pub(super) fn session(self) -> Option<Arc<portal::Session>> {
         let (Self::Window(number) | Self::Screen(number)) = self;
         portal::find(number)
+    }
+
+    /// Whether a viewer can be let control it, if the user allows that when the desktop asks.
+    pub fn can_be_controlled(self) -> bool {
+        self.session()
+            .is_some_and(|session| session.can_be_controlled)
     }
 
     /// Whether it's still there.
@@ -75,8 +81,8 @@ impl Waker {
     }
 }
 
-/// Whether the pointer can be left out of pictures. (The desktop is only asked once, before the
-/// user chooses.)
+/// Whether the pointer can be left out of pictures, for the viewer's own to be in its place: nobody
+/// here knows what it stands for, only how it looks.
 pub const fn can_hide_pointer() -> bool {
     false
 }
@@ -88,7 +94,7 @@ pub struct Frame {
     /// How long ago it was drawn.
     pub age: Duration,
     /// The desktop draws nothing else there meanwhile.
-    _lease: Option<Lease>,
+    _lease: Option<Arc<Lease>>,
 }
 
 impl Frame {
@@ -116,6 +122,10 @@ pub struct Capture {
     /// What does that, and which pixels and size it's for.
     context: Option<Arc<Mutex<Context>>>,
     uploaded: (u32, (u32, u32)),
+    /// The pointer, if the desktop leaves that to us, and the last picture, for when only the
+    /// pointer moves.
+    pointer: Option<Arc<Pointer>>,
+    last: Option<(Texture, Option<Arc<Lease>>)>,
 }
 
 impl Capture {
@@ -134,7 +144,10 @@ impl Capture {
             }
             layouts
         };
-        let size = session.size.and_then(|(width, height)| {
+        // (A screen without a monitor becomes as large as what's asked for here, so it has to be
+        // what it has already.)
+        let size = session.position.and_then(outputs::size).or(session.size);
+        let size = size.and_then(|(width, height)| {
             let side = |side: i32| u32::try_from(side).ok().filter(|side| *side > 0);
             side(width).zip(side(height))
         });
@@ -147,15 +160,20 @@ impl Capture {
             uploads: Vec::new(),
             context: None,
             uploaded: Default::default(),
+            pointer: None,
+            last: None,
         })
     }
 
-    /// (See [`can_hide_pointer`].)
+    /// (It always is: see [`can_hide_pointer`].)
     pub const fn show_pointer(&mut self, _show: bool) {}
 
     /// The newest picture, if there's one that wasn't taken yet.
     pub fn take(&mut self) -> Result<Option<Frame>> {
         let stream = self.stream.clone();
+        let pointer = stream.pointer().map(Arc::new);
+        let points = pointer.is_some();
+        self.pointer = pointer.or(self.pointer.take());
         self.images.retain(|(number, _)| stream.has(*number));
         let taken = stream.take(|picture| {
             let image = match picture.is_shared() {
@@ -171,22 +189,54 @@ impl Capture {
             Ok(image.map(|image| (image, picture.size, picture.age)))
         })?;
         let Some((picture, lease)) = taken else {
-            return Ok(None);
+            return Ok(self
+                .last
+                .clone()
+                .filter(|_| points)
+                .map(|(texture, lease)| {
+                    let size = texture.size;
+                    self.tell_pointer(size);
+                    Frame {
+                        size,
+                        texture: Texture {
+                            pointer: self.pointer.clone(),
+                            ..texture
+                        },
+                        age: Duration::ZERO,
+                        _lease: lease,
+                    }
+                }));
         };
         let Some((image, size, age)) = picture else {
             stream.use_memory();
             return Ok(None);
         };
+        let texture = Texture {
+            image,
+            size,
+            pointer: self.pointer.clone(),
+            scaled: None,
+        };
+        let lease = lease.map(Arc::new);
+        self.last = Some((texture.clone(), lease.clone()));
+        self.tell_pointer(size);
         Ok(Some(Frame {
-            texture: Texture {
-                image,
-                size,
-                scaled: None,
-            },
+            texture,
             size,
             age,
             _lease: lease,
         }))
+    }
+
+    /// Whoever lets a viewer control it goes by the pointer, too.
+    fn tell_pointer(&self, size: (u32, u32)) {
+        let Some(pointer) = &self.pointer else { return };
+        let share = |at: i32, length: u32| {
+            let last = i64::from(length.max(2)) - 1;
+            (i64::from(at).clamp(0, last) * i64::from(u16::MAX) / last) as u16
+        };
+        let at = (share(pointer.at.0, size.0), share(pointer.at.1, size.1));
+        *lock(&self.session.pointer) = Some((pointer.shows, at));
     }
 
     /// One in the GPU's memory, where it is.

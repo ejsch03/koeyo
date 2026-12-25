@@ -2,7 +2,7 @@
 //! the window's thread.
 
 pub mod calls;
-mod drops;
+pub mod drops;
 mod files;
 mod manage;
 mod options;
@@ -33,6 +33,10 @@ use koeyo_common::{
     proto::{self, *},
 };
 use koeyo_screen::share;
+#[cfg(target_os = "linux")]
+use koeyo_screen::surface::Parent;
+#[cfg(target_os = "linux")]
+use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use slint::{
     ComponentHandle, Model, ModelRc, ModelTracker, SharedString, Timer, TimerMode, VecModel, Weak,
     winit_030::{
@@ -43,6 +47,8 @@ use slint::{
         },
     },
 };
+#[cfg(target_os = "linux")]
+use std::cell::Cell;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -68,6 +74,10 @@ const TOAST: Duration = Duration::from_secs(3);
 
 /// How often GIFs are looked at, to show their next picture.
 const FRAME: Duration = Duration::from_millis(20);
+
+/// By then, a window that lost the keyboard because it's being minimized is.
+#[cfg(target_os = "linux")]
+const MINIMIZED: Duration = Duration::from_millis(300);
 
 /// How many times a lost connection is tried again, and how long it waits first.
 const RECONNECTS: [u64; 5] = [2, 4, 8, 15, 30];
@@ -316,6 +326,12 @@ async fn show(window: AppWindow, zoom: Rc<Zoom>, look: theme::Look, hidden: bool
     match window.window().winit_window().await {
         Ok(_) => {
             zoom.apply();
+            #[cfg(target_os = "linux")]
+            {
+                crate::wayland::start(&window);
+                let is_told = matches!(crate::stage::parent(&window), Ok(Parent::X11(..)));
+                window.global::<Prefs>().set_can_tell_minimized(is_told);
+            }
             theme::title_bar(&window, &look);
         }
         Err(e) => warn!("the window is shown as it comes: {e}"),
@@ -367,11 +383,24 @@ pub fn start(
     );
     slint::spawn_local(shown).expect("this is the window's thread");
     let (weak, hears, keys) = (window.as_weak(), zoom.clone(), commands.clone());
+    #[cfg(target_os = "linux")]
+    let held = Cell::default();
     window.window().on_winit_window_event(move |_, event| {
         if let Some(window) = weak.upgrade()
             && is_for_sharer(&window, event, &keys)
         {
             return EventResult::PreventDefault;
+        }
+        #[cfg(target_os = "linux")]
+        if takes_back(event, &held) {
+            Timer::single_shot(Duration::ZERO, || {
+                with_app(|app| {
+                    if app.stage.is_lent() {
+                        app.stage.lend(None);
+                        app.toast("You took control back.");
+                    }
+                });
+            });
         }
         if hears.hear(event, zoom_to) {
             return EventResult::PreventDefault;
@@ -391,6 +420,16 @@ pub fn start(
                 mind_who_looks();
             }
             WindowEvent::Focused(true) => mind_who_looks(),
+            // On X11, that's all that's heard of it, and it comes before the window is minimized.
+            #[cfg(target_os = "linux")]
+            WindowEvent::Focused(false) => {
+                let weak = weak.clone();
+                Timer::single_shot(MINIMIZED, move || {
+                    if let Some(window) = weak.upgrade() {
+                        hide_minimized(&window);
+                    }
+                });
+            }
             WindowEvent::RedrawRequested => tray::drawing(),
             // Text takes these and tells nobody. (Once the window itself knows where that was.)
             WindowEvent::MouseInput {
@@ -507,9 +546,34 @@ pub fn start(
     hidden
 }
 
-/// What's typed while the user controls what someone shares is for them, and nothing here. (The
-/// window doesn't hear of it then, or shouldn't: see `koeyo_screen`'s `control/take.rs`.) Whether
-/// that's what it is.
+/// Whether that's Ctrl+Alt+Shift+Z, which takes control back from who has it. The desktop tells of
+/// it whatever app is in front, if it does that at all: this is for the others, while it's koeyo.
+/// (On Windows, `koeyo_screen` hears it by itself.)
+#[cfg(target_os = "linux")]
+fn takes_back(event: &WindowEvent, held: &Cell<ModifiersState>) -> bool {
+    match event {
+        WindowEvent::ModifiersChanged(now) => {
+            held.set(now.state());
+            false
+        }
+        WindowEvent::KeyboardInput {
+            event,
+            is_synthetic: false,
+            ..
+        } => {
+            let all = ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SHIFT;
+            event.state == ElementState::Pressed
+                && !event.repeat
+                && event.physical_key == PhysicalKey::Code(KeyCode::KeyZ)
+                && held.get().contains(all)
+        }
+        _ => false,
+    }
+}
+
+/// What's done with the mouse or typed while the user controls what someone shares is for them,
+/// and nothing here. (The window doesn't hear of it then, or shouldn't: see `koeyo_screen`'s
+/// `control/take.rs`. On Wayland, it does all the same.) Whether that's what it is.
 fn is_for_sharer(
     window: &AppWindow,
     event: &WindowEvent,
@@ -534,6 +598,13 @@ fn is_for_sharer(
             holds && is_pressed
         }
         WindowEvent::Ime(Ime::Preedit(..) | Ime::Commit(_)) => holds,
+        #[cfg(target_os = "linux")]
+        WindowEvent::MouseInput {
+            state: ElementState::Pressed,
+            ..
+        }
+        | WindowEvent::MouseWheel { .. }
+        | WindowEvent::CursorMoved { .. } => holds,
         _ => false,
     }
 }
@@ -547,7 +618,10 @@ fn looks_at_chat(window: &AppWindow) -> bool {
 fn hide_minimized(window: &AppWindow) {
     let prefs = window.global::<Prefs>();
     let shown = window.window();
-    if prefs.get_minimizes() && shown.is_visible() && shown.is_minimized() {
+    // (Slint only looks when the window's size changes, which it doesn't on Linux.)
+    let asked = shown.with_winit_window(|window| window.is_minimized());
+    let is_minimized = asked.flatten().unwrap_or(false);
+    if prefs.get_minimizes() && shown.is_visible() && is_minimized {
         prefs.invoke_hide();
     }
 }

@@ -24,9 +24,15 @@ mod secret;
 mod settings;
 mod stage;
 mod theme;
+#[cfg(target_os = "linux")]
+mod title;
 mod tray;
 mod update;
 mod voice;
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
+mod x11;
 mod zoom;
 
 slint::include_modules!();
@@ -42,7 +48,9 @@ fn main() -> Result<()> {
     // Menus are drawn like the rest of the window, in its theme, rather than by Windows.
     // SAFETY: nothing runs yet that could read the environment meanwhile.
     unsafe { std::env::set_var("SLINT_NO_MUDA", "1") };
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+    // (zbus warns when a connection that's over is let go of, which is how giving control ends.)
+    let usual = "info,zbus::message_stream=error";
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| usual.into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
     if tray::show_hidden() {
@@ -64,7 +72,11 @@ fn main() -> Result<()> {
     // (The app shows the window, unless it's hidden at first.)
     slint::run_event_loop()?;
     app::calls::end();
+    #[cfg(target_os = "linux")]
+    wayland::end();
     window.hide()?;
+    #[cfg(target_os = "linux")]
+    title::end();
     network.stop();
     // An update that replaced koeyo starts, now that this one is done.
     update::start_installed();
