@@ -533,3 +533,109 @@ fn buffer((width, height): (u32, u32), left: u32) -> u32 {
     const PIXELS: u32 = 8;
     left.max(width * height / PIXELS)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        hevc::{Pps, Sets, Slice, Sps, Start, nal, units},
+        testing::{self, Scene},
+    };
+
+    /// AMD's driver writes headers of its own, made of what it reads in these.
+    #[test]
+    fn headers_say_what_was_meant() {
+        for gpu in testing::gpus() {
+            for size in [(1920, 1080), (1282, 718)] {
+                let mut scene = Scene::new(&gpu, size);
+                let source = Source {
+                    gpu: gpu.clone(),
+                    texture: scene.texture.clone(),
+                    size,
+                };
+                let cfg = EncoderConfig {
+                    bitrate: 10_000_000,
+                    fps: 60,
+                };
+                let Ok(mut encoder) = Encoder::new(&source, &cfg) else {
+                    continue; // it only decodes
+                };
+                let (mut meant, mut said) = (Sets::default(), Sets::default());
+                for id in 0..40 {
+                    // Some get lost now and then, and once, all that's kept.
+                    match id {
+                        12 => assert!(encoder.invalidate(9, 11).unwrap()),
+                        20 => assert!(encoder.invalidate(18, 19).unwrap()),
+                        30 => encoder.request_keyframe(),
+                        _ => {}
+                    }
+                    let mut kept: Vec<_> = (encoder.places.iter())
+                        .filter_map(|place| Some(place.kept?.1))
+                        .collect();
+                    kept.sort_unstable_by(|a, b| b.cmp(a));
+                    kept.truncate(encoder.places.len() - 1); // (it needs a place itself)
+                    let is_key = id % 30 == 0;
+                    let order = if is_key { 0 } else { encoder.order };
+                    if is_key {
+                        kept.clear();
+                    }
+                    let base = kept.first().copied().unwrap_or(0);
+                    let slice = encoder.stream.slice(order, &kept, base);
+                    let what = format!("{}, {size:?}, picture {id}", gpu.name);
+
+                    scene.draw(id);
+                    let mut data = Vec::new();
+                    encoder.encode(&scene.texture, &mut data, id).unwrap();
+                    let mut read = |sets: &mut Sets, data: &[u8]| {
+                        let units: Vec<_> = units(data).collect();
+                        units.iter().for_each(|unit| sets.take(unit).unwrap());
+                        let unit = units.last().unwrap();
+                        assert_eq!(
+                            crate::hevc::kind(unit),
+                            if is_key { nal::IDR_W_RADL } else { 1 }
+                        );
+                        let start = Start::read(unit, sets).unwrap().unwrap();
+                        let slice = Slice::read(unit, &start, None).unwrap();
+                        // What's up to the encoder, and told by what it writes:
+                        let slice = Slice {
+                            qp_delta: 0,
+                            sao_luma: false,
+                            sao_chroma: false,
+                            data_at: 0,
+                            left_out: 0,
+                            ..slice
+                        };
+                        let sps = Sps {
+                            max_transform_depth_inter: 0,
+                            max_transform_depth_intra: 0,
+                            ..start.sps.clone()
+                        };
+                        let pps = Pps {
+                            dependent_slices: false,
+                            ..start.pps.clone()
+                        };
+                        let start = Start {
+                            sps: &sps,
+                            pps: &pps,
+                            ..start
+                        };
+                        (format!("{start:#?}"), slice)
+                    };
+                    let parameters = if is_key {
+                        encoder.stream.parameters()
+                    } else {
+                        vec![]
+                    };
+                    // (Something has to come after it.)
+                    let meant = read(&mut meant, &[parameters, slice, vec![0xff]].concat());
+                    let said = read(&mut said, &data);
+                    let differences: Vec<_> = (meant.0.lines().zip(said.0.lines()))
+                        .filter(|(meant, said)| meant != said)
+                        .collect();
+                    assert!(differences.is_empty(), "{what}: {differences:#?}");
+                    assert_eq!(meant, said, "{what}");
+                }
+            }
+        }
+    }
+}
