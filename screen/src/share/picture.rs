@@ -4,8 +4,9 @@ use crate::{
     capture::Frame,
     encoder::{Source, picture_size},
     gpu::Gpu,
-    scale::{Scaled, Scaler, readable},
+    scale::{Scaler, readable},
 };
+pub use crate::scale::Scaled;
 use anyhow::{Context as _, Result};
 use std::sync::Arc;
 use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM};
@@ -155,10 +156,10 @@ impl Picture {
     }
 
     /// Where the picture is, or a copy of it. That's another texture for each picture.
-    pub fn texture<'a>(&'a self, copy: Option<&'a Scaled>) -> Result<&'a ID3D11Texture2D> {
+    pub fn texture(&self, copy: Option<&Scaled>) -> Result<ID3D11Texture2D> {
         match copy {
-            Some(copy) => Ok(copy.texture()),
-            None => Ok(self.content()?.texture()),
+            Some(copy) => Ok(copy.texture().clone()),
+            None => Ok(self.content()?.texture().clone()),
         }
     }
 
@@ -166,7 +167,7 @@ impl Picture {
     pub fn source(&self, copy: Option<&Scaled>) -> Result<Source> {
         Ok(Source {
             gpu: self.gpu.clone(),
-            texture: self.texture(copy)?.clone(),
+            texture: self.texture(copy)?,
             size: match copy {
                 Some(copy) => copy.size,
                 None => self.content()?.size,

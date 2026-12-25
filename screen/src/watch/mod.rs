@@ -9,7 +9,6 @@ use crate::{
     clocks::{Clocks, Work},
     control::take::Controller,
     decoder::Decoder,
-    gpu::Gpu,
     surface::{Canvas, Painter},
     timer::{Awake, FineTimer},
 };
@@ -22,7 +21,6 @@ use koeyo_common::{
 };
 use reception::Reception;
 use std::{
-    iter,
     sync::{
         Arc,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -196,13 +194,12 @@ impl Screen {
     fn new(canvas: &Canvas) -> Result<Self> {
         // That's done by the time that the GPU is open.
         let _ = thread::Builder::new().spawn(Painter::prepare);
-        let first = canvas.gpu()?;
         let mut why = None;
-        // One that the window isn't on will do, if that can't decode. (They're only opened then.)
-        let others = iter::once_with(Gpu::all).flatten().flatten();
-        for gpu in [first].into_iter().chain(others) {
-            match Decoder::new(&gpu) {
-                Ok(decoder) => {
+        // One that the window isn't on will do, if that can't decode.
+        for gpu in canvas.gpus()? {
+            let opened = gpu.and_then(|gpu| Ok((Decoder::new(&gpu)?, gpu)));
+            match opened {
+                Ok((decoder, gpu)) => {
                     tracing::info!(gpu = gpu.name, "watching");
                     return Ok(Self {
                         decoder,

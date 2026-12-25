@@ -35,9 +35,6 @@ pub struct Shared {
 /// `DRM_FORMAT_MOD_INVALID`
 pub const UNKNOWN_LAYOUT: u64 = 0x00ff_ffff_ffff_ffff;
 
-/// `DRM_FORMAT_MOD_LINEAR`
-pub const LINEAR: u64 = 0;
-
 /// What pixels are like, as `drm_fourcc.h` has it: four letters.
 pub const fn fourcc(name: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*name)
@@ -147,6 +144,7 @@ functions! {
     glScissor: fn(c_int, c_int, c_int, c_int),
     glClearColor: fn(f32, f32, f32, f32),
     glClear: fn(c_uint),
+    glBlendFunc: fn(c_uint, c_uint),
     glCreateShader: fn(c_uint) -> c_uint,
     glShaderSource: fn(c_uint, c_int, *const *const c_char, *const c_int),
     glCompileShader: fn(c_uint),
@@ -165,11 +163,9 @@ functions! {
     glUniform1f: fn(c_int, f32),
     glUniform2f: fn(c_int, f32, f32),
     glUniform2i: fn(c_int, c_int, c_int),
-    glUniform4f: fn(c_int, f32, f32, f32, f32),
     glUniform4fv: fn(c_int, c_int, *const f32),
     glDrawArrays: fn(c_uint, c_int, c_int),
     glReadPixels: fn(c_int, c_int, c_int, c_int, c_uint, c_uint, *mut c_void),
-    glFlush: fn(),
     glFinish: fn(),
 }
 
@@ -203,6 +199,9 @@ pub mod gl {
     pub const FRAMEBUFFER_COMPLETE: c_uint = 0x8cd5;
     pub const COLOR_BUFFER_BIT: c_uint = 0x4000;
     pub const SCISSOR_TEST: c_uint = 0x0c11;
+    pub const BLEND: c_uint = 0x0be2;
+    pub const ZERO: c_uint = 0;
+    pub const SRC_ALPHA: c_uint = 0x0302;
     pub const TRIANGLES: c_uint = 0x0004;
     pub const VERTEX_SHADER: c_uint = 0x8b31;
     pub const FRAGMENT_SHADER: c_uint = 0x8b30;
@@ -290,6 +289,11 @@ fn render_node(device: Handle) -> Option<PathBuf> {
     }
     let path = unsafe { CStr::from_ptr(path) };
     Some(PathBuf::from(path.to_str().ok()?))
+}
+
+/// Loads it, if it isn't yet.
+pub fn prepare() -> Result<()> {
+    loaded().map(drop)
 }
 
 /// What a GPU draws to, or for: textures only, or a system's windows.

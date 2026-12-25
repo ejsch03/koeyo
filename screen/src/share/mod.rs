@@ -4,12 +4,16 @@
 mod audience;
 mod broadcast;
 mod detail;
+#[cfg(windows)]
 mod head_start;
 mod pace;
+#[cfg(windows)]
 mod picture;
 mod renditions;
 
 pub use crate::kinds::share::{Event, Settings, Stats};
+#[cfg(target_os = "linux")]
+use crate::linux::{head_start, picture};
 use crate::{
     CRASHED, IfCrashed, Network,
     capture::{Capture, Waker, can_hide_pointer},
@@ -115,7 +119,10 @@ impl Share {
     /// Shares something else from now on, or another way. Nobody controls that yet.
     pub fn set(&self, settings: Settings) {
         self.take_back();
-        *lock(&self.orders.settings) = settings;
+        let last = std::mem::replace(&mut *lock(&self.orders.settings), settings);
+        if last.target != settings.target {
+            last.target.end();
+        }
         self.audience.waker().wake();
     }
 
@@ -210,6 +217,7 @@ impl Share {
 impl Drop for Share {
     fn drop(&mut self) {
         self.take_back();
+        lock(&self.orders.settings).target.end();
         self.orders.over.store(true, Ordering::Relaxed);
         self.audience.waker().wake();
     }

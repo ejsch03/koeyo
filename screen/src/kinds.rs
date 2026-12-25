@@ -10,6 +10,39 @@ pub mod capture {
     }
 }
 
+/// Not everything is said of every system.
+#[cfg(any(windows, target_os = "linux"))]
+pub mod work {
+    use std::{ops::AddAssign, time::Duration};
+
+    /// Pictures that a GPU encoded or decoded.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub struct Work {
+        pub pixels: u64,
+        pub took: Duration,
+    }
+
+    impl Work {
+        /// Decoding so many pixels, and drawing them. The GPU doesn't say how long that takes, so
+        /// it's what it takes an RTX 3070 with nothing else to do: 5 ms for a picture of
+        /// 2560x1440, and 10 to 17 for one of 3840x2160.
+        pub fn decoding(pixels: u64) -> Self {
+            const EACH: f64 = 1.6e-9;
+            Self {
+                pixels,
+                took: Duration::from_secs_f64(pixels as f64 * EACH),
+            }
+        }
+    }
+
+    impl AddAssign for Work {
+        fn add_assign(&mut self, other: Self) {
+            self.pixels += other.pixels;
+            self.took += other.took;
+        }
+    }
+}
+
 pub mod sources {
     use super::capture::Target;
 

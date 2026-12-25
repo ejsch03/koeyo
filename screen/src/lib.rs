@@ -1,8 +1,11 @@
 //! What sharing a screen takes from the computer: capturing windows and screens, encoding them
 //! on the GPU, decoding what others share, and showing it. And the sound that goes with it.
 //!
-//! All of it is Windows' for now. Elsewhere there's what the app uses of it all the same, which
-//! says that it can't be done there (`elsewhere.rs`), and [`SUPPORTED`] says so first.
+//! Windows and Linux each have their own way to do that. What's the same is what's sent when, and
+//! to whom ([`share`]), and what's made of it at the other end ([`watch`]): they find the rest
+//! under the same names, whatever the system. Linux' is in `linux`. Elsewhere there's what the
+//! app uses of it all the same, which says that it can't be done there (`elsewhere.rs`), and
+//! [`SUPPORTED`] says so first.
 
 mod kinds;
 
@@ -26,7 +29,7 @@ mod linux;
 pub mod scale;
 #[cfg(windows)]
 mod shader;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod share;
 #[cfg(windows)]
 pub mod sound;
@@ -36,18 +39,20 @@ pub mod sources;
 pub mod surface;
 #[cfg(windows)]
 pub mod timer;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub mod watch;
 
 #[cfg(target_os = "linux")]
-use linux::{decoder, gpu};
+pub use linux::{capture, sound, sources, surface};
+#[cfg(target_os = "linux")]
+use linux::{clocks, control, decoder, gpu, timer};
 
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod testing;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod elsewhere;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use elsewhere::{capture, share, sound, sources, surface, watch};
 
 #[cfg(windows)]
@@ -65,7 +70,10 @@ use std::{
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 
 /// Whether screens can be shared and watched here.
-pub const SUPPORTED: bool = cfg!(windows);
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
+
+/// Whether a viewer can be handed control of what's shared here, or be handed someone else's.
+pub const CONTROLLED: bool = cfg!(windows);
 
 /// The way to the server.
 pub trait Network: Send + Sync + 'static {

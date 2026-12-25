@@ -1,4 +1,4 @@
-//! Where koeyo can't share screens yet (anywhere but Windows): what the app uses of this crate,
+//! Where koeyo can't share screens yet (anywhere but Windows and Linux): what the app uses of this crate,
 //! which only says so. Nothing that shares, shows or records can be made, so what they'd do
 //! is never done. (The app looks at [`crate::SUPPORTED`] first, and doesn't even try.)
 
@@ -45,11 +45,11 @@ pub mod surface {
             bail!(NOT_HERE)
         }
 
-        pub fn place(&self, _seen: Area, _picture: Area) -> bool {
+        pub fn place(&self, _seen: Area, _picture: Area, _scale: f32) -> bool {
             match self.0 {}
         }
 
-        pub fn cut_out(&self, _seen: Area, _hole: Option<Area>, _corner: i32) {
+        pub fn cut_out(&self, _seen: Area, _hole: Option<Area>, _corner: i32) -> bool {
             match self.0 {}
         }
 

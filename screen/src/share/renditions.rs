@@ -11,14 +11,14 @@ use super::{
     broadcast::{Broadcast, Taker, Tally, Wire},
     detail::{Budget, Detail},
     pace::{Pace, Why},
-    picture::Picture,
+    picture::{Picture, Scaled},
 };
 use crate::{
     CRASHED, IfCrashed,
     capture::{Frame, Waker},
     clocks::Work,
     encoder::{Encoder, EncoderConfig, Source, picture_size},
-    scale::Scaled,
+    gpu::Texture,
 };
 use anyhow::{Context as _, Error, Result, anyhow, bail};
 use koeyo_common::{
@@ -36,7 +36,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 
 /// The most renditions at once (and encoders, with those left over). Each takes time on the
 /// GPU, some of the sharer's connection, and one of the encoders the driver allows.
@@ -141,11 +140,11 @@ impl Opener {
 /// What's to be encoded.
 struct Shot {
     /// The newest picture, or a smaller copy of it.
-    texture: ID3D11Texture2D,
+    texture: Texture,
     /// Its size, and that of the picture it's a copy of.
     size: (u32, u32),
     original: (u32, u32),
-    /// What Windows captured, if that's what is read: it stays as it is until this is gone.
+    /// What was captured, if that's what is read: it stays as it is until this is gone.
     frame: Option<Arc<Frame>>,
 }
 
@@ -157,6 +156,7 @@ impl Shot {
 }
 
 // SAFETY: any thread may use textures.
+#[cfg(windows)]
 unsafe impl Send for Shot {}
 
 /// Encodes a rendition on a thread of its own, so that nobody waits for that but its viewers.
@@ -411,7 +411,7 @@ impl Rendition {
         }
         let original = picture.size().unwrap_or_default();
         Ok(Shot {
-            texture: picture.texture(copy)?.clone(),
+            texture: picture.texture(copy)?,
             size: copy.map_or(original, |copy| copy.size),
             original,
             frame: picture.frame().filter(|_| copy.is_none()),
@@ -1107,7 +1107,6 @@ mod tests {
     };
     use koeyo_common::proto::Wishes;
     use std::collections::HashSet;
-    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
     const SIZE: (u32, u32) = (2560, 1440);
 
@@ -1358,7 +1357,7 @@ mod tests {
         let (outbox, done) = mpsc::channel();
         renditions.list[i].helper = Some(Helper { jobs, done });
         let shot = Shot {
-            texture: (gpu.texture(DXGI_FORMAT_B8G8R8A8_UNORM, SIZE, None)).unwrap(),
+            texture: testing::texture(gpu, SIZE),
             size: SIZE,
             original: SIZE,
             frame: None,

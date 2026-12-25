@@ -37,13 +37,13 @@ fn what_is_behind_another_window_is_not_seen() {
     };
     let app = window(0, 0, 400, 300);
     let surface = Surface::new(app).unwrap();
-    surface.place(area(50, 50, 200, 100), area(50, 50, 200, 100));
+    surface.place(area(50, 50, 200, 100), area(50, 50, 200, 100), 1.0);
     assert!(!surface.is_seen(), "the app's window is hidden");
     show(app, SW_SHOWNOACTIVATE);
     assert!(surface.is_seen());
     surface.hide();
     assert!(!surface.is_seen());
-    surface.place(area(50, 50, 200, 100), area(50, 50, 200, 100));
+    surface.place(area(50, 50, 200, 100), area(50, 50, 200, 100), 1.0);
     assert!(surface.is_seen());
 
     // It's behind another that's just as large.
@@ -52,9 +52,9 @@ fn what_is_behind_another_window_is_not_seen() {
     show(other, SW_SHOWNOACTIVATE);
     assert!(seen::is_behind(surface.window, other));
     // Not all of it is.
-    surface.place(area(49, 50, 200, 100), area(49, 50, 200, 100));
+    surface.place(area(49, 50, 200, 100), area(49, 50, 200, 100), 1.0);
     assert!(!seen::is_behind(surface.window, other));
-    surface.place(area(60, 60, 100, 50), area(60, 60, 100, 50));
+    surface.place(area(60, 60, 100, 50), area(60, 60, 100, 50), 1.0);
     assert!(seen::is_behind(surface.window, other));
     // The other one may be see-through, or below.
     let style = |style: WINDOW_EX_STYLE| unsafe {

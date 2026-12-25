@@ -11,7 +11,8 @@
 //! at full speed anyway.)
 
 use crate::gpu::Gpu;
-use std::{ffi::c_void, mem, ops::AddAssign, sync::OnceLock, time::Duration};
+pub use crate::kinds::work::Work;
+use std::{ffi::c_void, mem, sync::OnceLock, time::Duration};
 use windows::{
     Win32::System::{
         LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
@@ -30,33 +31,6 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// Without, everything takes at most this many times as long. (An RTX 3070 takes 3.5 times as
 /// long to encode.)
 const SLOWEST: f64 = 4.0;
-
-/// Pictures that a GPU encoded or decoded.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Work {
-    pub pixels: u64,
-    pub took: Duration,
-}
-
-impl Work {
-    /// Decoding so many pixels, and drawing them. The GPU doesn't say how long that takes, so
-    /// it's what it takes an RTX 3070 with nothing else to do: 5 ms for a picture of 2560x1440,
-    /// and 10 to 17 for one of 3840x2160.
-    pub fn decoding(pixels: u64) -> Self {
-        const EACH: f64 = 1.6e-9;
-        Self {
-            pixels,
-            took: Duration::from_secs_f64(pixels as f64 * EACH),
-        }
-    }
-}
-
-impl AddAssign for Work {
-    fn add_assign(&mut self, other: Self) {
-        self.pixels += other.pixels;
-        self.took += other.took;
-    }
-}
 
 /// Has a GPU run at full speed for as long as that's needed (see above).
 pub struct Clocks {

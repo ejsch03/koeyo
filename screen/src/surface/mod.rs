@@ -16,6 +16,7 @@ use anyhow::{Context as _, Result};
 use koeyo_common::input::Look;
 use std::{
     cell::Cell,
+    iter,
     sync::{Arc, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
@@ -65,10 +66,12 @@ pub struct Canvas {
 unsafe impl Send for Canvas {}
 
 impl Canvas {
-    /// The GPU that shows it.
-    pub fn gpu(&self) -> Result<Gpu> {
+    /// The GPU that shows it, and then all there are. They're only opened when they're asked for.
+    pub fn gpus(&self) -> Result<impl Iterator<Item = Result<Gpu>>> {
         let monitor = unsafe { MonitorFromWindow(self.window, MONITOR_DEFAULTTONEAREST) };
-        Gpu::of_monitor(monitor, None)
+        let first = Gpu::of_monitor(monitor, None)?;
+        let others = iter::once_with(Gpu::all).flatten().flatten();
+        Ok([first].into_iter().chain(others).map(Ok))
     }
 
     pub(crate) const fn window(&self) -> HWND {
@@ -146,8 +149,9 @@ impl Surface {
     }
 
     /// Shows it at `seen`, with the picture at `picture`, of which only what's in `seen`
-    /// shows. Who draws has to draw again if this returns `true`.
-    pub fn place(&self, seen: Area, picture: Area) -> bool {
+    /// shows. (Windows says how large everything is in pixels already, whatever its `scale`.) Who
+    /// draws has to draw again if this returns `true`.
+    pub fn place(&self, seen: Area, picture: Area, _scale: f32) -> bool {
         let place = Place {
             size: (seen.width.max(1) as u32, seen.height.max(1) as u32),
             picture: Area {
@@ -177,15 +181,16 @@ impl Surface {
     }
 
     /// Cuts `hole` out of it, with round corners, for what the window has there to show. Both
-    /// that and `seen`, which is what [`Surface::place`] got, are in the window.
-    pub fn cut_out(&self, seen: Area, hole: Option<Area>, corner: i32) {
+    /// that and `seen`, which is what [`Surface::place`] got, are in the window. (Nobody has to
+    /// draw again for that.)
+    pub fn cut_out(&self, seen: Area, hole: Option<Area>, corner: i32) -> bool {
         let hole = hole.map(|hole| Area {
             x: hole.x - seen.x,
             y: hole.y - seen.y,
             ..hole
         });
         if self.hole.replace(hole) == hole {
-            return;
+            return false;
         }
         // More than any screen has, as it stays when the size changes.
         const ALL: i32 = 1 << 15;
@@ -199,6 +204,7 @@ impl Surface {
         });
         // (The region is Windows' from here on.)
         unsafe { SetWindowRgn(self.window, region, true) };
+        false
     }
 
     pub fn hide(&self) {

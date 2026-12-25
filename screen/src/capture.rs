@@ -72,6 +72,9 @@ impl Target {
         found.as_bool().then_some(info.szDevice)
     }
 
+    /// Windows doesn't have to be told that it isn't shared anymore.
+    pub const fn end(self) {}
+
     /// How many pictures per second that shows, if it's known.
     pub fn refresh_rate(self) -> Option<u32> {
         let device = self.device()?;

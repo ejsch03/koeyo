@@ -5,12 +5,23 @@
 //! them is VA-API (`va`), which AMD's and Intel's GPUs have. All three pass each other pictures
 //! where they are in the GPU's memory.
 
+pub mod capture;
 mod convert;
 pub mod decoder;
 mod egl;
 pub mod encoder;
 pub mod gpu;
+mod outputs;
+pub mod picture;
+mod pipewire;
+mod portal;
+pub mod sound;
+pub mod sources;
+mod still;
+pub mod surface;
 mod va;
+
+pub use still::{clocks, control, head_start, timer};
 
 #[cfg(test)]
 pub mod testing;

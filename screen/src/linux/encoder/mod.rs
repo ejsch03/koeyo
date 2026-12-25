@@ -290,8 +290,7 @@ impl Encoder {
         out: &mut impl Out,
         id: u32,
     ) -> Result<Option<u8>> {
-        let (input, output) = &self.input;
-        self.converter.convert(texture, output, self.stream.size)?;
+        self.converter.convert(texture, &self.input.1, self.stream.size)?;
 
         // Without anything to predict from, it's one too.
         let base = self.places.iter().filter_map(|place| place.kept).max_by_key(|kept| kept.1);
