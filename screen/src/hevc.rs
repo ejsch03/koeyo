@@ -844,13 +844,13 @@ impl Weights {
                     weights.luma[list][i] = (b.se(128)? as i8, b.se(128)? as i8);
                 }
                 if chroma[i] {
-                    for color in 0..2 {
+                    for to in &mut weights.chroma[list][i] {
                         let weight = b.se(128)?;
                         let offset = b.se(512)?;
                         // (7.4.7.3 of the standard.)
                         let all = (1 << of_colors) + weight;
                         let offset = (128 + offset - ((128 * all) >> of_colors)).clamp(-128, 127);
-                        weights.chroma[list][i][color] = (weight as i8, offset as i8);
+                        *to = (weight as i8, offset as i8);
                     }
                 }
             }

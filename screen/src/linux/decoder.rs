@@ -508,3 +508,48 @@ fn describe_slice(
 #[cfg(test)]
 #[path = "../decoder/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod copied {
+    use super::*;
+    use crate::{
+        encoder::{Encoder, EncoderConfig, Source},
+        testing::{self, Scene},
+    };
+
+    /// Not every GPU lets others read what it decoded, as it is. What's copied then is the same.
+    #[test]
+    fn copied_pictures_are_the_same() {
+        for gpu in testing::gpus() {
+            let size = (1282, 718);
+            let mut scene = Scene::new(&gpu, size);
+            let source = Source {
+                gpu: gpu.clone(),
+                texture: scene.texture.clone(),
+                size,
+            };
+            let cfg = EncoderConfig {
+                bitrate: 20_000_000,
+                fps: 60,
+            };
+            let Ok(mut encoder) = Encoder::new(&source, &cfg) else {
+                continue; // it only decodes
+            };
+            let mut decoders = [(); 2].map(|()| Decoder::new(&gpu).unwrap());
+            decoders[1].copy();
+            for id in 0..20 {
+                scene.draw(id);
+                let mut data = Vec::new();
+                encoder.encode(&scene.texture, &mut data, id).unwrap();
+                encoder.release().unwrap();
+                let [shared, copied] = decoders.each_mut().map(|decoder| {
+                    let picture = decoder.decode(&data).unwrap();
+                    let texture = picture.texture.clone();
+                    testing::luma(&gpu, &texture, picture.size)
+                });
+                assert!(shared == copied, "{}: picture {id}", gpu.name);
+                assert!(testing::psnr(&scene.luma(), &copied) > 25.0);
+            }
+        }
+    }
+}
