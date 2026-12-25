@@ -153,7 +153,10 @@ impl Encoder {
         let headers = VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_SLICE;
         let known = video.offers(way, VAConfigAttribEncPackedHeaders);
         let known = known.unwrap_or(0);
-        ensure!(known & headers == headers, "the GPU makes streams of its own");
+        ensure!(
+            known & headers == headers,
+            "the GPU makes streams of its own"
+        );
 
         let tools = Tools::of(video, way);
         // Some of Intel's take no pictures that are predicted from one other: then it's from the
@@ -284,16 +287,16 @@ impl Encoder {
         Ok(true)
     }
 
-    pub fn encode(
-        &mut self,
-        texture: &Texture,
-        out: &mut impl Out,
-        id: u32,
-    ) -> Result<Option<u8>> {
-        self.converter.convert(texture, &self.input.1, self.stream.size)?;
+    pub fn encode(&mut self, texture: &Texture, out: &mut impl Out, id: u32) -> Result<Option<u8>> {
+        self.converter
+            .convert(texture, &self.input.1, self.stream.size)?;
 
         // Without anything to predict from, it's one too.
-        let base = self.places.iter().filter_map(|place| place.kept).max_by_key(|kept| kept.1);
+        let base = self
+            .places
+            .iter()
+            .filter_map(|place| place.kept)
+            .max_by_key(|kept| kept.1);
         let is_key = self.force_keyframe || base.is_none();
         if is_key {
             self.places.iter_mut().for_each(|place| place.kept = None);
@@ -306,7 +309,8 @@ impl Encoder {
         place.context("there's no place for the picture")?.kept = None;
         let buffers = self.describe(is_key)?;
         let input = &self.input.0;
-        self.session.run(input, &buffers.iter().collect::<Vec<_>>())?;
+        self.session
+            .run(input, &buffers.iter().collect::<Vec<_>>())?;
         input.wait().context("encoding")?;
 
         let frame = out.frame();
@@ -366,7 +370,12 @@ impl Encoder {
             self.changed = false;
         }
         if is_key {
-            packed(session, VAEncPackedHeaderSequence, &stream.parameters(), &mut buffers)?;
+            packed(
+                session,
+                VAEncPackedHeaderSequence,
+                &stream.parameters(),
+                &mut buffers,
+            )?;
         }
 
         let mut fields = _VAEncPictureParameterBufferHEVC__bindgen_ty_1__bindgen_ty_1::default();
@@ -391,7 +400,11 @@ impl Encoder {
             coded_buf: self.coded.id,
             collocated_ref_pic_index: 0xff,
             pic_init_qp: INIT_QP,
-            nal_unit_type: if is_key { crate::hevc::nal::IDR_W_RADL } else { 1 },
+            nal_unit_type: if is_key {
+                crate::hevc::nal::IDR_W_RADL
+            } else {
+                1
+            },
             pic_fields: _VAEncPictureParameterBufferHEVC__bindgen_ty_1 { bits: fields },
             ..Default::default()
         };
@@ -477,7 +490,10 @@ impl Encoder {
             ..Default::default()
         };
         buffers.push(session.misc(VAEncMiscParameterTypeRateControl, &rate)?);
-        let size = buffer(self.stream.size, self.bitrate / self.fps * self.rate.buffered());
+        let size = buffer(
+            self.stream.size,
+            self.bitrate / self.fps * self.rate.buffered(),
+        );
         let room = VAEncMiscParameterHRD {
             initial_buffer_fullness: size,
             buffer_size: size,

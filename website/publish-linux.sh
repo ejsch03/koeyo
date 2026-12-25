@@ -147,7 +147,7 @@ website/page.sh $out "$tag"
 # Downloads come from GitHub, and AppImages look for updates there, so from here on they get this
 # one. A release that Windows' koeyo is in stays what's newest for Windows; one that it isn't in
 # isn't, for Windows' koeyo looks for updates in the newest.
-notes="For Linux on 64-bit PCs: install **koeyo.flatpak** (\`flatpak install --user koeyo.flatpak\`), or start **koeyo-x86_64.AppImage**, which updates itself. Screens can't be shared or watched on Linux yet."
+notes="For Linux on 64-bit PCs: install **koeyo.flatpak** (\`flatpak install --user koeyo.flatpak\`), or start **koeyo-x86_64.AppImage**, which updates itself. Sharing and watching screens takes a graphics card of AMD's or Intel's."
 assets=($out/koeyo-x86_64.AppImage $out/koeyo.flatpak $out/update-linux.json $out/update-linux.sig $out/licenses.txt)
 if gh release view "$tag" --repo $repo > /dev/null 2>&1; then
     gh release upload "$tag" --repo $repo --clobber "${assets[@]}"

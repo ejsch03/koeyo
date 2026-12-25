@@ -1082,7 +1082,7 @@ mod tests {
             height: 251,
             ..picture
         };
-        surface.place(seen, picture);
+        surface.place(seen, picture, 1.0);
         let (whole, shown) = hands.places().unwrap();
         assert_eq!((whole.y, whole.height), (110, 301));
         assert_eq!((shown.x, shown.y), (120, 160));

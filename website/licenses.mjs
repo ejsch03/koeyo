@@ -51,12 +51,17 @@ for (const p of packages.sort((a, b) => (a.name < b.name ? -1 : 1))) {
   for (const text of new Set(own)) add(text, what);
 }
 
-// What NVIDIA's header, which the bindings to its encoder are made from, asks to be told. (Only
-// Windows' koeyo has them.)
-if (targets.some((target) => target.includes("windows"))) {
-  const bindings = readFileSync(new URL("../screen/src/encoder/nvenc/sys.rs", import.meta.url), "utf8");
-  const notice = /^\/\/ Copyright \(c\)[^]*?(?=^(?!\/\/))/m.exec(bindings)[0];
-  add(notice.replace(/^\/\/ ?/gm, "").trim(), "nvEncodeAPI.h");
+// What the headers that bindings are made from ask to be told, by the system whose koeyo has them.
+const headers = [
+  ["windows", "encoder/nvenc/sys.rs", "nvEncodeAPI.h"],
+  ["linux", "linux/va/sys.rs", "libva's headers"],
+  ["linux", "linux/pipewire/sys.rs", "PipeWire's headers"],
+];
+for (const [system, path, what] of headers) {
+  if (!targets.some((target) => target.includes(system))) continue;
+  const bindings = readFileSync(new URL(`../screen/src/${path}`, import.meta.url), "utf8");
+  const notice = /^\/\/ Copyright (\(c\)|©)[^]*?(?=^(?!\/\/))/m.exec(bindings)[0];
+  add(notice.replace(/^\/\/ ?/gm, "").trim(), what);
 }
 
 // Those of the grammars, which one of the packages has in it. (A test of the client writes them.)

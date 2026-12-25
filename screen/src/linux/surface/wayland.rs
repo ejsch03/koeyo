@@ -60,8 +60,8 @@ impl Child {
         let handle = queue.handle();
         let compositor: WlCompositor = globals.bind(&handle, 1..=4, ())?;
         let subcompositor: WlSubcompositor = globals.bind(&handle, 1..=1, ())?;
-        let viewporter: WpViewporter = (globals.bind(&handle, 1..=1, ()))
-            .context("this desktop doesn't scale pictures")?;
+        let viewporter: WpViewporter =
+            (globals.bind(&handle, 1..=1, ())).context("this desktop doesn't scale pictures")?;
         let surface = compositor.create_surface(&handle, ());
         let subsurface = subcompositor.get_subsurface(&surface, &parent, &handle, ());
         // It shows new pictures whether the window has anything new or not.
@@ -84,19 +84,18 @@ impl Child {
         })
     }
 
-    pub fn place(
-        &self,
-        seen: Area,
-        picture: Area,
-        hole: Option<(Area, i32)>,
-        scale: f64,
-    ) -> Place {
+    pub fn place(&self, seen: Area, picture: Area, hole: Option<(Area, i32)>, scale: f64) -> Place {
         let ((x, y), place) = lay_out(seen, picture, hole, scale);
         self.subsurface.set_position(x, y);
         // That counts as soon as the window has something new.
         self.parent.commit();
         let _ = self.connection.flush();
         place
+    }
+
+    /// Whether the window it's in is still there.
+    pub fn has_window(&self) -> bool {
+        self.parent.is_alive()
     }
 
     pub fn hide(&self) {
@@ -243,7 +242,9 @@ fn functions() -> Result<&'static Functions> {
         })
     };
     let loaded = LOADED.get_or_init(|| load().map_err(|e: libloading::Error| e.to_string()));
-    loaded.as_ref().map_err(|e| anyhow!("Wayland's library for EGL isn't there: {e}"))
+    loaded
+        .as_ref()
+        .map_err(|e| anyhow!("Wayland's library for EGL isn't there: {e}"))
 }
 
 impl Native {
@@ -305,7 +306,10 @@ mod tests {
             assert!((0..32).contains(&place.seen.x) && (0..32).contains(&place.seen.y));
             let right = place.size.0 as i32 - place.seen.x - seen.width;
             let bottom = place.size.1 as i32 - place.seen.y - seen.height;
-            assert!((0..32).contains(&right) && (0..32).contains(&bottom), "{scale}: {place:?}");
+            assert!(
+                (0..32).contains(&right) && (0..32).contains(&bottom),
+                "{scale}: {place:?}"
+            );
             assert_eq!(place.picture.x, place.seen.x - 11);
             assert_eq!(place.hole, Some((place.seen, 8)));
         }

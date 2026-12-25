@@ -831,8 +831,8 @@ impl Weights {
             ..Self::default()
         };
         weights.chroma_log2_denominator_delta = b.se(7)? as i8;
-        let of_colors = i32::from(weights.log2_denominator)
-            + i32::from(weights.chroma_log2_denominator_delta);
+        let of_colors =
+            i32::from(weights.log2_denominator) + i32::from(weights.chroma_log2_denominator_delta);
         ensure!((0..8).contains(&of_colors), "a weight makes no sense");
         for list in 0..if is_b { 2 } else { 1 } {
             // (15 at most, as its length was read.)

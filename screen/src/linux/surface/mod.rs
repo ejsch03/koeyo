@@ -5,8 +5,8 @@ mod paint;
 mod wayland;
 mod x11;
 
-pub use crate::kinds::surface::Area;
 use super::{egl, gpu::Gpu};
+pub use crate::kinds::surface::Area;
 use crate::lock;
 use anyhow::Result;
 pub use paint::Painter;
@@ -108,9 +108,13 @@ impl Surface {
     }
 
     /// Whether it's in this window. (On Wayland, a window that was hidden is another one when it's
-    /// there again.)
+    /// there again, which may have the old one's address.)
     pub fn is_in(&self, window: Parent) -> bool {
         self.parent == window
+            && match &self.inside.child {
+                Child::Wayland(child) => child.has_window(),
+                Child::X11(_) => true,
+            }
     }
 
     /// Shows it at `seen`, with the picture at `picture`, of which only what's in `seen`

@@ -106,7 +106,9 @@ impl Screens {
         match message {
             ToClient::Welcome { session, .. } => {
                 self.me = *session;
-                let _ = self.messages.send(ToServer::CanControl);
+                if koeyo_screen::CONTROLLED {
+                    let _ = self.messages.send(ToServer::CanControl);
+                }
             }
             ToClient::Lent { sharer, loan } => self.lent(*sharer, *loan),
             _ => {}

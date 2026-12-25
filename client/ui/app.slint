@@ -1060,6 +1060,10 @@ export component AppWindow inherits Window {
     in property <bool> picker-shown;
     in property <[SourceRow]> sources;
     in property <bool> looking;
+    // The desktop asks what exactly to share.
+    in property <bool> asking;
+    // Whether sound that's shared is what's shared's own.
+    in property <bool> own-sound: true;
     in-out property <int> source;
     in property <int> share-fps;
     in property <int> share-bitrate;
@@ -1175,6 +1179,8 @@ export component AppWindow inherits Window {
         init => { self.take-focus(); }
         sources: root.sources;
         looking: root.looking;
+        asking: root.asking;
+        own-sound: root.own-sound;
         again: root.shared != "";
         chosen <=> root.source;
         fps: root.share-fps;

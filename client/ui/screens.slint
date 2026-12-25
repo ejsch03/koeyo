@@ -29,6 +29,8 @@ export global Lending {
     // Who watches what the user shares, and whether that's a whole screen.
     in property <[ViewerRow]> viewers;
     in property <bool> whole;
+    // Whether the user can let them control it, on this system.
+    in property <bool> possible: true;
     callback lend(int, bool);
 }
 
@@ -101,6 +103,10 @@ export component Picker inherits Rectangle {
     in property <bool> looking;
     // Whether something is shared already.
     in property <bool> again;
+    // The desktop asks what exactly to share.
+    in property <bool> asking;
+    // Whether what's heard is what's shared, rather than all that the computer plays.
+    in property <bool> own-sound: true;
     in-out property <int> chosen;
     in property <int> fps;
     in property <int> bitrate;
@@ -219,7 +225,7 @@ export component Picker inherits Rectangle {
                             toggled => { root.set-game(self.checked); }
                         }
                         CheckBox {
-                            text: "With its sound";
+                            text: root.own-sound ? "With its sound" : "With all sound";
                             checked: root.with-sound;
                             toggled => { root.set-sound(self.checked); }
                         }
@@ -230,7 +236,7 @@ export component Picker inherits Rectangle {
                             width: 120px;
                             height: 38px;
                             text: "Share";
-                            enabled: root.sources.length > 0;
+                            enabled: root.sources.length > 0 && !root.asking;
                             clicked => { root.share(); }
                         }
                     }
@@ -509,7 +515,7 @@ component ViewerLine inherits HorizontalLayout {
         overflow: elide;
         horizontal-stretch: 1;
     }
-    LinkButton {
+    if Lending.possible: LinkButton {
         text: root.viewer.lent ? "Take back" : "Give control";
         tip: root.viewer.lent ? "They can't use your mouse and keyboard anymore" : Lending.whole ? "Lets them use your computer with their mouse and keyboard" : "Lets them use this window with their mouse and keyboard";
         clicked => { Lending.lend(root.viewer.session, !root.viewer.lent); }

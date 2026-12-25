@@ -3,10 +3,12 @@
 
 use crate::{
     AppWindow, Lending, Prefs, SourceRow, ViewerRow, backdrop, net::Command, rooms::Rooms,
-    screens::Wanted, settings::ScreenSettings,
+    screens::Wanted, settings::ScreenSettings, zoom::screen_scale,
 };
 use anyhow::Result;
 use koeyo_common::proto::*;
+#[cfg(target_os = "linux")]
+use koeyo_screen::surface::Parent;
 use koeyo_screen::{
     capture::Target,
     share,
@@ -71,6 +73,29 @@ pub fn handle(window: &AppWindow) -> Result<HWND> {
     Ok(HWND(handle.hwnd.get() as _))
 }
 
+/// The window, as Wayland or X11 knows it.
+#[cfg(target_os = "linux")]
+fn parent(window: &AppWindow) -> Result<Parent> {
+    use anyhow::{Context, bail};
+    use raw_window_handle::{
+        HasDisplayHandle, HasWindowHandle, RawDisplayHandle as Display, RawWindowHandle as Window,
+    };
+    let slint = window.window().window_handle();
+    let handle = slint.window_handle().context("there's no window")?;
+    let display = slint.display_handle().context("there's no window")?;
+    match (display.as_raw(), handle.as_raw()) {
+        (Display::Wayland(display), Window::Wayland(window)) => {
+            Ok(Parent::Wayland(display.display, window.surface))
+        }
+        (Display::Xlib(display), Window::Xlib(window)) => {
+            let display = display.display.context("there's no way to the desktop")?;
+            // (X11 has no larger numbers. Xlib does.)
+            Ok(Parent::X11(display, window.window as u32))
+        }
+        _ => bail!("nobody knows this kind of window"),
+    }
+}
+
 /// Whether koeyo is the app that's used now. (Any of its windows: what's watched has one of its
 /// own.)
 #[cfg(windows)]
@@ -105,6 +130,9 @@ pub struct Stage {
     source_rows: Rc<VecModel<SourceRow>>,
     /// How many times that was looked for.
     looks: u32,
+    /// The desktop asks the user what to share.
+    #[cfg(target_os = "linux")]
+    asks: bool,
 }
 
 /// What the user watches.
@@ -160,6 +188,8 @@ impl Stage {
             sources: Vec::new(),
             source_rows: source_rows.clone(),
             looks: 0,
+            #[cfg(target_os = "linux")]
+            asks: false,
         };
         stage.window().set_sources(ModelRc::from(source_rows));
         stage.show_settings();
@@ -183,6 +213,8 @@ impl Stage {
         window.set_share_fps(nearest(&SHARED_FPS, settings.fps));
         window.set_share_bitrate(nearest(&SHARED_MBPS, settings.mbps));
         window.set_share_sound(settings.sound);
+        // (Linux' desktops don't say whose window it is that's shared.)
+        window.set_own_sound(!cfg!(target_os = "linux"));
         window.set_share_game(settings.game);
         window.set_volume(settings.volume);
         window.set_chat_wide(settings.chat_width);
@@ -308,6 +340,7 @@ impl Stage {
     /// Goes by whether the picture can be seen: what's sent for nobody takes as much of
     /// everyone's connections and GPUs.
     pub fn mind_who_looks(&mut self) {
+        self.follow_window();
         let is_seen = (self.surface.as_ref()).is_none_or(|surface| surface.is_seen());
         let Some(watched) = &mut self.watched else {
             return;
@@ -348,12 +381,39 @@ impl Stage {
         if self.surface.is_none() {
             #[cfg(windows)]
             let surface = Surface::new(handle(&self.window())?)?;
-            #[cfg(not(windows))]
+            // SAFETY: this is the window's thread, and the connection to the desktop lasts as long
+            // as that. (The window goes when it's hidden, on Wayland: see `follow_window`.)
+            #[cfg(target_os = "linux")]
+            let surface = unsafe { Surface::new(parent(&self.window())?)? };
+            #[cfg(not(any(windows, target_os = "linux")))]
             let surface = Surface::new()?;
             self.surface = Some(surface);
         }
         Ok(self.surface.as_ref().expect("it was just made"))
     }
+
+    /// On Wayland, a window that was hidden is another one once it's back. What's watched has to
+    /// show in that.
+    #[cfg(target_os = "linux")]
+    fn follow_window(&mut self) {
+        let Ok(parent) = parent(&self.window()) else {
+            return; // it's hidden
+        };
+        if self.surface.as_ref().is_none_or(|it| it.is_in(parent)) {
+            return;
+        }
+        self.surface = None;
+        if let Some(watched) = &mut self.watched {
+            (watched.size, watched.unseen, watched.is_least) = (None, None, false);
+            // (Who draws knows the old one.)
+            self.command(Command::StopWatching);
+            self.tell_wishes();
+        }
+    }
+
+    /// It's always the same one.
+    #[cfg(not(target_os = "linux"))]
+    const fn follow_window(&self) {}
 
     fn cannot_show(&self, why: &str) {
         if let Some(surface) = &self.surface {
@@ -462,9 +522,7 @@ impl Stage {
             return surface.hide(); // it would cover that
         }
         let (seen, picture) = self.areas(size);
-        if surface.place(seen, picture) {
-            self.command(Command::Repaint);
-        }
+        let moved = surface.place(seen, picture, screen_scale(&window));
         let scale = window.window().scale_factor();
         let pixels = |length: f32| (length * scale).round() as i32;
         let hole = window.get_person_shown().then(|| Area {
@@ -473,7 +531,10 @@ impl Stage {
             width: pixels(window.get_person_width()),
             height: pixels(window.get_person_height()),
         });
-        surface.cut_out(seen, hole, pixels(window.get_person_corner()));
+        let cut = surface.cut_out(seen, hole, pixels(window.get_person_corner()));
+        if moved || cut {
+            self.command(Command::Repaint);
+        }
     }
 
     pub fn toggle_full(&self) {
@@ -642,11 +703,16 @@ impl Stage {
         self.place();
     }
 
+    /// What's chosen in the picker.
+    fn chosen(&self) -> Option<&Source> {
+        let chosen = usize::try_from(self.window().get_source()).ok()?;
+        self.sources.get(chosen)
+    }
+
     /// Shares what's chosen.
+    #[cfg(not(target_os = "linux"))]
     pub fn share(&mut self) {
-        let window = self.window();
-        let chosen = usize::try_from(window.get_source()).ok();
-        let Some(source) = chosen.and_then(|i| self.sources.get(i)) else {
+        let Some(source) = self.chosen() else {
             return;
         };
         // A window's title may say more than others are to know, such as whom a message is to.
@@ -654,9 +720,53 @@ impl Stage {
             Target::Window(_) => &source.detail,
             Target::Screen(_) => &source.name,
         };
+        self.share_that(source.target, title.clone());
+    }
+
+    /// What to have the desktop ask for, if it's to do that now. The answer goes to
+    /// [`Stage::answered`].
+    #[cfg(target_os = "linux")]
+    pub fn ask(&mut self) -> Option<Target> {
+        let what = self.chosen().filter(|_| !self.asks)?.target;
+        self.set_asks(true);
+        Some(what)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_asks(&mut self, asks: bool) {
+        self.asks = asks;
+        self.window().set_asking(asks);
+    }
+
+    /// Shares what the user chose when the desktop asked them, if they did. Returns what to tell
+    /// them, if that didn't work.
+    #[cfg(target_os = "linux")]
+    pub fn answered(&mut self, answer: Result<Option<Target>>) -> Option<String> {
+        self.set_asks(false);
+        match answer {
+            Ok(Some(target)) if self.window().get_picker_shown() => {
+                // (What it's called is only known to the desktop.)
+                let title = match target {
+                    Target::Screen(_) => "a screen",
+                    Target::Window(_) => "a window",
+                };
+                self.share_that(target, title.into());
+                None
+            }
+            // They closed that meanwhile.
+            Ok(Some(target)) => {
+                target.end();
+                None
+            }
+            Ok(None) => None,
+            Err(why) => Some(format!("Your screen can't be shared: {why:#}.")),
+        }
+    }
+
+    fn share_that(&mut self, target: Target, title: String) {
         let what = Wanted {
-            target: source.target,
-            title: title.clone(),
+            target,
+            title,
             sound: self.settings.sound,
             fps: self.settings.fps,
             bitrate: self.settings.mbps * 1_000_000,

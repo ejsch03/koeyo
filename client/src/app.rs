@@ -681,7 +681,7 @@ fn wire_window(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     window.on_close_picker(move || on.borrow().stage.close_picker());
     let on = app.clone();
-    window.on_share(move || on.borrow_mut().stage.share());
+    window.on_share(move || share(&on));
     let on = app.clone();
     window.on_stop_sharing(move || on.borrow_mut().stage.stop_sharing());
     let on = app.clone();
@@ -866,7 +866,7 @@ fn look_for_sources(app: Rc<RefCell<App>>) {
     if !koeyo_screen::SUPPORTED {
         return app
             .borrow()
-            .toast("Sharing your screen isn't possible on Linux yet.");
+            .toast("Sharing your screen isn't possible on this system yet.");
     }
     let (look, mut finds) = app.borrow_mut().stage.look();
     slint::spawn_local(async move {
@@ -874,6 +874,32 @@ fn look_for_sources(app: Rc<RefCell<App>>) {
             if !app.borrow_mut().stage.found(look, found) {
                 return;
             }
+        }
+    })
+    .expect("this is the window's thread");
+}
+
+/// Shares what's chosen.
+#[cfg(not(target_os = "linux"))]
+fn share(app: &Rc<RefCell<App>>) {
+    app.borrow_mut().stage.share();
+}
+
+/// Has the desktop ask what exactly to share, and shares that.
+#[cfg(target_os = "linux")]
+fn share(app: &Rc<RefCell<App>>) {
+    let Some(what) = app.borrow_mut().stage.ask() else {
+        return;
+    };
+    let (tell, answer) = oneshot::channel();
+    thread::spawn(move || tell.send(koeyo_screen::sources::ask(what)));
+    let app = app.clone();
+    slint::spawn_local(async move {
+        let crashed = |_| Err(anyhow::anyhow!("something unexpected went wrong"));
+        let answer = answer.await.unwrap_or_else(crashed);
+        let mut app = app.borrow_mut();
+        if let Some(why) = app.stage.answered(answer) {
+            app.toast(&why);
         }
     })
     .expect("this is the window's thread");
@@ -987,7 +1013,7 @@ impl App {
     fn watch(&mut self, session: i32) {
         // (Before they're taken to where that's shared.)
         if !koeyo_screen::SUPPORTED {
-            return self.toast("Watching a shared screen isn't possible on Linux yet.");
+            return self.toast("Watching a shared screen isn't possible on this system yet.");
         }
         let state = self.voice_state();
         let (Some(chat), Ok(session)) = (&mut self.chat, u16::try_from(session)) else {

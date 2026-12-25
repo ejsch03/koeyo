@@ -87,6 +87,8 @@ export global Prefs {
     callback set-chimes(int);
     // Whether screens can be shared on this system.
     in property <bool> can-share: true;
+    // Whether those who share and watch can let each other use their mouse and keyboard, too.
+    in property <bool> can-control: true;
 
     // Times are from 0:00 to 23:59.
     in property <bool> long-clock;
@@ -688,7 +690,7 @@ component KeyboardTab inherits VerticalLayout {
     if Prefs.can-share: Group {
         title: "SCREEN SHARING";
         Shortcut { does: "Watch in full screen, or not anymore (or double-click)"; keys: ["F11"]; }
-        Shortcut { does: "Take control of what's shared, or give it back"; keys: ["Ctrl", "Alt", "Shift", "Z"]; }
+        if Prefs.can-control: Shortcut { does: "Take control of what's shared, or give it back"; keys: ["Ctrl", "Alt", "Shift", "Z"]; }
     }
     Group {
         title: "THE WINDOW";

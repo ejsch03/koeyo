@@ -6,7 +6,7 @@ use super::{
     look_for_devices,
 };
 use crate::{
-    AppWindow, Prefs, Tab, autostart, backdrop,
+    AppWindow, Lending, Prefs, Tab, autostart, backdrop,
     chime::Chime,
     settings::{LOUDEST, Preferences},
 };
@@ -147,6 +147,9 @@ pub fn show(window: &AppWindow, chosen: &Preferences) {
 pub fn show_system(window: &AppWindow) {
     let prefs = window.global::<Prefs>();
     prefs.set_can_share(koeyo_screen::SUPPORTED);
+    prefs.set_can_control(koeyo_screen::CONTROLLED);
+    let lending = window.global::<Lending>();
+    lending.set_possible(koeyo_screen::CONTROLLED);
     prefs.set_can_open_at_start(autostart::is_possible());
     prefs.set_opens_at_start(autostart::is_on());
     // (Linux doesn't tell apps, or not all of them.)

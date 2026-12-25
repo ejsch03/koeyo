@@ -104,7 +104,9 @@ impl Session {
         let Some(started) = request(connection, &portal, "Start", path, Options::new())? else {
             return Ok(None);
         };
-        let streams = started.get("streams").context("the desktop shares nothing")?;
+        let streams = started
+            .get("streams")
+            .context("the desktop shares nothing")?;
         let streams: Vec<(u32, Answers)> = streams.try_clone()?.try_into()?;
         let (node, about) = streams.into_iter().next().context("nothing was chosen")?;
         let pair = |name| <(i32, i32)>::try_from(about.get(name)?.try_clone().ok()?).ok();
@@ -207,7 +209,9 @@ fn request(
     mut options: Options<'_>,
 ) -> Result<Option<Answers>> {
     let token = token();
-    let name = connection.unique_name().context("the desktop has no name for koeyo")?;
+    let name = connection
+        .unique_name()
+        .context("the desktop has no name for koeyo")?;
     let name = name.trim_start_matches(':').replace('.', "_");
     // It may be answered before the portal says where, but that's known.
     let path = format!("{PATH}/request/{name}/{token}");

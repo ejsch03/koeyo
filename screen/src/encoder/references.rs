@@ -36,6 +36,7 @@ impl References {
         }
     }
 
+    #[cfg_attr(not(windows), allow(dead_code, reason = "it's for Windows' encoders"))]
     pub const fn kept(&self) -> u32 {
         self.kept
     }
@@ -90,6 +91,7 @@ impl References {
     /// The same for an encoder that can only go back to the frames in `kept`, and forgets all
     /// after that one then. Returns which it is, or that there's nothing to do. `None` if it
     /// takes a keyframe.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "it's for Windows' encoders"))]
     pub fn go_back(&mut self, first: u32, last: u32, kept: &[u32]) -> Option<Option<u32>> {
         let start = match self.start_of_loss(first, last) {
             Loss::Repaired => return Some(None),
@@ -105,6 +107,7 @@ impl References {
     }
 
     /// Whether frames that viewers lost don't matter anymore.
+    #[cfg_attr(not(windows), allow(dead_code, reason = "it's for Windows' encoders"))]
     pub fn is_repaired(&self, first: u32, last: u32) -> bool {
         matches!(self.start_of_loss(first, last), Loss::Repaired)
     }

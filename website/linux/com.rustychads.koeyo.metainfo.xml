@@ -7,10 +7,10 @@
   <summary>Talk and write with friends</summary>
   <description>
     <p>
-      koeyo is a small, fast app with voice channels and text channels. People run servers of
-      their own, so to join one, you need an invitation from whoever runs it.
+      koeyo is a small, fast app with voice channels, text channels and screen sharing. People run
+      servers of their own, so to join one, you need an invitation from whoever runs it.
     </p>
-    <p>On Linux, screens can't be shared or watched yet.</p>
+    <p>Sharing and watching screens takes a graphics card of AMD's or Intel's.</p>
   </description>
   <launchable type="desktop-id">com.rustychads.koeyo.desktop</launchable>
   <url type="homepage">https://koeyo.rustychads.com</url>

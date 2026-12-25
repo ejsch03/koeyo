@@ -1,9 +1,9 @@
 //! What there is to share: whatever the desktop's own dialog has to choose from (see
 //! [`super::portal`]).
 
-pub use crate::kinds::sources::{Source, Thumbnail};
 use super::portal::{self, Kind, Session};
 use crate::capture::Target;
+pub use crate::kinds::sources::{Source, Thumbnail};
 use anyhow::Result;
 
 /// What to have the desktop ask for. Neither is anything that can be shared itself.
@@ -14,7 +14,11 @@ pub fn list() -> Vec<Source> {
         detail: detail.into(),
     };
     vec![
-        source(Target::Screen(0), "A whole screen", "You choose which one next"),
+        source(
+            Target::Screen(0),
+            "A whole screen",
+            "You choose which one next",
+        ),
         source(Target::Window(0), "A window", "You choose which one next"),
     ]
 }

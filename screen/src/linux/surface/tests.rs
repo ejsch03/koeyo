@@ -71,7 +71,11 @@ impl App {
         self.queue.roundtrip(&mut Desktop).unwrap();
         let path = std::env::temp_dir().join(format!("koeyo-test-{}", std::process::id()));
         std::fs::write(&path, color.to_ne_bytes().repeat((width * height) as usize)).unwrap();
-        let file = std::fs::File::options().read(true).write(true).open(&path).unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
         std::fs::remove_file(path).unwrap();
         let shm: WlShm = self.globals.bind(&handle, 1..=1, ()).unwrap();
         let pool = shm.create_pool(file.as_fd(), width * height * 4, &handle, ());
@@ -241,7 +245,13 @@ fn a_picture_shows_in_a_window() {
         _ if x % 80 == 0 || y % 80 == 0 => 235,
         _ => 100,
     };
-    let chroma = |x, _| if x < size.0 / 4 { [100, 212] } else { [100, 60] };
+    let chroma = |x, _| {
+        if x < size.0 / 4 {
+            [100, 212]
+        } else {
+            [100, 60]
+        }
+    };
     let planes = planes(&gpu, size, luma, chroma);
     let color = Color {
         full_range: false,

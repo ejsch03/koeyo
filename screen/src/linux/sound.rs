@@ -160,7 +160,8 @@ impl Waiting {
         }
         // It's behind.
         let late = self.samples.len().saturating_sub(MOST);
-        self.samples.drain(..late.next_multiple_of(CHANNELS).min(self.samples.len()));
+        self.samples
+            .drain(..late.next_multiple_of(CHANNELS).min(self.samples.len()));
         // It paused, or comes late: there has to be enough again.
         self.began = self.samples.len() >= mix.len();
         let count = self.samples.len().min(mix.len());
@@ -186,7 +187,11 @@ fn record(is_over: &impl Fn() -> bool, hear: &mut impl FnMut(&[f32])) -> Result<
         ensure!(!gone.load(Ordering::Relaxed), "the sound server is gone");
         if changed.swap(false, Ordering::Relaxed) {
             let all: protocol::SinkInputInfoList = server.ask(&Command::GetSinkInputInfoList)?;
-            let all: Vec<_> = all.iter().filter(|it| !is_own(it)).map(|it| it.index).collect();
+            let all: Vec<_> = all
+                .iter()
+                .filter(|it| !is_own(it))
+                .map(|it| it.index)
+                .collect();
             heard.retain(|index, _| all.contains(index));
             for index in all {
                 if heard.contains_key(&index) {
@@ -201,9 +206,12 @@ fn record(is_over: &impl Fn() -> bool, hear: &mut impl FnMut(&[f32])) -> Result<
         }
         heard.retain(|_, it| !lock(&it.waiting).ended);
         mix.fill(0.0);
-        let any = heard.values().fold(false, |any, it| lock(&it.waiting).mix(&mut mix) | any);
+        let any = heard
+            .values()
+            .fold(false, |any, it| lock(&it.waiting).mix(&mut mix) | any);
         if any {
-            mix.iter_mut().for_each(|sample| *sample = sample.clamp(-1.0, 1.0));
+            mix.iter_mut()
+                .for_each(|sample| *sample = sample.clamp(-1.0, 1.0));
             hear(&mix);
         }
         next += EVERY;
@@ -268,7 +276,8 @@ fn listen(index: u32) -> Result<Heard> {
         props: about,
         ..Default::default()
     };
-    let made: protocol::CreateRecordStreamReply = server.ask(&Command::CreateRecordStream(params))?;
+    let made: protocol::CreateRecordStreamReply =
+        server.ask(&Command::CreateRecordStream(params))?;
     ensure!(
         made.sample_spec.format == spec.format && made.sample_spec.channels == spec.channels,
         "the sound server records it as {:?}",
@@ -306,7 +315,11 @@ fn receive(socket: &mut BufReader<UnixStream>, waiting: &Mutex<Waiting>) -> Resu
         if about.channel == TOLD {
             continue;
         }
-        let new = bytes.as_chunks().0.iter().map(|bytes| f32::from_le_bytes(*bytes));
+        let new = bytes
+            .as_chunks()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes));
         lock(waiting).samples.extend(new);
     }
 }
@@ -345,7 +358,9 @@ mod tests {
         thread::sleep(Duration::from_secs(3));
         drop(recording);
         let heard = lock(&heard);
-        let loudest = heard.iter().fold(0.0_f32, |most, sample| most.max(sample.abs()));
+        let loudest = heard
+            .iter()
+            .fold(0.0_f32, |most, sample| most.max(sample.abs()));
         let time = heard.len() as f64 / (RATE * CHANNELS) as f64;
         eprintln!("{time:.2} s, at most {loudest}");
         assert!(time > 2.5 && loudest > 0.01);

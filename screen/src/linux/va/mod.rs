@@ -303,7 +303,13 @@ impl Surface {
         let mut image = VAImage::default();
         let (width, height) = (self.size.0.min(size.0), self.size.1.min(size.1));
         let status = unsafe {
-            va.vaCreateImage(display, &mut format, size.0 as c_int, size.1 as c_int, &mut image)
+            va.vaCreateImage(
+                display,
+                &mut format,
+                size.0 as c_int,
+                size.1 as c_int,
+                &mut image,
+            )
         };
         self.display.check(status).context("can't read pictures")?;
         let _guard = Guard(|| unsafe {
@@ -311,7 +317,9 @@ impl Surface {
         });
         let status =
             unsafe { va.vaGetImage(display, self.id, 0, 0, width, height, image.image_id) };
-        self.display.check(status).context("can't read the picture")?;
+        self.display
+            .check(status)
+            .context("can't read the picture")?;
         let mapped = Mapped::new(&self.display, image.buf)?;
         let mut pixels = Vec::with_capacity((size.0 * size.1 * 3 / 2) as usize);
         for (plane, rows) in [(0, size.1), (1, size.1 / 2)] {
@@ -412,7 +420,9 @@ impl Session {
                 &mut session.context,
             )
         };
-        display.check(status).context("the GPU doesn't take such pictures")?;
+        display
+            .check(status)
+            .context("the GPU doesn't take such pictures")?;
         Ok(session)
     }
 
@@ -448,7 +458,9 @@ impl Session {
                 &mut id,
             )
         };
-        self.display.check(status).context("the GPU takes no more")?;
+        self.display
+            .check(status)
+            .context("the GPU takes no more")?;
         Ok(Buffer {
             display: self.display.clone(),
             id,
@@ -477,7 +489,10 @@ impl Session {
             // (One at a time: some drivers go wrong otherwise.)
             let mut told = Ok(());
             for id in &mut ids {
-                told = told.and(self.display.check(va.vaRenderPicture(raw, self.context, id, 1)));
+                told = told.and(
+                    self.display
+                        .check(va.vaRenderPicture(raw, self.context, id, 1)),
+                );
             }
             let ended = self.display.check(va.vaEndPicture(raw, self.context));
             told.and(ended).context("the GPU doesn't take the picture")

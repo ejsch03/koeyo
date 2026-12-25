@@ -356,8 +356,7 @@ impl Display {
     pub fn node(&self) -> Option<PathBuf> {
         type Query = unsafe extern "C" fn(Handle, c_int, *mut isize) -> c_uint;
         // SAFETY: that's how the extension declares it.
-        let query: Query =
-            unsafe { mem::transmute(extension(c"eglQueryDisplayAttribEXT").ok()?) };
+        let query: Query = unsafe { mem::transmute(extension(c"eglQueryDisplayAttribEXT").ok()?) };
         let mut device = 0;
         let found = unsafe { query(self.raw, DEVICE, &mut device) } != 0;
         found.then(|| render_node(device as Handle)).flatten()
@@ -365,14 +364,8 @@ impl Display {
 
     /// The layouts that images with such pixels may have, to draw from them.
     pub fn layouts(&self, format: u32) -> Vec<u64> {
-        type Query = unsafe extern "C" fn(
-            Handle,
-            c_int,
-            c_int,
-            *mut u64,
-            *mut c_uint,
-            *mut c_int,
-        ) -> c_uint;
+        type Query =
+            unsafe extern "C" fn(Handle, c_int, c_int, *mut u64, *mut c_uint, *mut c_int) -> c_uint;
         if !self.has("EGL_EXT_image_dma_buf_import_modifiers") {
             return Vec::new();
         }
@@ -765,7 +758,8 @@ impl Current<'_> {
             let mut done = 0;
             (self.glGetShaderiv)(shader, gl::COMPILE_STATUS, &mut done);
             if done == 0 {
-                let log = read_log(|len, used, to| (self.glGetShaderInfoLog)(shader, len, used, to));
+                let log =
+                    read_log(|len, used, to| (self.glGetShaderInfoLog)(shader, len, used, to));
                 (self.glDeleteShader)(shader);
                 bail!("a shader is wrong: {log}");
             }

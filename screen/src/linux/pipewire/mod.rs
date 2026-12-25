@@ -45,7 +45,9 @@ fn library() -> Result<&'static PipeWire> {
             Ok(library)
         }
     });
-    loaded.as_ref().map_err(|e| anyhow!("PipeWire isn't there: {e}"))
+    loaded
+        .as_ref()
+        .map_err(|e| anyhow!("PipeWire isn't there: {e}"))
 }
 
 /// What pictures are like.
@@ -95,6 +97,8 @@ pub struct Stream {
     /// These stay where they are, as PipeWire knows them by that.
     told: Box<Told>,
     hook: Box<spa_hook>,
+    /// What's shared is this large, as far as anybody knows.
+    size: (u32, u32),
 }
 
 // SAFETY: PipeWire's functions are only called while its thread is locked, or before it starts
@@ -137,7 +141,9 @@ impl Picture<'_> {
 
     /// Whether it's in the GPU's memory.
     pub fn is_shared(&self) -> bool {
-        self.parts().first().is_some_and(|part| part.type_ == SPA_DATA_DmaBuf)
+        self.parts()
+            .first()
+            .is_some_and(|part| part.type_ == SPA_DATA_DmaBuf)
     }
 
     fn parts(&self) -> &[spa_data] {
@@ -198,12 +204,13 @@ unsafe fn list<'a, T>(first: *const T, len: u32) -> &'a [T] {
 }
 
 impl Stream {
-    /// Receives what's shared as `node`, from the PipeWire at the other end of `fd`. In the GPU's
-    /// memory, pictures may be laid out in the ways that `layouts` returns, for each of
-    /// [`FORMATS`]. Whenever there's a new one, or it ends, `waker` is woken.
+    /// Receives what's shared as `node`, from the PipeWire at the other end of `fd`. It has that
+    /// `size`, if that's known. In the GPU's memory, pictures may be laid out in the ways that
+    /// `layouts` returns, for each of [`FORMATS`]. Whenever there's a new one, or it ends, `waker` is woken.
     pub fn new(
         fd: OwnedFd,
         node: u32,
+        size: Option<(u32, u32)>,
         layouts: impl Fn(u32) -> Vec<u64>,
         waker: &Waker,
     ) -> Result<Arc<Self>> {
@@ -225,6 +232,7 @@ impl Stream {
                     waker: waker.clone(),
                 }),
                 hook: Box::default(),
+                size: size.unwrap_or((1920, 1080)),
             };
             let looping = library.pw_thread_loop_get_loop(thread);
             stream.context = library.pw_context_new(looping, ptr::null_mut(), 0);
@@ -240,7 +248,7 @@ impl Stream {
             let told = (&raw mut *stream.told).cast();
             library.pw_stream_add_listener(raw, &mut *stream.hook, &EVENTS, told);
 
-            let offers = offers(&layouts);
+            let offers = offers(stream.size, &layouts);
             let mut offers: Vec<_> = offers.iter().map(Object::as_ptr).collect();
             let connected = library.pw_stream_connect(
                 raw,
@@ -252,7 +260,10 @@ impl Stream {
                 offers.as_mut_ptr(),
                 offers.len() as u32,
             );
-            ensure!(connected >= 0, "what's shared isn't in PipeWire ({connected})");
+            ensure!(
+                connected >= 0,
+                "what's shared isn't in PipeWire ({connected})"
+            );
             let started = library.pw_thread_loop_start(thread);
             ensure!(started >= 0, "PipeWire's thread doesn't start ({started})");
             Ok(Arc::new(stream))
@@ -312,7 +323,7 @@ impl Stream {
 
     /// From now on, pictures go through ordinary memory.
     pub fn use_memory(&self) {
-        let offers = offers(&|_| Vec::new());
+        let offers = offers(self.size, &|_| Vec::new());
         self.locked(|| self.told.tell(&offers));
     }
 
@@ -352,12 +363,16 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.stream.locked(|| self.stream.told.give_back(self.buffer));
+        self.stream
+            .locked(|| self.stream.told.give_back(self.buffer));
     }
 }
 
 /// What pictures may be like: in the GPU's memory above all, and else in ordinary memory.
-fn offers(layouts: &impl Fn(u32) -> Vec<u64>) -> Vec<Object> {
+///
+/// The desktop knows how large they are. But a screen that only exists to be shared (KDE has those)
+/// becomes as large as what's said first here.
+fn offers(own: (u32, u32), layouts: &impl Fn(u32) -> Vec<u64>) -> Vec<Object> {
     /// Larger than any screen.
     const MOST: u32 = 16_384;
     let offer = |format, modifiers: Option<Vec<u64>>| {
@@ -373,7 +388,7 @@ fn offers(layouts: &impl Fn(u32) -> Vec<u64>) -> Vec<Object> {
             about.push((SPA_FORMAT_VIDEO_modifier, flags, modifiers));
         }
         let size = |width, height| Pod::Rectangle(width, height);
-        let sizes = [size(1920, 1080), size(1, 1), size(MOST, MOST)];
+        let sizes = [size(own.0, own.1), size(1, 1), size(MOST, MOST)];
         // (0 is for "whenever something changes".)
         let speeds = [0, 0, 1000].map(|fps| Pod::Fraction(fps, 1));
         about.push((SPA_FORMAT_VIDEO_size, 0, Pod::Range(Box::new(sizes))));
@@ -384,7 +399,9 @@ fn offers(layouts: &impl Fn(u32) -> Vec<u64>) -> Vec<Object> {
         let layouts = layouts(pixels);
         (!layouts.is_empty()).then(|| offer(format, Some(layouts)))
     });
-    shared.chain(FORMATS.iter().map(|&(format, _)| offer(format, None))).collect()
+    shared
+        .chain(FORMATS.iter().map(|&(format, _)| offer(format, None)))
+        .collect()
 }
 
 impl Told {
@@ -394,7 +411,8 @@ impl Told {
         // SAFETY: the stream is there as long as this, and they're as PipeWire has them.
         let told = unsafe {
             let (first, len) = (what.as_mut_ptr(), what.len() as u32);
-            self.library.pw_stream_update_params(self.stream, first, len)
+            self.library
+                .pw_stream_update_params(self.stream, first, len)
         };
         if told < 0 {
             tracing::warn!("PipeWire doesn't take what pictures may be like ({told})");
@@ -507,7 +525,13 @@ unsafe extern "C" fn state_changed(
         PW_STREAM_STATE_ERROR => {
             // SAFETY: it's a text, if there's one.
             let why = (!why.is_null()).then(|| unsafe { CStr::from_ptr(why) });
-            state.failed = Some(why.unwrap_or(c"nobody knows why").to_string_lossy().into());
+            let why = why.unwrap_or(c"nobody knows why").to_string_lossy();
+            // Once it was there, that's how PipeWire says that it isn't anymore. (It's something
+            // else if both ends don't agree on what pictures are like.)
+            match state.began && !why.contains("format") {
+                true => state.ended = true,
+                false => state.failed = Some(why.into()),
+            }
         }
         PW_STREAM_STATE_UNCONNECTED => state.ended |= state.began,
         PW_STREAM_STATE_PAUSED | PW_STREAM_STATE_STREAMING => state.began = true,
@@ -524,7 +548,12 @@ unsafe extern "C" fn param_changed(data: *mut c_void, id: u32, param: *const spa
     }
     // SAFETY: PipeWire calls this.
     let (told, about) = unsafe { (told(data), properties(param)) };
-    let get = |key| about.iter().find(|(it, ..)| *it == key).map(|(.., pod)| pod);
+    let get = |key| {
+        about
+            .iter()
+            .find(|(it, ..)| *it == key)
+            .map(|(.., pod)| pod)
+    };
     let pixels = match get(SPA_FORMAT_VIDEO_format) {
         Some(Pod::Id(format)) => FORMATS.iter().find(|(known, _)| known == format),
         _ => None,
@@ -551,7 +580,11 @@ unsafe extern "C" fn param_changed(data: *mut c_void, id: u32, param: *const spa
         None => 1 << SPA_DATA_MemFd | 1 << SPA_DATA_MemPtr,
     };
     let buffers = [
-        (SPA_PARAM_BUFFERS_buffers, 0, Pod::Range(Box::new(BUFFERS.map(Pod::Int)))),
+        (
+            SPA_PARAM_BUFFERS_buffers,
+            0,
+            Pod::Range(Box::new(BUFFERS.map(Pod::Int))),
+        ),
         (SPA_PARAM_BUFFERS_dataType, 0, Pod::Flags(places)),
     ];
     let meta = |kind, size: usize| {
@@ -591,9 +624,9 @@ unsafe extern "C" fn process(data: *mut c_void) {
     let told = unsafe { told(data) };
     let mut any = false;
     // SAFETY: the stream is there, and this is its thread.
-    while let Some(raw) = NonNull::new(unsafe {
-        (told.library).pw_stream_dequeue_buffer(told.stream)
-    }) {
+    while let Some(raw) =
+        NonNull::new(unsafe { (told.library).pw_stream_dequeue_buffer(told.stream) })
+    {
         let state = lock(&told.state);
         let buffer = state.buffers.iter().find(|it| it.raw == raw).copied();
         let format = state.format;

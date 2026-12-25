@@ -1,12 +1,12 @@
 //! The newest picture of what's captured, as a texture on the GPU.
 
+pub use crate::scale::Scaled;
 use crate::{
     capture::Frame,
     encoder::{Source, picture_size},
     gpu::Gpu,
     scale::{Scaler, readable},
 };
-pub use crate::scale::Scaled;
 use anyhow::{Context as _, Result};
 use std::sync::Arc;
 use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM};

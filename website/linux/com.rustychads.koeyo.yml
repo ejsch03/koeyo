@@ -5,11 +5,13 @@ runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: koeyo
 finish-args:
-  # The window, drawn without the GPU.
+  # The window, drawn without the GPU...
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
-  # The microphone and the speakers.
+  # ...which encodes, decodes and draws shared screens. (The desktop hands those over by its portal.)
+  - --device=dri
+  # The microphone and the speakers, and what plays while the user shares that.
   - --socket=pulseaudio
   - --share=network
   # The icon beside the clock (and whether it's there). Files are chosen through the portal.

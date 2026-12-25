@@ -37,7 +37,9 @@ fn fastest(
     };
     let there = |it: &Output| Some(it.position) == position;
     let as_large = |it: &Output| Some(it.size) == size;
-    let rate = most(&there).or_else(|| most(&as_large)).or_else(|| most(&|_| true))?;
+    let rate = most(&there)
+        .or_else(|| most(&as_large))
+        .or_else(|| most(&|_| true))?;
     // (59.94 is as good as 60.)
     Some((rate as u32 + 500) / 1000)
 }
@@ -49,12 +51,16 @@ fn wayland() -> Result<Vec<Output>> {
     let handle = queue.handle();
     let mut outputs = Outputs::default();
     let all: Vec<_> = globals.contents().with_list(|all| {
-        let screens = all.iter().filter(|it| it.interface == wl_output::WlOutput::interface().name);
+        let screens = all
+            .iter()
+            .filter(|it| it.interface == wl_output::WlOutput::interface().name);
         screens.map(|it| (it.name, it.version.min(2))).collect()
     });
     for (i, (name, version)) in all.into_iter().enumerate() {
         outputs.0.push(Output::default());
-        globals.registry().bind::<wl_output::WlOutput, _, _>(name, version, &handle, i);
+        globals
+            .registry()
+            .bind::<wl_output::WlOutput, _, _>(name, version, &handle, i);
     }
     queue.roundtrip(&mut outputs)?;
     Ok(outputs.0)
@@ -105,10 +111,14 @@ fn x11() -> Result<Vec<Output>> {
     use x11rb::connection::Connection as _;
     let (connection, screen) = x11rb::connect(None)?;
     let root = connection.setup().roots[screen].root;
-    let about = connection.randr_get_screen_resources_current(root)?.reply()?;
+    let about = connection
+        .randr_get_screen_resources_current(root)?
+        .reply()?;
     let mut outputs = Vec::new();
     for crtc in about.crtcs {
-        let shown = connection.randr_get_crtc_info(crtc, about.config_timestamp)?.reply()?;
+        let shown = connection
+            .randr_get_crtc_info(crtc, about.config_timestamp)?
+            .reply()?;
         let Some(mode) = about.modes.iter().find(|mode| mode.id == shown.mode) else {
             continue;
         };
@@ -116,7 +126,9 @@ fn x11() -> Result<Vec<Output>> {
         outputs.push(Output {
             position: (shown.x.into(), shown.y.into()),
             size: (shown.width.into(), shown.height.into()),
-            rate: (u64::from(mode.dot_clock) * 1000).checked_div(all).unwrap_or(0) as i32,
+            rate: (u64::from(mode.dot_clock) * 1000)
+                .checked_div(all)
+                .unwrap_or(0) as i32,
         });
     }
     Ok(outputs)

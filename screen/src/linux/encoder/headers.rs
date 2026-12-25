@@ -291,10 +291,7 @@ mod tests {
 
     fn stream(size: (u32, u32), block: u32) -> Stream {
         Stream {
-            coded: (
-                size.0.next_multiple_of(16),
-                size.1.next_multiple_of(16),
-            ),
+            coded: (size.0.next_multiple_of(16), size.1.next_multiple_of(16)),
             size,
             level: 153,
             kept: 5,

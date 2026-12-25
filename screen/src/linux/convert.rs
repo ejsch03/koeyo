@@ -137,7 +137,10 @@ impl Converter {
     /// this returns.
     pub fn convert(&mut self, from: &Texture, to: &Output, size: (u32, u32)) -> Result<()> {
         let gl = self.context.enter(None)?;
-        let mut picture = match self.inputs.iter().position(|(it, _)| Arc::ptr_eq(it, &from.image))
+        let mut picture = match self
+            .inputs
+            .iter()
+            .position(|(it, _)| Arc::ptr_eq(it, &from.image))
         {
             Some(known) => {
                 let input = self.inputs.remove(known);

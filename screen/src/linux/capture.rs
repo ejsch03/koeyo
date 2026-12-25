@@ -1,6 +1,5 @@
 //! Pictures of what's shared, as the desktop draws them.
 
-pub use crate::kinds::capture::Target;
 use super::{
     egl::{Context, Image, UNKNOWN_LAYOUT, fourcc, gl},
     gpu::{Gpu, Texture, Upload},
@@ -8,6 +7,7 @@ use super::{
     pipewire::{Lease, Picture, Stream},
     portal,
 };
+pub use crate::kinds::capture::Target;
 use crate::lock;
 use anyhow::{Context as _, Result};
 use std::{
@@ -134,7 +134,11 @@ impl Capture {
             }
             layouts
         };
-        let stream = Stream::new(session.open()?, session.node, layouts, waker)?;
+        let size = session.size.and_then(|(width, height)| {
+            let side = |side: i32| u32::try_from(side).ok().filter(|side| *side > 0);
+            side(width).zip(side(height))
+        });
+        let stream = Stream::new(session.open()?, session.node, size, layouts, waker)?;
         Ok(Self {
             gpu: gpu.clone(),
             session,
@@ -231,5 +235,69 @@ impl Capture {
     /// Whether nothing comes anymore: the window closed, or the user had the desktop end it.
     pub fn has_ended(&self) -> bool {
         self.session.is_closed() || self.stream.has_ended()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::linux::{
+        egl::{Context, For},
+        portal::{Kind, Session},
+    };
+    use std::time::Instant;
+
+    /// Needs someone who chooses what to share in the desktop's dialog. `DUMP` is where the last
+    /// picture goes, `WINDOW` is for a window instead of a screen, and `MEMORY` for the long way.
+    #[test]
+    #[ignore = "someone has to choose what's shared"]
+    fn what_is_chosen_is_captured() {
+        let has = |name| std::env::var(name).is_ok();
+        let kind = if has("WINDOW") {
+            Kind::Window
+        } else {
+            Kind::Screen
+        };
+        let Some(session) = Session::ask(kind).unwrap() else {
+            panic!("they'd rather not");
+        };
+        eprintln!("{:?} {:?}", session.position, session.size);
+        let rate = outputs::refresh_rate(session.position, session.size);
+        let session = Arc::new(session);
+        let gpu = Gpu::new().unwrap();
+        let waker = Waker::new().unwrap();
+        let mut capture = Capture::of(session.clone(), &gpu, &waker).unwrap();
+        if has("MEMORY") {
+            capture.stream.use_memory();
+        }
+        let (mut count, mut late, mut last) = (0, Duration::ZERO, None);
+        let mut shared = 0;
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(4) && !capture.has_ended() {
+            waker.wait(Duration::from_millis(100));
+            if let Some(frame) = capture.take().unwrap() {
+                count += 1;
+                late += frame.age;
+                shared += u32::from(frame._lease.is_some());
+                last = Some(frame);
+            }
+        }
+        let ended = capture.has_ended();
+        let late = late.checked_div(count).unwrap_or_default();
+        let size = last.as_ref().map(|frame| frame.size);
+        eprintln!(
+            "{count} pictures of {size:?} ({shared} of them stayed in the GPU's memory), \
+             {late:?} old, of a screen with {rate:?} Hz, ended: {ended}"
+        );
+        let frame = last.expect("there was none");
+        if let Ok(path) = std::env::var("DUMP") {
+            let context = Context::new(&gpu.display, For::Textures).unwrap();
+            let gl = context.enter(None).unwrap();
+            let texture = gl.texture_of(&frame.texture.image, gl::NEAREST).unwrap();
+            let target = gl.target(texture).unwrap();
+            let (width, height) = frame.size;
+            let pixels = gl.read(target, frame.size, gl::RGBA).unwrap();
+            std::fs::write(format!("{path}-{width}x{height}.rgba"), pixels).unwrap();
+        }
     }
 }

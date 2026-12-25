@@ -8,9 +8,9 @@ mod mf;
 mod nvenc;
 pub(crate) mod references;
 
+use crate::gpu::{Gpu, Texture};
 #[cfg(target_os = "linux")]
 use crate::linux::encoder as va;
-use crate::gpu::{Gpu, Texture};
 use anyhow::Result;
 use std::time::Duration;
 
@@ -217,12 +217,7 @@ impl Encoder {
     /// Returns how many frames back it's predicted from (0 makes it a keyframe), see
     /// [`Header::depth`](koeyo_common::video::Header::depth), or `None` if the encoder
     /// produced no output.
-    pub fn encode(
-        &mut self,
-        texture: &Texture,
-        out: &mut impl Out,
-        id: u32,
-    ) -> Result<Option<u8>> {
+    pub fn encode(&mut self, texture: &Texture, out: &mut impl Out, id: u32) -> Result<Option<u8>> {
         either!(self, e => e.encode(texture, out, id))
     }
 }

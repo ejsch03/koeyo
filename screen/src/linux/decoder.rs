@@ -169,9 +169,8 @@ impl Session {
 
     fn decode(&mut self, start: &Start, order: i32, slices: &[(Slice, &[u8])]) -> Result<()> {
         let references = self.refer(start, order)?;
-        let free = |(i, place): (usize, &Place)| {
-            (place.kept.is_none() && i != self.shown).then_some(i)
-        };
+        let free =
+            |(i, place): (usize, &Place)| (place.kept.is_none() && i != self.shown).then_some(i);
         let place = self.places.iter().enumerate().find_map(free);
         let place = place.context("there's no place for the picture")?;
         let kept: Vec<_> = (self.places.iter().enumerate())

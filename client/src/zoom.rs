@@ -175,7 +175,7 @@ fn wish(held: ModifiersState, key: &Key, percent: u32) -> Option<u32> {
 }
 
 /// How large the screen that the window is on has everything.
-fn screen_scale(window: &AppWindow) -> f32 {
+pub fn screen_scale(window: &AppWindow) -> f32 {
     let scale = window.window().with_winit_window(Window::scale_factor);
     scale.map_or(1.0, |scale| scale as f32)
 }

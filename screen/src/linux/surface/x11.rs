@@ -80,11 +80,7 @@ impl Child {
         let place = Place {
             size: (size.0 as u32, size.1 as u32),
             logical: size,
-            seen: Area {
-                x: 0,
-                y: 0,
-                ..seen
-            },
+            seen: Area { x: 0, y: 0, ..seen },
             picture: inside(picture),
             // (It's the window that has it.)
             hole: None,
@@ -125,7 +121,10 @@ impl Child {
     }
 
     fn look(&self) -> Result<bool> {
-        let about = self.connection.get_window_attributes(self.window)?.reply()?;
+        let about = self
+            .connection
+            .get_window_attributes(self.window)?
+            .reply()?;
         if about.map_state != MapState::VIEWABLE {
             return Ok(false);
         }
@@ -133,9 +132,14 @@ impl Child {
         let mut window = self.parent;
         while window != self.root && window != 0 {
             let (kind, states) = (AtomEnum::ATOM, self.states);
-            let states = self.connection.get_property(false, window, states, kind, 0, 64)?;
+            let states = self
+                .connection
+                .get_property(false, window, states, kind, 0, 64)?;
             let states = states.reply()?;
-            if states.value32().is_some_and(|mut all| all.any(|state| state == self.hidden)) {
+            if states
+                .value32()
+                .is_some_and(|mut all| all.any(|state| state == self.hidden))
+            {
                 return Ok(false);
             }
             window = self.connection.query_tree(window)?.reply()?.parent;

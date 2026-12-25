@@ -25,7 +25,9 @@ impl Pod {
         let pair = |a: u32, b: u32| [a.to_ne_bytes(), b.to_ne_bytes()].concat();
         let choice = |kind: u32, values: &[Self]| {
             let values: Vec<_> = values.iter().map(Self::write).collect();
-            let (of, len) = values.first().map_or((0, 0), |(of, value)| (*of, value.len()));
+            let (of, len) = values
+                .first()
+                .map_or((0, 0), |(of, value)| (*of, value.len()));
             let mut all = [pair(kind, 0), pair(len as u32, of)].concat();
             values.iter().for_each(|(_, value)| all.extend(value));
             (SPA_TYPE_Choice, all)
@@ -101,7 +103,10 @@ pub unsafe fn properties(pod: *const spa_pod) -> Vec<(u32, u32, Pod)> {
             return Vec::new();
         };
         let body = pod.add(1).cast::<u8>();
-        (head.type_, std::slice::from_raw_parts(body, head.size as usize))
+        (
+            head.type_,
+            std::slice::from_raw_parts(body, head.size as usize),
+        )
     };
     if kind == SPA_TYPE_Object {
         read(body)
@@ -135,10 +140,18 @@ mod tests {
     #[test]
     fn what_is_told_is_understood() {
         let size = Pod::Rectangle(1920, 1080);
-        let range = [size.clone(), Pod::Rectangle(1, 1), Pod::Rectangle(8192, 8192)];
+        let range = [
+            size.clone(),
+            Pod::Rectangle(1, 1),
+            Pod::Rectangle(8192, 8192),
+        ];
         let told = [
             (SPA_FORMAT_VIDEO_format, 0, Pod::Id(SPA_VIDEO_FORMAT_BGRx)),
-            (SPA_FORMAT_VIDEO_modifier, 8, Pod::OneOf(vec![Pod::Long(-5), Pod::Long(7)])),
+            (
+                SPA_FORMAT_VIDEO_modifier,
+                8,
+                Pod::OneOf(vec![Pod::Long(-5), Pod::Long(7)]),
+            ),
             (SPA_FORMAT_VIDEO_size, 0, Pod::Range(Box::new(range))),
             (SPA_FORMAT_VIDEO_framerate, 0, Pod::Fraction(60, 1)),
             (SPA_PARAM_BUFFERS_dataType, 0, Pod::Flags(12)),

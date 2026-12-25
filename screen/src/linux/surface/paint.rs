@@ -234,7 +234,9 @@ fn textures(
         }
         is_there
     });
-    let there = known.iter().find(|(it, _)| ptr::eq(it.as_ptr(), Arc::as_ptr(planes)));
+    let there = known
+        .iter()
+        .find(|(it, _)| ptr::eq(it.as_ptr(), Arc::as_ptr(planes)));
     if let Some((_, textures)) = there {
         return Ok(*textures);
     }

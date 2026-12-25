@@ -10,13 +10,14 @@ Everything goes through one server.
 - `common`: what both agree on: the messages (`proto.rs`), how they're written (`wire.rs`),
   what's said (`voice.rs`) and shared (`video.rs`, `sound.rs`), and the QUIC connections
   (`net.rs`).
-- `screen`: captures windows and screens, encodes and decodes them on the GPU, and shows them.
-  So far only on Windows: elsewhere, it says that it can't (`screen/src/elsewhere.rs`).
+- `screen`: captures windows and screens, encodes and decodes them on the GPU, and shows them, on
+  Windows and on Linux (`screen/src/linux`). Elsewhere, it says that it can't
+  (`screen/src/elsewhere.rs`).
 - `website`: the page that tells others of koeyo, and what publishes a new version of it.
 
 The app is among the [releases](https://github.com/ejsch03/koeyo/releases): an installer for
-Windows, and a Flatpak and an AppImage for Linux (on 64-bit PCs), which can't share or watch
-screens yet. It needs a server: somebody's that one is invited to, or [one's own](#running-it).
+Windows, and a Flatpak and an AppImage for Linux (on 64-bit PCs). It needs a server: somebody's
+that one is invited to, or [one's own](#running-it).
 
 Closing the window only hides it, with koeyo's icon beside the clock to bring it back, unless one
 [would rather](#settings) have it quit. On Linux, it also quits where nothing shows that icon (GNOME
@@ -190,7 +191,27 @@ there hear a chime, and choose to watch. Nothing is captured while nobody does.
   GPU has to make those: in 720p, 40 of a game's 42 frames a second arrived instead of 22 at best.
   The game lost 1 to 3 % of its frames.
 
-The one who shares sees who watches, and may give one of them **control**: that viewer then uses
+**On Linux**, the system has other ways to do the same (`screen/src/linux`), and what's sent is no
+different: those on Windows and those on Linux watch each other.
+
+- **What's shared** is chosen twice: whether it's a window or a screen in koeyo, and which one when
+  the desktop asks. That's up to its portal for screen casts, which KDE, GNOME and others have.
+  koeyo can't look at anything by itself, so it has no small pictures to choose by, and doesn't
+  know what a window is called.
+- **Pictures** come from PipeWire, as the desktop has them in the GPU's memory. Shaders turn them
+  into what VA-API encodes (`convert.rs`, `encoder/`), and draw what it decodes to a surface of its
+  own in koeyo's window (`surface/`, for Wayland and X11). They never get to the CPU, unless the
+  desktop only hands them over that way.
+- **The GPU** is one of AMD's or Intel's with an encoder for HEVC, as nearly all have that were made
+  since 2016, and the driver for it: Mesa's (`mesa-va-drivers`, on some systems, or
+  `mesa-va-drivers-freeworld` on Fedora, whose own leaves HEVC out) or `intel-media-driver`.
+  With NVIDIA's, koeyo can't share or watch on Linux yet, as their driver has no VA-API.
+- **Sound** is all that plays except koeyo's (`sound.rs`), for windows as well: the desktop doesn't
+  say which app a window is of.
+- **Not possible yet**: giving someone control, or taking it; hiding the pointer; and asking the GPU
+  for more speed, or for koeyo's work to come before a game's.
+
+The one who shares sees who watches, and may give one of them **control** (on Windows, both): that viewer then uses
 what's shared with their own mouse and keyboard, after "Take control" or Ctrl+Alt+Shift+Z.
 
 - **It ends** when the one who shares takes it back (with the button, or with Ctrl+Alt+Shift+Z
