@@ -734,16 +734,17 @@ mod imp {
                 true => escape(&popup.text),
                 false => popup.text.clone(),
             };
-            // One for the same channel takes the place of the one before.
-            let mut shown = self.shown.lock().unwrap();
-            let before = shown.get(&popup.channel).copied().unwrap_or(0);
+            // One for the same channel takes the place of the one before. (Desktops can do that by
+            // themselves, but then KDE only shows it if the one before is still in the corner.)
+            self.remove(popup.channel);
+            let replaced = 0u32;
             let hints = HashMap::from([
                 ("desktop-entry", Value::from(APP)),
                 ("suppress-sound", Value::from(true)),
             ]);
             let said = (
                 "koeyo",
-                before,
+                replaced,
                 APP,
                 popup.title.as_str(),
                 text.as_str(),
@@ -751,6 +752,8 @@ mod imp {
                 hints,
                 -1i32,
             );
+            // (A click on it may be heard of at once, and waits for its number.)
+            let mut shown = self.shown.lock().unwrap();
             let id: u32 = self.proxy.call("Notify", &said)?;
             shown.insert(popup.channel, id);
             Ok(None)
@@ -814,11 +817,12 @@ mod imp {
                 assert_eq!((app.as_str(), icon.as_str(), expires), ("koeyo", APP, -1));
                 assert_eq!(actions, ["default", "Open"]);
                 assert_eq!(hints["suppress-sound"], OwnedValue::from(true));
-                let id = match replaces {
-                    0 => self.last + 1,
-                    before => before,
-                };
-                self.last = self.last.max(id);
+                assert_eq!(
+                    replaces, 0,
+                    "it would only pop up while that's still in the corner"
+                );
+                self.last += 1;
+                let id = self.last;
                 self.told.send(format!("{id}: {title}, {text}")).unwrap();
                 id
             }
@@ -865,7 +869,7 @@ mod imp {
                 .object_server()
                 .interface::<_, Desktop>(PATH)
                 .unwrap();
-            for id in [1, 9, 2] {
+            for id in [1, 3, 9, 2] {
                 let click = Desktop::action_invoked(there.signal_emitter(), id, "default");
                 zbus::block_on(click).unwrap();
             }
@@ -877,8 +881,9 @@ mod imp {
             let expected = [
                 "1: zoe & max, one",
                 "2: zoe & max, two",
-                "1: zoe & max, three &amp; &lt;four&gt;",
                 "1 is closed",
+                "3: zoe & max, three &amp; &lt;four&gt;",
+                "3 is closed",
             ];
             assert_eq!(told, expected);
         }
