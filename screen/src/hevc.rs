@@ -67,7 +67,7 @@ impl Bits {
             ensure!(zeros < 32, "a number is too large");
         }
         let value = (1u64 << zeros) - 1 + u64::from(self.u(zeros)?);
-        ensure!(value <= most.into(), "a number is too large ({value})");
+        ensure!(value <= u64::from(most), "a number is too large ({value})");
         Ok(value as u32)
     }
 

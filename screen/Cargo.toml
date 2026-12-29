@@ -11,12 +11,12 @@ tracing = { workspace = true }
 
 # In a browser, what shares and watches is told so by the page, which is another program.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-js-sys = "0.3.107"
+js-sys = "0.3.108"
 serde = { workspace = true }
-tokio = { version = "1.55.0", default-features = false, features = ["macros", "sync"] }
-wasm-bindgen = "0.2.130"
-wasm-bindgen-futures = "0.4.80"
-web-sys = { version = "0.3.107", features = [
+tokio = { version = "1.55.1", default-features = false, features = ["macros", "sync"] }
+wasm-bindgen = "0.2.131"
+wasm-bindgen-futures = "0.4.81"
+web-sys = { version = "0.3.108", features = [
     "AudioData",
     "AudioDataCopyToOptions",
     "AudioSampleFormat",
@@ -123,4 +123,4 @@ x11rb = { version = "0.13.2", features = ["cursor", "randr", "shape", "xinput", 
 # What a viewer's mouse and keyboard do here, for those who are lent control.
 reis = "0.7.1"
 # The desktop is asked what to share, and to stay awake.
-zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "5.19.2", default-features = false, features = ["async-io", "blocking-api"] }

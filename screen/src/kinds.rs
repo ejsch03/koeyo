@@ -151,7 +151,7 @@ pub mod surface {
                 true => (room_x, (room_x * y + x / 2) / x),
                 false => ((room_y * x + y / 2) / y, room_y),
             };
-            let near = |fit: i64, own: i64| (fit - own).abs() <= SNAP.into();
+            let near = |fit: i64, own: i64| (fit - own).abs() <= i64::from(SNAP);
             let (fit_x, fit_y) = match near(fit_x, x) && near(fit_y, y) {
                 true => (x, y),
                 false => (fit_x, fit_y),
