@@ -486,28 +486,33 @@ mod tests {
         [p.r, p.g, p.b, p.a]
     }
 
+    /// The color of the kitten's back.
+    const SHADE: [u8; 4] = [211, 205, 255, 255];
+
     #[test]
-    fn the_logo_is_a_kitten_on_a_round_square() {
+    fn the_logo_is_a_kitten_that_floats_on_a_round_square() {
         for size in [16, 32, 64, 256] {
             let logo = logo(size);
             let at = |x, y| at(&logo, x, y);
             assert_eq!(at(0.1, 0.1)[3], 0, "outside of the corner");
-            let square = at(16.0, 1.6);
-            assert!(
-                square[3] == 255 && square[2] > 240 && square[0] < 160,
-                "the square: {square:?}"
-            );
-            let stripe = at(2.5, 11.0);
-            assert!(stripe[0] > square[0] + 40, "the trail: {stripe:?}");
-            assert_eq!(at(16.0, 12.0), [255, 253, 250, 255], "the kitten");
-            assert!(at(13.2, 17.4)[0] < 90, "an eye: {:?}", at(13.2, 17.4));
-            let cheek = at(10.4, 20.0);
-            assert!(cheek[0] > 240 && cheek[1] < 235, "pink: {cheek:?}");
+            // It's a dark purple, darker further down.
+            let (top, bottom) = (at(16.0, 1.6), at(16.0, 30.4));
+            for square in [top, bottom] {
+                let [r, g, b, a] = square;
+                assert!(a == 255 && b > r + 60 && r > g, "the square: {square:?}");
+                assert!(r < 100 && b < 220, "it's dark: {square:?}");
+            }
+            assert!(top[2] > bottom[2] + 40);
+            assert_eq!(at(13.8, 8.7), [255; 4], "its head");
+            assert_eq!(at(21.0, 19.3), SHADE, "its back");
+            assert!(at(17.0, 11.0)[0] < 100, "an eye: {:?}", at(17.0, 11.0));
+            let (shadow, beside) = (at(16.5, 28.3), at(26.0, 28.3));
+            assert!(shadow[2] + 10 < beside[2], "{shadow:?} on {beside:?}");
         }
     }
 
     #[test]
-    fn beside_the_clock_there_is_only_the_kitten() {
+    fn beside_the_clock_there_is_only_the_kitten_and_it_is_mostly_white() {
         for size in [16, 20, 24, 32, 64] {
             let icon = image(size, crate::logo::draw_kitten(size));
             let at = |x, y| at(&icon, x, y);
@@ -517,27 +522,69 @@ mod tests {
                 (31.5, 0.5),
                 (31.5, 31.5),
                 (0.5, 31.5),
-                (16.0, 2.0),
+                (12.0, 1.0),
             ] {
                 assert_eq!(at(x, y)[3], 0, "at {x}, {y}, with {size}");
             }
-            assert_eq!(at(16.0, 12.0), [255, 253, 250, 255]);
-            let ear = at(26.4, 11.0);
-            assert!(ear[2] > 240 && ear[0] < 160, "its other color: {ear:?}");
-            assert!(at(10.2, 17.6)[0] < 90, "an eye");
+            assert_eq!(at(13.0, 8.0), [255; 4], "its head");
+            assert_eq!(at(23.0, 22.0), SHADE, "its back");
+            let tail = at(5.3, 24.4);
+            assert!(tail[0].abs_diff(SHADE[0]) < 5 && tail[3] == 255, "{tail:?}");
+            for (x, y) in [(9.0, 12.5), (17.4, 10.6)] {
+                assert!(at(x, y)[0] < 120, "an eye: {:?}", at(x, y));
+            }
+            let pixels = icon.to_rgba8().unwrap();
+            let seen = pixels.as_slice().iter().filter(|p| p.a > 127);
+            let light = seen.clone().filter(|p| p.r.min(p.g) > 200).count();
+            assert!(light * 2 > seen.count(), "with {size}");
+        }
+    }
+
+    #[test]
+    fn large_ones_have_its_whole_face_and_small_ones_what_is_seen_of_it() {
+        // Beside a pupil, there's the rest of the eye, unless the icon is too small for that.
+        let beside = |size| {
+            let icon = image(size, crate::logo::draw_kitten(size));
+            at(&icon, 19.1, 10.8)
+        };
+        assert_eq!(beside(256), [170, 161, 255, 255]);
+        assert!(beside(64)[2] > 220, "{:?}", beside(64));
+        for size in [16, 24, 32] {
+            assert!(beside(size)[2] < 200, "with {size}: {:?}", beside(size));
         }
     }
 
     #[test]
     fn the_website_has_the_same_logo() {
+        use crate::logo::{FACE, FOOT, SHADOW, SHAPES, SMALL_FACE, TIP};
         let svg = include_str!("../../website/icon.svg");
-        for shape in crate::logo::SHAPES {
+        let path = |shape: &[(f32, f32)]| {
             let mut path = format!("M{} {}", shape[0].0, shape[0].1);
             for curve in shape[1..].chunks(3) {
                 let points: Vec<_> = curve.iter().map(|(x, y)| format!("{x} {y}")).collect();
                 path += &format!("C{}", points.join(" "));
             }
-            assert!(svg.contains(&path), "{path}");
+            path
+        };
+        for shape in SHAPES {
+            assert!(svg.contains(&path(shape)), "{}", path(shape));
+        }
+        for (shape, thick, color, _) in FACE.iter().chain(SMALL_FACE) {
+            let [r, g, b] = color.map(|c| c as u8);
+            let color = format!("#{r:02x}{g:02x}{b:02x}");
+            let how = match thick {
+                0.0 => format!(r#"fill="{color}""#),
+                thick => format!(r#"stroke="{color}" stroke-width="{thick}""#),
+            };
+            let mark = format!(r#"<path d="{}" {how}/>"#, path(shape));
+            assert!(svg.contains(&mark), "{mark}");
+        }
+        for ((x, y), (rx, ry), turned) in [TIP, FOOT, SHADOW] {
+            let mut oval = format!(r#"<ellipse cx="{x}" cy="{y}" rx="{rx}" ry="{ry}""#);
+            if turned != 0.0 {
+                oval += &format!(r#" transform="rotate({turned} {x} {y})""#);
+            }
+            assert!(svg.contains(&oval), "{oval}");
         }
     }
 }
