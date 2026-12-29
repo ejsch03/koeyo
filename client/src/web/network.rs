@@ -45,7 +45,9 @@ pub enum Order {
 #[expect(clippy::large_enum_variant, reason = "they're written down at once")]
 #[derive(Serialize, Deserialize)]
 pub enum News {
-    /// With all characters in it that aren't on every keyboard: see [`fonts::see`].
+    /// With all characters in it that aren't on every keyboard: see [`fonts::see`]. A file that was
+    /// fetched comes with this: written down with the rest, the page would have to read it byte
+    /// by byte.
     Event(Event, String),
     /// What it needs of the microphone and the speakers now.
     Sound(Wanted),
@@ -74,8 +76,11 @@ pub fn start() -> io::Result<Network> {
     let (outbox, events) = mpsc::unbounded_channel();
     let says = outbox.clone();
     let worker = Worker::start(NAME, move |letter| match letter.read() {
-        Some(News::Event(event, rare)) => {
+        Some(News::Event(mut event, rare)) => {
             fonts::see(&rare);
+            if let Event::Fetched(_, Some(content)) = &mut event {
+                *content = letter.bytes();
+            }
             let _ = says.send(event);
         }
         Some(News::Sound(wanted)) => sound::want(wanted),
@@ -139,9 +144,17 @@ pub fn work() {
     let (outbox, mut events) = mpsc::unbounded_channel();
     spawn_local(run(inbox, outbox));
     spawn_local(async move {
-        while let Some(event) = events.recv().await {
+        while let Some(mut event) = events.recv().await {
             let rare = rare(&event);
-            workers::answer(Letter::new(&News::Event(event, rare)));
+            let content = match &mut event {
+                Event::Fetched(_, Some(content)) => Some(std::mem::take(content)),
+                _ => None,
+            };
+            let letter = Letter::new(&News::Event(event, rare));
+            workers::answer(match content {
+                Some(content) => letter.with_bytes(&content),
+                None => letter,
+            });
         }
     });
     workers::listen(move |letter| {

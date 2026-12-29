@@ -623,7 +623,9 @@ impl App {
             width: GIF_TILE.0,
             height: GIF_TILE.1,
         };
-        let rows: Vec<GifRow> = gifs.iter().map(row).collect();
+        // (The last that's asked for comes first: that's to be the first.)
+        let mut rows: Vec<GifRow> = gifs.iter().rev().map(row).collect();
+        rows.reverse();
         talk.set_gifs(ModelRc::new(VecModel::from(rows)));
         chat.gifs = gifs;
     }

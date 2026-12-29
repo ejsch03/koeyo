@@ -39,6 +39,10 @@ export global Shape {
     in property <bool> slim;
     // There are fingers on it: nothing shows only when it's hovered, and what's touched is larger.
     in property <bool> touch;
+    // The finger that's down goes to a side.
+    in property <bool> across;
+    // What's swiped is to look for that.
+    out property <bool> swipes: across || !touch;
     // It's a page in a browser, rather than a program of its own.
     in property <bool> page;
     // What can't be seen of a text of which only a part's background is to show: in a browser,
@@ -479,11 +483,13 @@ export component Picture inherits Rectangle {
     in property <image> source;
     in property <bool> whole;
     in property <string> name;
+    // It's made for where it shows already, more or less: the graphics card does the rest.
+    in property <bool> made;
 
     if root.source.width > 0: Image {
         width: root.width;
         height: root.height;
-        source: Scale.fit(root.source, root.width, root.height, root.whole);
+        source: root.made ? root.source : Scale.fit(root.source, root.width, root.height, root.whole);
         image-fit: root.whole ? contain : cover;
         accessible-role: image;
         accessible-label: root.name;
@@ -664,7 +670,8 @@ export component SeekBar inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         // (It may be let go of beside the line.)
         pointer-event(event) => {
-            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.enabled) {
+            // (What a finger began that isn't to happen ends far above everything.)
+            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.enabled && self.mouse-y > -10000px) {
                 root.seek(root.pointed);
             }
         }

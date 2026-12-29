@@ -12,12 +12,13 @@
 use super::{page, pointer, typing::Typing};
 use i_slint_core::{
     InternalToken,
+    animations::Instant,
     cursor::{MouseCursorHandling, MouseCursorInner},
     items::BuiltInMouseCursor,
     lengths::PhysicalEdges,
     window::{InputMethodRequest, WindowAdapterInternal, WindowInner},
 };
-use js_sys::{Function, Promise, Reflect};
+use js_sys::{Function, Object, Promise, Reflect};
 use slint::{
     EventLoopError, LogicalPosition, PhysicalSize, PlatformError, Window,
     platform::{
@@ -28,9 +29,10 @@ use slint::{
 use std::{
     cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
+    time::Duration,
 };
 use tracing::error;
-use wasm_bindgen::{JsCast, closure::Closure};
+use wasm_bindgen::{JsCast, closure::Closure, prelude::wasm_bindgen};
 use web_sys::{Event, HtmlCanvasElement, VisualViewport};
 
 thread_local! {
@@ -87,6 +89,8 @@ pub enum Told {
     NotFull,
     /// The user has fingers on it now, or a mouse.
     Touched(bool),
+    /// The finger that's down goes to a side, or doesn't, as far as anyone knows.
+    Across(bool),
     /// The user pressed the button that phones have to go back.
     Back,
     /// Everything is to be larger, or smaller, by so many steps.
@@ -98,6 +102,7 @@ pub enum Told {
 /// Makes the page Slint's window. It has to be done first of all.
 pub fn start() -> Result<(), PlatformError> {
     let canvas: HtmlCanvasElement = page::part("koeyo");
+    fill(&canvas);
     let page = Rc::new_cyclic(|page: &Weak<Page>| {
         let window = Window::new(page.clone());
         Page {
@@ -129,15 +134,46 @@ pub fn start() -> Result<(), PlatformError> {
     Ok(())
 }
 
+/// Has the browser know that nothing behind the canvas is ever seen. Otherwise it puts both together
+/// for each of the screen's pictures, which is much to do for a phone. (Slint's renderer gets what's
+/// made here when it asks for its own, which has all else that it asks for.)
+fn fill(canvas: &HtmlCanvasElement) {
+    let how = Object::new();
+    for (name, is_so) in [("alpha", false), ("antialias", false), ("stencil", true)] {
+        let _ = Reflect::set(&how, &name.into(), &is_so.into());
+    }
+    let _ = canvas.get_context_with_context_options("webgl2", &how);
+}
+
 /// The page, once it's Slint's window.
 pub fn page() -> Rc<Page> {
     PAGE.with(|page| page.get().cloned())
         .expect("it's made first of all")
 }
 
+#[wasm_bindgen]
+extern "C" {
+    /// How long the page is there, in milliseconds. Its events have their times by the same clock.
+    #[wasm_bindgen(js_namespace = performance)]
+    pub(super) fn now() -> f64;
+}
+
+/// When that was, to Slint.
+pub(super) fn moment(ms: f64) -> Instant {
+    since_start(ms).into()
+}
+
+fn since_start(ms: f64) -> Duration {
+    Duration::from_secs_f64(ms.max(0.0) / 1000.0)
+}
+
 struct Browser;
 
 impl Platform for Browser {
+    fn duration_since_start(&self) -> Duration {
+        since_start(now())
+    }
+
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(page())
     }

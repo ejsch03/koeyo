@@ -77,6 +77,11 @@ pub fn listen(window: &AppWindow, zoom: &Rc<Zoom>, _commands: &UnboundedSender<C
                 shape(&window);
             }
         }
+        Told::Across(across) => {
+            if let Some(window) = weak.upgrade() {
+                window.global::<Shape>().set_across(across);
+            }
+        }
         Told::Back => match platform::page().close_menu()
             || weak.upgrade().is_some_and(|window| window.invoke_go_back())
         {

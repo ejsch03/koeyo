@@ -67,6 +67,8 @@ pub struct Shown<'a> {
     pub sayings: &'a mut Sayings,
     /// Physical pixels to each logical one.
     pub scale: f32,
+    /// How wide pictures can be, in logical pixels.
+    pub room: f32,
     /// Whether the theme is light, so names are darker.
     pub light: bool,
     /// Whether the user may delete anyone's messages.
@@ -505,10 +507,8 @@ fn file_row(file: &koeyo_common::proto::File, shown: &mut Shown) -> FileRow {
     let (image, slot, width, height) = match file.image {
         Some((w, h)) => {
             let (lw, lh) = media::shown_size(w, h, media::MOST_SHOWN);
-            let physical = (
-                (lw * shown.scale).round() as u32,
-                (lh * shown.scale).round() as u32,
-            );
+            let scale = shown.scale * (shown.room / lw).min(1.0);
+            let physical = ((lw * scale).round() as u32, (lh * scale).round() as u32);
             let slot = shown.media.slot(Key::File(file.id), physical);
             (true, slot as i32, lw, lh)
         }
@@ -694,6 +694,7 @@ mod tests {
             media: &mut media,
             sayings: &mut sayings,
             scale: 1.0,
+            room: media::MOST_SHOWN.0,
             light: false,
             admin: false,
             accent: "#7c8cff".into(),

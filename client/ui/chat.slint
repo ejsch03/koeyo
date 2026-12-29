@@ -157,7 +157,7 @@ export struct Named {
 
 export global Talk {
     // Every picture that shows, by its slot. Those that move change.
-    in property <[image]> images;
+    in property <[[image]]> images;
     in property <string> replying;
     // Whether what's typed is to take the place of what a message says.
     in property <bool> editing;
@@ -408,8 +408,10 @@ component Answered inherits HorizontalLayout {
 }
 
 // One of Talk.images. It only moves while a third of it is on the screen; and the mouse is on it,
-// if that's what the user wants.
+// if that's what the user wants. (There may be another picture with each frame: none is made anew
+// here for a few pixels that it has too many.)
 component Moving inherits Picture {
+    made: true;
     in property <int> slot;
     // Between which heights of the window it can be seen.
     in property <length> above;
@@ -418,7 +420,7 @@ component Moving inherits Picture {
     private property <length> top: self.absolute-position.y;
     private property <bool> enough: (root.pointed || !Prefs.still) && min(root.top + root.height, root.below) - max(root.top, root.above) >= root.height * 33%;
 
-    source: Talk.images[root.slot];
+    source: Talk.images[root.slot][0];
     init => { Talk.show-enough(root.slot, root.enough); }
     changed enough => { Talk.show-enough(root.slot, root.enough); }
     changed slot => { Talk.show-enough(root.slot, root.enough); }
@@ -1640,7 +1642,7 @@ export component Composer inherits Rectangle {
                             clip: true;
                             border-width: file.failed ? 1px : 0px;
                             border-color: Theme.danger;
-                            if file.slot >= 0: Picture { source: Talk.images[file.slot]; }
+                            if file.slot >= 0: Picture { source: Talk.images[file.slot][0]; }
                             if file.slot < 0: HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 30px;
@@ -2008,7 +2010,7 @@ export component PictureViewer inherits Rectangle {
                 drop-shadow-blur: root.whole ? 0px : 24px;
                 drop-shadow-color: #00000080;
                 if root.visible && !root.film: Picture {
-                    source: Talk.images[Viewer.large].width > 0 ? Talk.images[Viewer.large] : Talk.images[Viewer.small];
+                    source: Talk.images[Viewer.large][0].width > 0 ? Talk.images[Viewer.large][0] : Talk.images[Viewer.small][0];
                     whole: true;
                     name: Viewer.name;
                 }

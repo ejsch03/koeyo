@@ -2,9 +2,9 @@
 //! moving, if they do, while enough of them is on the screen.
 //!
 //! They'd soon take more memory than everything else, so little of them is kept: a still picture
-//! as large as it shows, and of a GIF its file, what shows, and what shows next. Once they take
-//! more than [`MOST_KEPT`] all the same, those that aren't on the screen are let go of, and
-//! fetched again when they're back on it.
+//! as large as it shows, and of a GIF its file, what shows, and what shows next, none of it larger
+//! than the GIF is. Once they take more than [`MOST_KEPT`] all the same, those that aren't on the
+//! screen are let go of, and fetched again when they're back on it.
 
 // (In a browser, others do it in a worker.)
 #[cfg_attr(target_arch = "wasm32", path = "web/media.rs")]
@@ -20,6 +20,7 @@ use image::{
     codecs::{gif::GifDecoder, webp::WebPDecoder},
 };
 use koeyo_common::{
+    net::MOST_FETCHES,
     proto::{Fetch, FileId},
     time::{Duration, Instant},
 };
@@ -42,6 +43,11 @@ pub const MOST_SHOWN: (f32, f32) = (400.0, 300.0);
 
 /// How many bytes of pictures are kept once they aren't on the screen anymore.
 const MOST_KEPT: usize = 64 << 20;
+
+/// How many are fetched at once. The others wait here rather than for the server, so that what the
+/// user looks at by then goes first. (It takes one more at once: there's room for a file that's
+/// saved.)
+const AT_ONCE: usize = MOST_FETCHES as usize - 1;
 
 /// How long pictures have to say that they're on the screen, before the others are let go of.
 const ASKED_FOR: Duration = Duration::from_millis(900);
@@ -114,16 +120,22 @@ enum What {
     Only,
 }
 
-/// The pictures that show, as the window reads them. Whatever it reads is on the screen, or
-/// right beside it.
-#[derive(Default)]
+/// The pictures that show, as the window reads them. Each has a model of its own, in which there's
+/// nothing else: what reads one of a model's rows is drawn anew once any row changes that was read,
+/// so with all of them in one, each picture of a GIF had everything on the screen drawn that's a
+/// picture. (None is ever taken away, nor told of before it's there: nobody has to hear of that.)
 struct Shelf {
-    images: RefCell<Vec<Image>>,
-    marks: RefCell<Vec<Cell<Marks>>>,
+    places: RefCell<Vec<Rc<Place>>>,
+    calls: Rc<Calls>,
+}
+
+/// Where one of them shows. Whatever is read there is on the screen, or right beside it.
+struct Place {
+    slot: usize,
+    image: RefCell<Image>,
+    marks: Cell<Marks>,
     notify: ModelNotify,
-    /// Those that were waited for, and were read.
-    called: RefCell<Vec<usize>>,
-    call: Option<Box<dyn Fn()>>,
+    calls: Rc<Calls>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -132,29 +144,60 @@ struct Marks {
     seen: bool,
     /// Someone waits for it to be read.
     awaited: bool,
+    /// The turn in which it was last read, if it ever was.
+    read: u32,
+}
+
+struct Calls {
+    /// Those that were waited for, and were read.
+    called: RefCell<Vec<usize>>,
+    call: Box<dyn Fn()>,
+    /// It goes up whenever it matters whether something is read before or after that. (It's never
+    /// 0, which is for what was never read.)
+    turn: Cell<u32>,
 }
 
 impl Model for Shelf {
+    type Data = ModelRc<Image>;
+
+    fn row_count(&self) -> usize {
+        self.places.borrow().len()
+    }
+
+    fn row_data(&self, row: usize) -> Option<ModelRc<Image>> {
+        let place = self.places.borrow().get(row)?.clone();
+        Some(ModelRc::from(place))
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &()
+    }
+}
+
+impl Model for Place {
     type Data = Image;
 
     fn row_count(&self) -> usize {
-        self.images.borrow().len()
+        1
     }
 
     fn row_data(&self, row: usize) -> Option<Image> {
-        let image = self.images.borrow().get(row)?.clone();
-        let marks = self.marks.borrow()[row].replace(Marks {
+        if row != 0 {
+            return None;
+        }
+        let marks = self.marks.replace(Marks {
             seen: true,
             awaited: false,
+            read: self.calls.turn.get(),
         });
         if marks.awaited {
-            let first = self.called.borrow().is_empty();
-            self.called.borrow_mut().push(row);
-            if let Some(call) = self.call.as_ref().filter(|_| first) {
-                call();
+            let first = self.calls.called.borrow().is_empty();
+            self.calls.called.borrow_mut().push(self.slot);
+            if first {
+                (self.calls.call)();
             }
         }
-        Some(image)
+        Some(self.image.borrow().clone())
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {
@@ -162,41 +205,87 @@ impl Model for Shelf {
     }
 }
 
-impl Shelf {
-    fn push(&self) -> usize {
-        let row = self.row_count();
-        self.images.borrow_mut().push(Image::default());
-        self.marks.borrow_mut().push(Cell::default());
-        self.notify.row_added(row, 1);
-        row
-    }
-
-    /// Shows a picture there, which nobody has seen yet.
-    fn set(&self, row: usize, image: Image) {
-        self.images.borrow_mut()[row] = image;
-        self.unsee(row);
-    }
-
+impl Place {
     /// If it's on the screen, it's read again.
-    fn unsee(&self, row: usize) {
-        let marks = self.marks.borrow()[row].get();
-        self.marks.borrow()[row].set(Marks {
+    fn unsee(&self) {
+        let marks = self.marks.get();
+        self.marks.set(Marks {
             seen: false,
             ..marks
         });
-        self.notify.row_changed(row);
+        self.notify.row_changed(0);
+    }
+}
+
+impl Shelf {
+    fn new(called: impl Fn() + 'static) -> Self {
+        Self {
+            places: RefCell::default(),
+            calls: Rc::new(Calls {
+                called: RefCell::default(),
+                call: Box::new(called),
+                turn: Cell::new(1),
+            }),
+        }
     }
 
-    fn is_seen(&self, row: usize) -> bool {
-        self.marks.borrow()[row].get().seen
+    fn push(&self) -> usize {
+        let mut places = self.places.borrow_mut();
+        let slot = places.len();
+        places.push(Rc::new(Place {
+            slot,
+            image: RefCell::default(),
+            marks: Cell::default(),
+            notify: ModelNotify::default(),
+            calls: self.calls.clone(),
+        }));
+        slot
+    }
+
+    fn at(&self, slot: usize) -> Rc<Place> {
+        self.places.borrow()[slot].clone()
+    }
+
+    /// Shows a picture there, which nobody has seen yet.
+    fn set(&self, slot: usize, image: Image) {
+        let place = self.at(slot);
+        place.image.replace(image);
+        place.unsee();
+    }
+
+    fn unsee(&self, slot: usize) {
+        self.at(slot).unsee();
+    }
+
+    fn is_seen(&self, slot: usize) -> bool {
+        self.at(slot).marks.get().seen
+    }
+
+    /// The turn in which it was last read, or 0.
+    fn read(&self, slot: usize) -> u32 {
+        self.at(slot).marks.get().read
+    }
+
+    /// Another turn begins.
+    fn next_turn(&self) -> u32 {
+        let turn = &self.calls.turn;
+        turn.set(turn.get() + 1);
+        turn.get()
     }
 
     /// Whoever reads it next is to say so.
-    fn wait_for(&self, row: usize) {
-        self.marks.borrow()[row].set(Marks {
+    fn wait_for(&self, slot: usize) {
+        let marks = &self.at(slot).marks;
+        marks.set(Marks {
             seen: false,
             awaited: true,
+            ..marks.get()
         });
+    }
+
+    /// Something else is there now, which nobody has read.
+    fn renew(&self, slot: usize) {
+        self.at(slot).marks.take();
     }
 }
 
@@ -250,10 +339,12 @@ pub struct Media {
     state: Vec<Slot>,
     /// Slots that nobody shows anymore.
     free: Vec<usize>,
+    /// What's to be fetched, and what's on its way.
     wanted: Vec<Fetch>,
+    coming: Vec<Fetch>,
     work: Workers,
-    /// Since when those on the screen are asked to say so.
-    asking: Option<Instant>,
+    /// Since when those on the screen are asked to say so, and since which turn.
+    asking: Option<(Instant, u32)>,
 }
 
 impl Media {
@@ -261,20 +352,19 @@ impl Media {
     /// the window draws, for [`Media::called`] to be called after it.
     pub fn new(decoded: UnboundedSender<Decoded>, called: impl Fn() + 'static) -> Self {
         Self {
-            shelf: Rc::new(Shelf {
-                call: Some(Box::new(called)),
-                ..Default::default()
-            }),
+            shelf: Rc::new(Shelf::new(called)),
             slots: HashMap::new(),
             state: Vec::new(),
             free: Vec::new(),
             wanted: Vec::new(),
+            coming: Vec::new(),
             work: Workers::start(decoded),
             asking: None,
         }
     }
 
-    pub fn images(&self) -> ModelRc<Image> {
+    /// All pictures by their slots, each in a model with nothing else in it.
+    pub fn images(&self) -> ModelRc<ModelRc<Image>> {
         ModelRc::from(self.shelf.clone())
     }
 
@@ -283,6 +373,7 @@ impl Media {
             Some(at) => {
                 let round = self.state[at].round;
                 self.state[at] = Slot { round, ..slot };
+                self.shelf.renew(at);
                 at
             }
             None => {
@@ -342,8 +433,21 @@ impl Media {
     /// Another server has other files by the same names.
     pub fn start_over(&mut self) {
         self.wanted.clear();
+        self.coming.clear();
         for (_, slot) in std::mem::take(&mut self.slots) {
             self.forget(slot);
+        }
+    }
+
+    /// The server is there again after the connection was lost, and with it all that was on its
+    /// way.
+    pub fn ask_again(&mut self) {
+        self.coming.clear();
+        for slot in 0..self.state.len() {
+            let state = &self.state[slot];
+            if state.shows.is_none() && (state.asked || state.done) {
+                self.ask(slot);
+            }
         }
     }
 
@@ -353,18 +457,35 @@ impl Media {
         let Some(key) = &state.key else { return };
         let fetch = key.fetch();
         (state.asked, state.done) = (true, false);
-        if !self.wanted.contains(&fetch) {
+        // (Whatever it's for, it comes once.)
+        if !self.wanted.contains(&fetch) && !self.coming.contains(&fetch) {
             self.wanted.push(fetch);
         }
     }
 
-    /// What to ask the server for.
+    /// What to ask the server for now. It's to be asked again whenever something came. What came to
+    /// the screen last goes first, and of all others the last, which is the newest message's.
     pub fn wanted(&mut self) -> Vec<Fetch> {
-        std::mem::take(&mut self.wanted)
+        let read = |fetch: &Fetch| {
+            let slots = Key::waiting(fetch).into_iter();
+            let slots = slots.filter_map(|key| self.slots.get(&key));
+            slots.map(|&slot| self.shelf.read(slot)).max()
+        };
+        let mut now = Vec::new();
+        while self.coming.len() < AT_ONCE
+            && let Some(next) = (0..self.wanted.len()).max_by_key(|&i| read(&self.wanted[i]))
+        {
+            let fetch = self.wanted.remove(next);
+            self.coming.push(fetch.clone());
+            now.push(fetch);
+        }
+        self.shelf.next_turn();
+        now
     }
 
     /// The server sent what was asked for, if it could. Whether it was.
     pub fn arrived(&mut self, fetch: &Fetch, content: Option<Vec<u8>>) -> bool {
+        self.coming.retain(|coming| coming != fetch);
         let slots = Key::waiting(fetch)
             .into_iter()
             .filter_map(|key| self.slots.get(&key).copied());
@@ -375,7 +496,8 @@ impl Media {
             self.state[slot].asked = false;
             match &content {
                 Some(content) => self.decode(slot, content.clone()),
-                None => self.state[slot].done = true,
+                // (It may only have been bad luck: whoever scrolls back to it asks again.)
+                None => self.shelf.wait_for(slot),
             }
         }
         !waiting.is_empty()
@@ -460,7 +582,7 @@ impl Media {
     /// any of the others moves.
     pub fn called(&mut self) -> bool {
         let mut moves = false;
-        for slot in self.shelf.called.take() {
+        for slot in self.shelf.calls.called.take() {
             let state = &self.state[slot];
             if state.moves.is_some() {
                 moves = true;
@@ -488,19 +610,21 @@ impl Media {
         let kept: Vec<usize> = (0..self.state.len()).filter(kept).collect();
         match self.asking {
             None if visible => {
+                self.asking = Some((now, self.shelf.next_turn()));
                 for slot in kept {
                     self.shelf.unsee(slot);
                 }
-                self.asking = Some(now);
             }
-            Some(since) if visible && now.duration_since(since) < ASKED_FOR => {}
+            Some((since, _)) if visible && now.duration_since(since) < ASKED_FOR => {}
             // The oldest first. (What the window shows once it's back comes back with it.)
-            _ => {
+            asked => {
+                // (Not whether they're seen: of what moves, nobody has seen the next picture yet.)
+                let asked = asked.map_or(0, |(_, turn)| turn);
                 for slot in kept {
                     if total <= most / 4 * 3 {
                         break;
                     }
-                    if !visible || !self.shelf.is_seen(slot) {
+                    if !visible || self.shelf.read(slot) < asked {
                         total -= self.state[slot].bytes();
                         self.let_go(slot);
                         self.shelf.wait_for(slot);
@@ -684,7 +808,8 @@ impl Player {
                     delay
                 };
                 let picture = frame.into_buffer();
-                let pixels = clear(picture.as_raw(), picture.dimensions(), self.size)?;
+                let size = not_enlarged(picture.dimensions(), self.size);
+                let pixels = clear(picture.as_raw(), picture.dimensions(), size)?;
                 return Ok(Some((pixels, delay)));
             }
             if self.read < 2 {
@@ -692,6 +817,21 @@ impl Player {
             }
             (self.frames, self.read) = (None, 0);
         }
+    }
+}
+
+/// How large a picture is made that's to fill `to`: only its own pixels, if it has fewer. The
+/// graphics card enlarges it then, for next to nothing, where each picture of a GIF would be work
+/// otherwise, and nine times the memory on a phone's screen.
+fn not_enlarged(from: (u32, u32), to: (u32, u32)) -> (u32, u32) {
+    let across = to.0.max(1) as f32 / from.0.max(1) as f32;
+    let down = to.1.max(1) as f32 / from.1.max(1) as f32;
+    let by = across.max(down).max(1.0);
+    let within = |to: u32, from: u32| ((to as f32 / by).round() as u32).clamp(1, from.max(1));
+    if by > 1.0 {
+        (within(to.0, from.0), within(to.1, from.1))
+    } else {
+        to
     }
 }
 
@@ -875,9 +1015,15 @@ mod tests {
         Key::File(FileId(id))
     }
 
+    /// What the window reads there.
+    fn shown(media: &Media, slot: usize) -> Image {
+        let place = media.images().row_data(slot).unwrap();
+        place.row_data(0).unwrap()
+    }
+
     /// How red it is, and how large.
     fn looks(media: &Media, slot: usize) -> (u8, u32, u32) {
-        let image = media.images().row_data(slot).unwrap();
+        let image = shown(media, slot);
         let size = image.size();
         let red = image
             .to_rgba8()
@@ -1077,12 +1223,98 @@ mod tests {
     }
 
     #[test]
+    fn what_moves_stays_while_it_is_on_the_screen() {
+        let (mut media, mut decoded, _) = media();
+        let slot = media.slot(file(7), (40, 20));
+        media.wanted();
+        assert!(media.arrived(&Fetch::File(FileId(7)), Some(gif(3))));
+        media.decoded(decoded.blocking_recv().unwrap());
+        media.decoded(decoded.blocking_recv().unwrap());
+        let now = Instant::now() + Duration::from_secs(1);
+        looks(&media, slot);
+        media.tidy_to(0, true, now);
+        looks(&media, slot);
+        // Its next picture is there, but the window hasn't drawn it yet.
+        assert!(media.tick(now));
+        media.tidy_to(0, true, now + ASKED_FOR);
+        assert!(media.is_loaded(&file(7)));
+        // Then it's scrolled away.
+        media.tidy_to(0, true, now + 2 * ASKED_FOR);
+        media.tidy_to(0, true, now + 3 * ASKED_FOR);
+        assert!(!media.is_loaded(&file(7)));
+    }
+
+    #[test]
+    fn what_shows_is_fetched_first() {
+        let (mut media, _decoded, _) = media();
+        let fetch = |id| Fetch::File(FileId(id));
+        let slots: Vec<usize> = (0..20).map(|id| media.slot(file(id), (9, 9))).collect();
+        // Nobody has looked yet: the newest are at the end.
+        assert_eq!(media.wanted(), [19, 18, 17, 16, 15].map(fetch));
+        assert_eq!(media.wanted(), []);
+        // The user scrolls up, and further.
+        for shown in [[10, 11], [3, 4]] {
+            for id in shown {
+                looks(&media, slots[id]);
+            }
+            assert_eq!(media.wanted(), []);
+        }
+        for (came, next) in [(19, 4), (17, 3), (4, 11), (18, 10), (3, 14)] {
+            assert!(media.arrived(&fetch(came), None));
+            assert_eq!(media.wanted(), [fetch(next)]);
+        }
+    }
+
+    #[test]
+    fn what_was_on_its_way_is_asked_for_again() {
+        let (mut media, mut decoded, calls) = media();
+        let fetch = |id| Fetch::File(FileId(id));
+        for id in 0..2 {
+            media.slot(file(id), (10, 10));
+        }
+        assert_eq!(media.wanted(), [fetch(1), fetch(0)]);
+        assert!(media.arrived(&fetch(0), Some(png([200, 0, 0, 255], (10, 10)))));
+        media.decoded(decoded.blocking_recv().unwrap());
+        // The connection is lost, and another one is there.
+        assert_eq!(media.wanted(), []);
+        media.ask_again();
+        assert_eq!(media.wanted(), [fetch(1)]);
+        // It doesn't come, this time. Whoever looks for it asks once more.
+        media.arrived(&fetch(1), None);
+        assert_eq!(media.wanted(), []);
+        looks(&media, 1);
+        assert_eq!(calls.get(), 1);
+        media.called();
+        assert_eq!(media.wanted(), [fetch(1)]);
+    }
+
+    #[test]
+    fn what_moves_is_not_enlarged() {
+        // As large as it is, or smaller.
+        assert_eq!(not_enlarged((498, 280), (1050, 590)), (498, 280));
+        assert_eq!(not_enlarged((498, 280), (400, 225)), (400, 225));
+        // Cut like what it fills.
+        assert_eq!(not_enlarged((220, 124), (360, 273)), (164, 124));
+        assert_eq!(not_enlarged((40, 400), (100, 100)), (40, 40));
+        assert_eq!(not_enlarged((1, 1), (900, 7)), (1, 1));
+        let mut player = Player {
+            round: 0,
+            content: gif(2).into(),
+            size: (400, 200),
+            frames: None,
+            read: 0,
+        };
+        let (pixels, _) = player.next().unwrap().unwrap();
+        assert_eq!(pixels.bytes(), 40 * 20 * 4);
+    }
+
+    #[test]
     fn pictures_are_made_as_large_as_they_show() {
         let (mut media, mut decoded, _) = media();
         let slot = media.local(png([200, 0, 0, 255], (100, 50)), (100, 50));
         media.decoded(decoded.blocking_recv().unwrap());
         assert_eq!(looks(&media, slot), (200, 100, 50));
-        let image = media.images().row_data(slot).unwrap();
+        let image = shown(&media, slot);
         let size = |room, whole| {
             let size = fitted(&image, room, whole).size();
             (size.width, size.height)

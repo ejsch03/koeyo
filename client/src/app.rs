@@ -1441,6 +1441,8 @@ impl App {
         if self.media_of != server {
             self.media.start_over();
             self.media_of = server.clone();
+        } else {
+            self.media.ask_again();
         }
         let mut rooms = welcome.rooms;
         rooms.plays(welcome.jukebox.is_playing());
@@ -1955,6 +1957,7 @@ impl App {
         let window = self.window();
         let theme = window.global::<crate::Theme>();
         let (light, accent) = (theme.get_light(), theme.get_accent());
+        let room = window.get_picture_room();
         let accent = format!(
             "#{:02x}{:02x}{:02x}",
             accent.red(),
@@ -1973,6 +1976,7 @@ impl App {
             media: &mut self.media,
             sayings: &mut self.sayings,
             scale,
+            room,
             light,
             admin: chat.me.role >= Role::Admin,
             accent,
