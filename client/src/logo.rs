@@ -6,13 +6,15 @@
 type Point = (f32, f32);
 type Color = [f32; 3];
 
-// The colors: from the top of the square to its bottom, then what's on it.
-const TOP: Color = [84.0, 72.0, 208.0];
-const BOTTOM: Color = [53.0, 43.0, 146.0];
+// The colors: from the top of the square to its bottom (halfway, that's Discord's #5865f2), then
+// the shadow's, and those of the kitten.
+const TOP: Color = [102.0, 115.0, 250.0];
+const BOTTOM: Color = [74.0, 87.0, 234.0];
+const UNDER: Color = [57.0, 67.0, 196.0];
 const WHITE: Color = [255.0, 255.0, 255.0];
-const SHADE: Color = [211.0, 205.0, 255.0];
-const DARK: Color = [42.0, 33.0, 120.0];
-const IRIS: Color = [170.0, 161.0, 255.0];
+const SHADE: Color = [208.0, 212.0, 255.0];
+const DARK: Color = [30.0, 36.0, 120.0];
+const IRIS: Color = [163.0, 171.0, 255.0];
 
 // The shapes, in a square of 32: where each begins, then its curves, as an SVG has them (two
 // points that pull at a curve, then its end).
@@ -301,7 +303,7 @@ fn colors(scale: f32) -> impl Fn(Point) -> Color {
     let kitten = Kitten::new(scale * SCALE);
     move |p| {
         let square = mix(TOP, BOTTOM, (p.1 / 32.0).clamp(0.0, 1.0));
-        let square = mix(square, DARK, inside(oval(p, SHADOW), scale));
+        let square = mix(square, UNDER, inside(oval(p, SHADOW), scale));
         let on_it = ((p.0 - PLACE.0) / SCALE, (p.1 - PLACE.1) / SCALE);
         let (color, away) = kitten.at(on_it, scale * SCALE);
         mix(square, color, inside(away, scale * SCALE))

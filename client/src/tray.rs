@@ -487,7 +487,7 @@ mod tests {
     }
 
     /// The color of the kitten's back.
-    const SHADE: [u8; 4] = [211, 205, 255, 255];
+    const SHADE: [u8; 4] = [208, 212, 255, 255];
 
     #[test]
     fn the_logo_is_a_kitten_that_floats_on_a_round_square() {
@@ -495,14 +495,15 @@ mod tests {
             let logo = logo(size);
             let at = |x, y| at(&logo, x, y);
             assert_eq!(at(0.1, 0.1)[3], 0, "outside of the corner");
-            // It's a dark purple, darker further down.
-            let (top, bottom) = (at(16.0, 1.6), at(16.0, 30.4));
-            for square in [top, bottom] {
-                let [r, g, b, a] = square;
-                assert!(a == 255 && b > r + 60 && r > g, "the square: {square:?}");
-                assert!(r < 100 && b < 220, "it's dark: {square:?}");
+            // It's #5865f2 halfway, lighter above and darker further down.
+            let halfway = at(1.5, 16.0);
+            for (is, wanted) in halfway.into_iter().zip([0x58, 0x65, 0xf2, 0xff]) {
+                assert!(is.abs_diff(wanted) < 3, "the square: {halfway:?}");
             }
-            assert!(top[2] > bottom[2] + 40);
+            let (top, bottom) = (at(16.0, 1.6), at(16.0, 30.4));
+            for (above, below) in top.into_iter().zip(bottom).take(3) {
+                assert!(above > below + 10, "{top:?} above {bottom:?}");
+            }
             assert_eq!(at(13.8, 8.7), [255; 4], "its head");
             assert_eq!(at(21.0, 19.3), SHADE, "its back");
             assert!(at(17.0, 11.0)[0] < 100, "an eye: {:?}", at(17.0, 11.0));
@@ -547,7 +548,7 @@ mod tests {
             let icon = image(size, crate::logo::draw_kitten(size));
             at(&icon, 19.1, 10.8)
         };
-        assert_eq!(beside(256), [170, 161, 255, 255]);
+        assert_eq!(beside(256), [163, 171, 255, 255]);
         assert!(beside(64)[2] > 220, "{:?}", beside(64));
         for size in [16, 24, 32] {
             assert!(beside(size)[2] < 200, "with {size}: {:?}", beside(size));
