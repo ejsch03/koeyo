@@ -50,6 +50,19 @@ VIAddVersionKey "LegalCopyright" "koeyo"
   Sleep 400
 !macroend
 
+; An update may bring another icon. A koeyo that's pinned to the taskbar keeps the old one until
+; Windows is told of that: of the image it has for this program, by its number.
+!macro NewIcon PROGRAM
+  System::Call '*(p, i, i, &w260, &w80) p .r1'
+  ; (692 is that structure's size, and 0x4000 asks for the number.)
+  System::Call 'shell32::SHGetFileInfoW(w "${PROGRAM}", i 0, p r1, i 692, i 0x4000)'
+  System::Call '*$1(p, i .r2)'
+  System::Free $1
+  System::Call 'shell32::SHUpdateImageW(w "${PROGRAM}", i 0, i 0, i r2)'
+  ; (That the file changed, too, and to pass it all on before the installer ends.)
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x1005, w "${PROGRAM}", p 0)'
+!macroend
+
 Section
   !insertmacro CloseKoeyo
   SetOutPath "$INSTDIR"
@@ -59,6 +72,7 @@ Section
 
   CreateShortcut "$SMPROGRAMS\koeyo.lnk" "$INSTDIR\koeyo.exe"
   CreateShortcut "$DESKTOP\koeyo.lnk" "$INSTDIR\koeyo.exe"
+  !insertmacro NewIcon "$INSTDIR\koeyo.exe"
 
   ; For Windows' list of installed apps.
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "koeyo"
