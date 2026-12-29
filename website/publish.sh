@@ -78,7 +78,7 @@ fi
 rm -rf $out
 mkdir -p $out
 cp website/*.{html,css,svg,webp,jpg} $out
-node website/licenses.mjs $target x86_64-unknown-linux-gnu > $out/licenses.txt
+node website/licenses.mjs $target x86_64-unknown-linux-gnu wasm32-unknown-unknown > $out/licenses.txt
 
 # The installer, with the icon that the build drew.
 icon=$(find target/$target/release/build -path '*koeyo-client*' -name koeyo.ico -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-)

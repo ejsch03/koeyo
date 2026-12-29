@@ -1,5 +1,9 @@
 //! What the client remembers between runs.
 
+#[cfg(target_arch = "wasm32")]
+pub use crate::web::kept::path;
+#[cfg(target_arch = "wasm32")]
+use crate::web::kept::{read, set_aside, write};
 use crate::{
     voice::Audio,
     zoom::{LARGEST, SMALLEST},
@@ -12,9 +16,10 @@ use koeyo_common::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    fs, io,
-    path::{Path, PathBuf},
+    path::Path,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::{fs, io, path::PathBuf};
 
 /// How the user shares their screen, and watches others'.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +34,8 @@ pub struct ScreenSettings {
     pub game: bool,
     /// How loud what others share is, from 0 to 1.
     pub volume: f32,
+    /// How loud videos are that were sent.
+    pub film_volume: f32,
     /// How wide the chat is beside that, and which share of the height it has below it.
     pub chat_width: f32,
     pub chat_share: f32,
@@ -42,6 +49,7 @@ impl Default for ScreenSettings {
             sound: true,
             game: false,
             volume: 1.0,
+            film_volume: 1.0,
             chat_width: 340.0,
             chat_share: 0.45,
         }
@@ -169,8 +177,36 @@ pub const STRONGEST: u32 = 200;
 /// What's offered to react with, until the user has favorites.
 const USUAL_REACTIONS: [&str; 8] = ["👍", "❤️", "😂", "😮", "😢", "🔥", "🎉", "👀"];
 
+/// What's kept there, if anything is.
+#[cfg(not(target_arch = "wasm32"))]
+fn read(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Puts what's kept there somewhere else, for whoever wants to see what was wrong with it.
+#[cfg(not(target_arch = "wasm32"))]
+fn set_aside(path: &Path, aside: &Path) -> io::Result<()> {
+    fs::rename(path, aside)
+}
+
+/// Keeps that there, whole or not at all.
+#[cfg(not(target_arch = "wasm32"))]
+fn write(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let new = path.with_extension("toml.new");
+    write_own(&new, text)?;
+    fs::rename(&new, path)
+}
+
 /// Writes a file that only the user may read: outside of Windows, nothing else protects the
 /// token in it (see [`crate::secret`]).
+#[cfg(not(target_arch = "wasm32"))]
 fn write_own(path: &Path, text: &str) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -185,6 +221,7 @@ fn write_own(path: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Where they're kept; `None` if the system has no place for settings.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn path() -> Option<PathBuf> {
     Some(dirs::config_dir()?.join("koeyo").join("client.toml"))
 }
@@ -193,26 +230,19 @@ impl Settings {
     /// The settings at `path`. If they can't be read, the file is set aside: it isn't
     /// overwritten, and its servers have to be trusted anew.
     pub fn load(path: &Path) -> Result<Self> {
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(e).with_context(|| format!("can't read {}", path.display())),
+        let text = read(path).with_context(|| format!("can't read {}", path.display()))?;
+        let Some(text) = text else {
+            return Ok(Self::default());
         };
         toml::from_str(&text).or_else(|e| {
             let aside = path.with_extension("toml.broken");
-            fs::rename(path, &aside)?;
+            set_aside(path, &aside)?;
             Err(e).with_context(|| format!("the settings are broken; see {}", aside.display()))
         })
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        // So there's always a whole file.
-        let new = path.with_extension("toml.new");
-        write_own(&new, &toml::to_string(self)?)?;
-        fs::rename(&new, path)?;
+        write(path, &toml::to_string(self)?)?;
         Ok(())
     }
 

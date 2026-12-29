@@ -6,43 +6,22 @@
 mod mf;
 #[cfg(windows)]
 mod nvenc;
+#[cfg(windows)]
+pub(crate) use mf::start as start_media_foundation;
 pub(crate) mod references;
 
 use crate::gpu::{Gpu, Texture};
+#[cfg(test)]
+pub(crate) use crate::kinds::encoder::LEAST_SIZE;
+pub use crate::kinds::encoder::{EncoderConfig, Out, picture_size};
 #[cfg(target_os = "linux")]
 use crate::linux::encoder as va;
 use anyhow::Result;
 use std::time::Duration;
 
-/// What an encoder starts with.
-#[derive(Clone, Copy, Debug)]
-pub struct EncoderConfig {
-    /// In bits per second; [`Encoder::set_bitrate`] changes it later.
-    pub bitrate: u32,
-    /// How many frames there are per second, at most: each gets such a share of the bitrate.
-    pub fps: u32,
-}
-
 /// Slices per frame, which decoders can work on in parallel; NVENC can hand each over as
 /// it's done (see [`Out::early`]).
 pub const SLICES: u32 = 4;
-
-/// Where an encoder puts the frame it encodes.
-pub trait Out {
-    /// The frame, empty to begin with; the encoder adds to it.
-    fn frame(&mut self) -> &mut Vec<u8>;
-
-    /// What [`Out::frame`] has is the start of the frame as it will be, which is predicted
-    /// from `depth` frames before: it may go out while the rest is encoded. Called again as
-    /// more is there.
-    fn early(&mut self, depth: u8) {
-        let _ = depth;
-    }
-
-    /// What [`Out::early`] offered isn't the start of the frame after all (or it's
-    /// predicted otherwise): the frame mustn't reach anyone who got some of that.
-    fn spoiled(&mut self) {}
-}
 
 /// All at once.
 impl Out for Vec<u8> {
@@ -53,19 +32,6 @@ impl Out for Vec<u8> {
 
 /// The bitrate rises by at least one part in this many at a time.
 pub const LEAST_RISE: u32 = 50;
-
-/// The smallest picture encoded: NVENC takes none much narrower, and NVIDIA's decoders none that's
-/// lower (129 and 144 on an RTX 3070).
-pub(crate) const LEAST_SIZE: (u32, u32) = (192, 144);
-
-/// The size of the picture a `width`x`height` frame is encoded in. 4:2:0 video needs even
-/// dimensions, so an odd edge row or column is cropped; small windows get a black border.
-pub fn picture_size(width: u32, height: u32) -> (u32, u32) {
-    (
-        (width & !1).max(LEAST_SIZE.0),
-        (height & !1).max(LEAST_SIZE.1),
-    )
-}
 
 /// Reference frames an encoder keeps when it can be told to stop predicting from some: a
 /// loss can be repaired as long as a frame older than it is still among them. As many as

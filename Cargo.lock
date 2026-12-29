@@ -1091,6 +1091,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "console_error_panic_hook"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
+dependencies = [
+ "cfg-if",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "const-field-offset"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1901,6 +1911,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "femtovg"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdd6dfbb6f827356c8a284b9b7ab83828d6d630fe5457aa59f56092ee49f407a"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "cfg_aliases",
+ "fnv",
+ "glow",
+ "imgref",
+ "itertools",
+ "log",
+ "rgb",
+ "slotmap",
+ "swash",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
 name = "field-offset"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2182,6 +2213,28 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gbm"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce852e998d3ca5e4a97014fb31c940dc5ef344ec7d364984525fd11e8a547e6a"
+dependencies = [
+ "bitflags 2.13.2",
+ "drm",
+ "drm-fourcc",
+ "gbm-sys",
+ "libc",
+]
+
+[[package]]
+name = "gbm-sys"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c13a5f2acc785d8fb6bf6b7ab6bfb0ef5dad4f4d97e8e70bb8e470722312f76f"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -2750,8 +2803,12 @@ dependencies = [
  "calloop 0.14.5",
  "cfg_aliases",
  "drm",
+ "gbm",
+ "gbm-sys",
+ "glutin",
  "i-slint-common",
  "i-slint-core",
+ "i-slint-renderer-femtovg",
  "i-slint-renderer-software",
  "input",
  "libseat",
@@ -2759,6 +2816,7 @@ dependencies = [
  "memmap2",
  "nix",
  "pkg-config",
+ "raw-window-handle",
  "xkbcommon",
 ]
 
@@ -2775,6 +2833,7 @@ dependencies = [
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
+ "i-slint-renderer-femtovg",
 ]
 
 [[package]]
@@ -2808,6 +2867,7 @@ dependencies = [
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
+ "i-slint-renderer-femtovg",
  "i-slint-renderer-skia",
  "i-slint-renderer-software",
  "imgref",
@@ -2958,6 +3018,26 @@ dependencies = [
  "quote",
  "serde_json",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "i-slint-renderer-femtovg"
+version = "1.19.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f4efddbd0a02cc8f0ea1b9bb308e3ec7fe2feefdcf1bc43fb17d450e8285573"
+dependencies = [
+ "const-field-offset",
+ "femtovg",
+ "glow",
+ "i-slint-common",
+ "i-slint-core",
+ "i-slint-core-macros",
+ "imgref",
+ "lyon_path",
+ "pin-weak",
+ "rgb",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]
@@ -3384,10 +3464,12 @@ dependencies = [
  "jiff-core",
  "jiff-static",
  "jiff-tzdb-platform",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -3523,22 +3605,27 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "koeyo-client"
-version = "0.2.14"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
  "aws-lc-rs",
  "bytes",
+ "console_error_panic_hook",
  "cpal",
  "dirs",
  "embed-resource",
  "fast_image_resize",
+ "futures-util",
  "i-slint-core",
  "image",
  "jiff",
+ "js-sys",
  "koeyo-common",
  "koeyo-screen",
+ "kurbo",
  "png",
+ "postcard",
  "pulldown-cmark",
  "quinn",
  "raw-window-handle",
@@ -3560,12 +3647,18 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "two-face",
+ "unicode-segmentation",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-plasma",
+ "web-sys",
  "webpki-roots 1.0.12",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "write-fonts",
  "x11rb",
  "zbus",
 ]
@@ -3575,6 +3668,7 @@ name = "koeyo-common"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "js-sys",
  "postcard",
  "quinn",
  "quinn-proto",
@@ -3587,6 +3681,12 @@ dependencies = [
  "socket2",
  "thiserror 2.0.24",
  "tokio",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "web-transport-proto",
 ]
 
 [[package]]
@@ -3595,15 +3695,21 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "js-sys",
  "koeyo-common",
  "libloading",
  "pulseaudio",
  "reis",
  "rustix 1.1.7",
+ "serde",
+ "tokio",
  "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "web-sys",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "x11rb",
@@ -3627,6 +3733,7 @@ dependencies = [
  "librespot-playback",
  "quinn",
  "rand 0.10.5",
+ "rcgen",
  "reqwest",
  "ropus",
  "rustls 0.23.49",
@@ -4857,6 +4964,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordermap"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6881983c52c2be976c49e2392997568cbc9a976c7d31462cb969fa058c3d486b"
+dependencies = [
+ "indexmap",
+]
+
+[[package]]
 name = "os_pipe"
 version = "1.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5750,6 +5866,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "ref-cast"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e440fb4e4b4147295338efb76001ab9e4efc0e5839df2c47fc5ac2381d365c3"
+dependencies = [
+ "ref-cast-impl",
+]
+
+[[package]]
+name = "ref-cast-impl"
+version = "1.0.27"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6292,6 +6428,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sfv"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2f5da0bc47d47695d52d9edddfc354dff81088534e3551f66b675bc4ad9baee"
+dependencies = [
+ "base64 0.23.1",
+ "ordermap",
+ "ref-cast",
+]
+
+[[package]]
 name = "sha1"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6491,6 +6638,7 @@ dependencies = [
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
+ "i-slint-renderer-femtovg",
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
@@ -8425,6 +8573,20 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "web-transport-proto"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62814fc862b6a20a437159206f0059f31cf22310cfbe707305747eb1b3d675cd"
+dependencies = [
+ "bytes",
+ "http",
+ "sfv",
+ "thiserror 2.0.24",
+ "tokio",
+ "url",
 ]
 
 [[package]]

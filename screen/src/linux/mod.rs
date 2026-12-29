@@ -11,6 +11,7 @@ mod convert;
 pub mod decoder;
 mod egl;
 pub mod encoder;
+pub mod film;
 pub mod gpu;
 mod outputs;
 pub mod picture;

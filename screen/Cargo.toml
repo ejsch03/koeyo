@@ -9,6 +9,65 @@ bytes = { workspace = true }
 koeyo-common = { workspace = true }
 tracing = { workspace = true }
 
+# In a browser, what shares and watches is told so by the page, which is another program.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.107"
+serde = { workspace = true }
+tokio = { version = "1.55.0", default-features = false, features = ["macros", "sync"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = { version = "0.3.107", features = [
+    "AudioData",
+    "AudioDataCopyToOptions",
+    "AudioSampleFormat",
+    "Blob",
+    "BlobPropertyBag",
+    "CodecState",
+    "CssStyleDeclaration",
+    "Document",
+    "Element",
+    "EncodedVideoChunk",
+    "EncodedVideoChunkInit",
+    "EncodedVideoChunkMetadata",
+    "EncodedVideoChunkType",
+    "HardwareAcceleration",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlMediaElement",
+    "HtmlVideoElement",
+    "ImageData",
+    "LatencyMode",
+    "MediaDevices",
+    "MediaError",
+    "MediaStream",
+    "MediaStreamTrack",
+    "MediaTrackSettings",
+    "MediaTrackSupportedConstraints",
+    "Navigator",
+    "Node",
+    "OffscreenCanvas",
+    "OffscreenCanvasRenderingContext2d",
+    "ReadableStream",
+    "ReadableStreamDefaultReader",
+    "Url",
+    "VideoDecoder",
+    "VideoDecoderConfig",
+    "VideoDecoderInit",
+    "VideoDecoderSupport",
+    "VideoEncoder",
+    "VideoEncoderBitrateMode",
+    "VideoEncoderConfig",
+    "VideoEncoderEncodeOptions",
+    "VideoEncoderInit",
+    "VideoEncoderSupport",
+    "VideoFrame",
+    "VideoFrameInit",
+    "WakeLock",
+    "WakeLockSentinel",
+    "WakeLockType",
+    "Window",
+] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
     "Foundation",
@@ -51,8 +110,8 @@ windows-core = "0.62.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 # What draws, encodes, decodes and captures is only loaded when it's needed: koeyo starts without.
 libloading = "0.8.9"
-# The clock that pictures are drawn by.
-rustix = { version = "1.1.7", features = ["event", "time"] }
+# The clock that pictures are drawn by, and files that are only in memory.
+rustix = { version = "1.1.7", features = ["event", "fs", "time"] }
 # Sound, as PulseAudio and PipeWire speak it.
 pulseaudio = "0.3.2"
 # The picture's part of the window, on Wayland...

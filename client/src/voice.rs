@@ -1,46 +1,42 @@
 //! The user's side of voice channels: who else is there, and the microphone and speakers.
 
+// (Browsers have their own ways to microphones and speakers.)
+#[cfg_attr(target_arch = "wasm32", path = "web/devices.rs")]
+mod devices;
 mod listen;
 pub mod stream;
 mod talk;
 
+pub use devices::{all as devices, play_once};
+#[cfg(target_arch = "wasm32")]
+pub use devices::{hear_microphone, hear_speakers};
+
 use crate::net::Event;
-use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
-use cpal::{
-    BufferSize, Device, DeviceId, ErrorKind, Stream, StreamConfig,
-    traits::{DeviceTrait, HostTrait, StreamTrait},
-};
+use devices::Devices;
 use koeyo_common::{
-    net::send_soon,
+    net::{Connection, send_soon},
     proto::*,
     sound::{self, CHANNELS},
+    time::{self, Duration, Instant},
     voice::{Packet, RATE},
 };
 use listen::{Listener, limit};
-use quinn::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
-    io,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
-        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
-    thread,
-    time::{Duration, Instant},
 };
 use stream::Player;
 use talk::{BLOCK, Talker};
 use tokio::sync::mpsc::UnboundedSender;
-use tracing::{debug, warn};
+use tracing::warn;
 
 /// How long after the last packet someone doesn't talk anymore, if the last ones got lost.
 const FELL_SILENT: Duration = Duration::from_millis(300);
-
-/// How long until a device that doesn't work is tried again.
-const RETRY: Duration = Duration::from_secs(2);
 
 /// What was played is kept for the echo canceller for this long: 200 ms. It only takes that
 /// long if the microphone is off.
@@ -156,13 +152,8 @@ impl Voice {
                 *devices.shared.music.lock().unwrap() = None;
             }
             None if self.here().is_some() => {
-                let started = Devices::start(
-                    self.connection.clone(),
-                    who,
-                    self.events.clone(),
-                    self.state,
-                    self.audio.clone(),
-                );
+                let shared = Shared::new(self.connection.clone(), who, self.events.clone());
+                let started = Devices::start(shared, self.state, self.audio.clone());
                 self.devices = started
                     .inspect_err(|e| warn!("can't start a thread for sound: {e}"))
                     .ok();
@@ -176,14 +167,14 @@ impl Voice {
         if let ToServer::Join { state, .. } | ToServer::SetVoiceState(state) = message {
             self.state = *state;
             if let Some(devices) = &self.devices {
-                devices.order(Order::State(*state));
+                devices.set_state(*state);
             }
         }
     }
 
     pub fn set_audio(&mut self, audio: Audio) {
         if let Some(devices) = &self.devices {
-            devices.order(Order::Audio(audio.clone()));
+            devices.set_audio(audio.clone());
         }
         self.audio = audio;
     }
@@ -258,10 +249,8 @@ impl Voice {
 
     /// Returns when it's time to look whether someone fell silent.
     pub async fn wait(&self) {
-        match self.talking.values().min() {
-            Some(since) => tokio::time::sleep_until((*since + FELL_SILENT).into()).await,
-            None => std::future::pending().await,
-        }
+        let since = self.talking.values().min();
+        time::sleep_until(since.map(|since| *since + FELL_SILENT)).await;
     }
 
     pub fn look(&mut self) {
@@ -272,7 +261,7 @@ impl Voice {
     }
 }
 
-/// What the threads that the system plays and records on need.
+/// What the speakers and the microphone need, wherever they're used from.
 struct Shared {
     connection: Connection,
     me: SessionId,
@@ -290,35 +279,11 @@ struct Shared {
     talker: Mutex<Option<Talker>>,
 }
 
-enum Order {
-    State(VoiceState),
-    Audio(Audio),
-    /// A device stopped working.
-    Broken(Side, cpal::Error),
-    Quit,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Side {
-    Microphone,
-    Speakers,
-}
-
-/// The thread that opens and closes the devices, which may take a while.
-struct Devices {
-    shared: Arc<Shared>,
-    orders: Sender<Order>,
-}
-
-impl Devices {
-    fn start(
-        connection: Connection,
-        me: SessionId,
-        events: UnboundedSender<Event>,
-        state: VoiceState,
-        audio: Audio,
-    ) -> io::Result<Self> {
-        let shared = Arc::new(Shared {
+impl Shared {
+    // (A browser's connection stays where it is, and so does all of this.)
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    fn new(connection: Connection, me: SessionId, events: UnboundedSender<Event>) -> Arc<Self> {
+        Arc::new(Self {
             connection,
             me,
             events,
@@ -328,226 +293,60 @@ impl Devices {
             audience: AtomicBool::default(),
             played: Mutex::default(),
             talker: Mutex::default(),
-        });
-        let (orders, inbox) = mpsc::channel();
-        let keeper = Keeper {
-            shared: shared.clone(),
-            orders: orders.clone(),
-            state,
-            audio,
-            microphone: None,
-            speakers: None,
-            off_since: None,
-            trouble: String::new(),
-        };
-        thread::Builder::new()
-            .name("sound".into())
-            .spawn(move || keeper.run(&inbox))?;
-        Ok(Self { shared, orders })
-    }
-
-    fn order(&self, order: Order) {
-        let _ = self.orders.send(order);
-    }
-}
-
-impl Drop for Devices {
-    fn drop(&mut self) {
-        self.order(Order::Quit);
-    }
-}
-
-struct Keeper {
-    shared: Arc<Shared>,
-    orders: Sender<Order>,
-    state: VoiceState,
-    audio: Audio,
-    microphone: Option<Stream>,
-    speakers: Option<Stream>,
-    /// Since when the microphone is off, if it was on before.
-    off_since: Option<Instant>,
-    /// What the user knows doesn't work.
-    trouble: String,
-}
-
-impl Keeper {
-    fn run(mut self, orders: &Receiver<Order>) {
-        loop {
-            let works = self.adjust();
-            let order = match works {
-                true => orders.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                false => orders.recv_timeout(RETRY),
-            };
-            match order {
-                Ok(Order::State(state)) => self.state = state,
-                Ok(Order::Audio(audio)) => {
-                    // They're opened again as they're wanted now.
-                    if audio.speakers != self.audio.speakers {
-                        self.speakers = None;
-                    }
-                    if audio.microphone != self.audio.microphone
-                        || audio.keep_noise != self.audio.keep_noise
-                    {
-                        self.close_microphone();
-                        *self.shared.talker.lock().unwrap() = None;
-                    }
-                    self.audio = audio;
-                }
-                Ok(Order::Broken(side, e)) => {
-                    debug!("{side:?}: {e}");
-                    match side {
-                        Side::Microphone => self.close_microphone(),
-                        Side::Speakers => self.speakers = None,
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Ok(Order::Quit) | Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        self.close_microphone();
-    }
-
-    /// Opens what's needed, and closes what isn't. `false` if that doesn't work.
-    fn adjust(&mut self) -> bool {
-        let mut trouble = String::new();
-        if self.state.deafened {
-            self.speakers = None;
-            self.shared.listener.lock().unwrap().forget_all();
-        } else if self.speakers.is_none() {
-            match self.open(Side::Speakers) {
-                Ok(stream) => self.speakers = Some(stream),
-                Err(e) => trouble = format!("{e:#}."),
-            }
-        }
-        if self.state.muted || self.state.deafened {
-            self.close_microphone();
-        } else if self.microphone.is_none() {
-            match self.open(Side::Microphone) {
-                Ok(stream) => self.microphone = Some(stream),
-                Err(e) => trouble = format!("{e:#}. Nobody can hear you."),
-            }
-        }
-        let works = trouble.is_empty();
-        if trouble != self.trouble {
-            let _ = self.shared.events.send(Event::Trouble(trouble.clone()));
-            self.trouble = trouble;
-        }
-        works
-    }
-
-    fn close_microphone(&mut self) {
-        if self.microphone.take().is_none() {
-            return;
-        }
-        // Nothing comes from it anymore.
-        self.off_since = Some(Instant::now());
-        if let Some(talker) = &mut *self.shared.talker.lock().unwrap() {
-            talker.stop(|last| {
-                send_soon(&self.shared.connection, last.encode(self.shared.me));
-            });
-        }
-        let _ = self.shared.events.send(Event::Talks(self.shared.me, false));
-    }
-
-    fn open(&mut self, side: Side) -> Result<Stream> {
-        let (id, what) = match side {
-            Side::Microphone => (&self.audio.microphone, "microphone"),
-            Side::Speakers => (&self.audio.speakers, "speakers"),
-        };
-        let device = find(side, id.as_deref())?;
-        let stream = match side {
-            Side::Microphone => self.record(&device),
-            Side::Speakers => self.play(&device),
-        };
-        let stream = stream.and_then(|stream| {
-            stream.play()?;
-            Ok(stream)
-        });
-        stream.map_err(|e| match e.kind() {
-            ErrorKind::PermissionDenied => {
-                anyhow!("The system's privacy settings don't let koeyo use the {what}")
-            }
-            _ => anyhow!("The {what} can't be used: {e}"),
         })
     }
 
-    fn play(&self, device: &Device) -> Result<Stream, cpal::Error> {
-        let channels = device.default_output_config()?.channels();
-        let config = StreamConfig {
-            channels,
-            sample_rate: RATE as u32,
-            buffer_size: BufferSize::Default,
-        };
-        let shared = self.shared.clone();
-        let (mut mono, mut stereo) = (Vec::new(), Vec::new());
-        let play = move |out: &mut [f32], _: &_| {
-            mono.resize(out.len() / usize::from(channels), 0.0);
-            shared.listener.lock().unwrap().play(&mut mono);
-            stereo.clear();
-            stereo.extend(mono.iter().map(|sample| [*sample; CHANNELS]));
-            if let Some(stream) = &*shared.stream.lock().unwrap() {
-                let mut stream = stream.lock().unwrap();
-                stream.play(&mut stereo);
-                stream.played(stereo.len());
-            }
-            if let Some((_, music)) = &mut *shared.music.lock().unwrap() {
-                music.play(&mut stereo);
-                music.played(stereo.len());
-            }
-            let frames = out.chunks_exact_mut(channels.into());
-            for ((frame, mono), stereo) in frames.zip(&mut mono).zip(&stereo) {
-                let [left, right] = stereo.map(limit);
-                // What both play is what the microphone hears.
-                *mono = f32::midpoint(left, right);
-                match frame {
-                    [only] => *only = *mono,
-                    // The others, if there are any, aren't in front.
-                    [l, r, ..] => (*l, *r) = (left, right),
-                    [] => {}
-                }
-            }
-            let mut played = shared.played.lock().unwrap();
-            played.extend(&mono);
+    /// What the speakers play next, on the left and on the right. (`mono` is only kept so that
+    /// there's no need to make one each time.)
+    fn play(&self, out: &mut [[f32; CHANNELS]], mono: &mut Vec<f32>) {
+        mono.resize(out.len(), 0.0);
+        self.listener.lock().unwrap().play(mono);
+        for (out, sample) in out.iter_mut().zip(&*mono) {
+            *out = [*sample; CHANNELS];
+        }
+        if let Some(stream) = &*self.stream.lock().unwrap() {
+            let mut stream = stream.lock().unwrap();
+            stream.play(out);
+            stream.played(out.len());
+        }
+        if let Some((_, music)) = &mut *self.music.lock().unwrap() {
+            music.play(out);
+            music.played(out.len());
+        }
+        for (out, mono) in out.iter_mut().zip(&mut *mono) {
+            *out = out.map(limit);
+            // What both play is what the microphone hears.
+            *mono = f32::midpoint(out[0], out[1]);
+        }
+        if devices::ECHOES {
+            let mut played = self.played.lock().unwrap();
+            played.extend(&*mono);
             let over = played.len().saturating_sub(PLAYED);
             played.drain(..over);
-        };
-        device.build_output_stream(config, play, self.broken(Side::Speakers), None)
+        }
     }
 
-    fn record(&mut self, device: &Device) -> Result<Stream, cpal::Error> {
-        let default = device.default_input_config()?;
-        // The system may be able to give what's needed. If not, Talker is.
-        let wanted = self.record_at(device, default.channels(), RATE as u32);
-        wanted.or_else(|_| self.record_at(device, default.channels(), default.sample_rate()))
-    }
-
-    fn record_at(
-        &mut self,
-        device: &Device,
-        channels: u16,
-        rate: u32,
-    ) -> Result<Stream, cpal::Error> {
-        let config = StreamConfig {
-            channels,
-            sample_rate: rate,
-            buffer_size: BufferSize::Default,
-        };
-        let mut talker = self.shared.talker.lock().unwrap();
+    /// Makes ready to hear a microphone with that many samples per second, which was off for so
+    /// long if it was on before.
+    fn listen(&self, rate: u32, keep_noise: bool, off: Option<Duration>) {
+        let mut talker = self.talker.lock().unwrap();
         if talker.as_ref().is_none_or(|t| t.rate() != rate) {
-            *talker = Some(Talker::new(rate, !self.audio.keep_noise));
+            *talker = Some(Talker::new(rate, !keep_noise, devices::ECHOES));
         }
-        if let (Some(talker), Some(since)) = (&mut *talker, self.off_since.take()) {
-            talker.skip(since.elapsed());
+        if let (Some(talker), Some(off)) = (&mut *talker, off) {
+            talker.skip(off);
         }
-        drop(talker);
-        let shared = self.shared.clone();
-        let mut block = [0.0; BLOCK];
-        let mut talked = false;
-        let record = move |samples: &[f32], _: &_| {
-            let mut talker = shared.talker.lock().unwrap();
-            let Some(talker) = &mut *talker else { return };
+    }
+
+    /// Takes what the microphone hears, and sends what's to be sent of it. `talked` is whether
+    /// the user did just before.
+    fn hear(&self, samples: impl IntoIterator<Item = f32>, talked: &mut bool) {
+        let mut talker = self.talker.lock().unwrap();
+        let Some(talker) = &mut *talker else { return };
+        if devices::ECHOES {
+            let mut block = [0.0; BLOCK];
             loop {
-                let mut played = shared.played.lock().unwrap();
+                let mut played = self.played.lock().unwrap();
                 if played.len() < BLOCK {
                     break;
                 }
@@ -557,76 +356,31 @@ impl Keeper {
                 drop(played);
                 talker.played(&block);
             }
-            let frames = samples.chunks_exact(channels.into());
-            let mono = frames.map(|frame| frame.iter().sum::<f32>() / f32::from(channels));
-            talker.hear(mono, |packet| {
-                if shared.audience.load(Relaxed) {
-                    send_soon(&shared.connection, packet.encode(shared.me));
-                }
-            });
-            if talker.is_talking() != talked {
-                talked = talker.is_talking();
-                let _ = shared.events.send(Event::Talks(shared.me, talked));
+        }
+        talker.hear(samples, |packet| {
+            if self.audience.load(Relaxed) {
+                send_soon(&self.connection, packet.encode(self.me));
             }
-        };
-        device.build_input_stream(config, record, self.broken(Side::Microphone), None)
-    }
-
-    fn broken(&self, side: Side) -> impl FnMut(cpal::Error) + Send + 'static {
-        let orders = self.orders.clone();
-        move |e| match e.kind() {
-            // It goes on.
-            ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied | ErrorKind::Xrun => {
-                debug!("{side:?}: {e}");
-            }
-            _ => {
-                let _ = orders.send(Order::Broken(side, e));
-            }
+        });
+        if talker.is_talking() != *talked {
+            *talked = talker.is_talking();
+            let _ = self.events.send(Event::Talks(self.me, *talked));
         }
     }
-}
 
-/// A device by its id, or the system's choice.
-fn find(side: Side, id: Option<&str>) -> Result<Device> {
-    let host = cpal::default_host();
-    let Some(id) = id else {
-        return match side {
-            Side::Microphone => host.default_input_device().context("There's no microphone"),
-            Side::Speakers => host
-                .default_output_device()
-                .context("There are no speakers"),
-        };
-    };
-    let device = id.parse::<DeviceId>().ok();
-    let device = device.and_then(|id| host.device_by_id(&id));
-    device.with_context(|| match side {
-        Side::Microphone => "The microphone you chose isn't connected",
-        Side::Speakers => "The speakers you chose aren't connected",
-    })
-}
+    /// Nothing comes from the microphone anymore.
+    fn stop(&self) {
+        if let Some(talker) = &mut *self.talker.lock().unwrap() {
+            talker.stop(|last| send_soon(&self.connection, last.encode(self.me)));
+        }
+        let _ = self.events.send(Event::Talks(self.me, false));
+    }
 
-/// The speakers with that id, or the system's choice.
-pub fn speakers(id: Option<&str>) -> Result<Device> {
-    find(Side::Speakers, id)
+    /// Has the microphone be heard in another way, from the start.
+    fn forget_talker(&self) {
+        *self.talker.lock().unwrap() = None;
+    }
 }
 
 /// What the voice of those who talk is sent at, in kilobits per second.
 pub const KBPS: u32 = talk::BITRATE / 1000;
-
-/// The microphones, or the speakers, that there are: their ids and names. Takes a while.
-pub fn devices(microphones: bool) -> Vec<(String, String)> {
-    let host = cpal::default_host();
-    let devices: Result<Vec<Device>, _> = match microphones {
-        true => host.input_devices().map(Iterator::collect),
-        false => host.output_devices().map(Iterator::collect),
-    };
-    let devices = devices.unwrap_or_else(|e| {
-        warn!("can't look for devices: {e}");
-        Vec::new()
-    });
-    let known = |device: Device| {
-        let name = device.description().ok()?.name().to_owned();
-        Some((device.id().ok()?.to_string(), name))
-    };
-    devices.into_iter().filter_map(known).collect()
-}

@@ -73,10 +73,49 @@ pub mod surface {
     }
 }
 
+pub mod film {
+    pub use crate::kinds::{film::State, surface::Area};
+    use anyhow::{Result, bail};
+    use std::{convert::Infallible, time::Duration};
+
+    /// A video that would play.
+    pub struct Film(Infallible);
+
+    impl Film {
+        pub fn start() -> Result<Self> {
+            bail!("koeyo can't do that on this system yet")
+        }
+
+        pub fn place(&self, _area: Area) {
+            match self.0 {}
+        }
+
+        pub fn play(&self) {
+            match self.0 {}
+        }
+
+        pub fn pause(&self) {
+            match self.0 {}
+        }
+
+        pub fn seek(&self, _to: Duration) {
+            match self.0 {}
+        }
+
+        pub fn set_volume(&self, _volume: f32) {
+            match self.0 {}
+        }
+
+        pub fn state(&self) -> Result<State> {
+            match self.0 {}
+        }
+    }
+}
+
 pub mod share {
     use super::NOT_HERE;
-    use crate::Network;
     pub use crate::kinds::share::{Event, Settings, Stats};
+    use crate::{Anywhere, Network};
     use anyhow::{Result, bail};
     use bytes::Bytes;
     use koeyo_common::{
@@ -93,7 +132,7 @@ pub mod share {
             _me: SessionId,
             _settings: Settings,
             _network: Arc<dyn Network>,
-            _tell: impl Fn(Event) + Send + Sync + 'static,
+            _tell: impl Fn(Event) + Anywhere + 'static,
         ) -> Result<Self> {
             bail!(NOT_HERE)
         }
@@ -150,7 +189,7 @@ pub mod share {
 
 pub mod watch {
     pub use crate::kinds::watch::{Event, Stats};
-    use crate::{Network, surface::Canvas};
+    use crate::{Anywhere, Network, surface::Canvas};
     use anyhow::Result;
     use bytes::Bytes;
     use koeyo_common::{
@@ -169,7 +208,7 @@ pub mod watch {
             _sharer: SessionId,
             canvas: Canvas,
             _network: Arc<dyn Network>,
-            _tell: impl Fn(Event) + Send + Sync + 'static,
+            _tell: impl Fn(Event) + Anywhere + 'static,
         ) -> Result<Self> {
             match canvas.0 {}
         }

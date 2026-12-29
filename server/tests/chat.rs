@@ -5,7 +5,7 @@
 use bytes::Bytes;
 use koeyo_common::{
     datagram::{self, Kind},
-    net::{self, Identity},
+    net::{self, Connection, Ended, Identity, SendStream, WebCertificate},
     proto::*,
     video::{Form, Header, LONGEST, MAX_PACKET, Missing, Packetizer, Report},
     voice::Packet,
@@ -15,10 +15,12 @@ use koeyo_server::{
     Bot, Db, Options, Server,
     music::{Finding, Found, Library, RATE, Sample, Song, Sorry, Spotify, Tape},
 };
-use quinn::{Connection, ConnectionError, Endpoint, SendStream};
+use quinn::Endpoint;
 use sqlx::PgPool;
 use std::{
+    fs,
     net::{Ipv4Addr, SocketAddr},
+    sync::Arc,
     time::Duration,
 };
 use tokio::time::timeout;
@@ -40,13 +42,27 @@ async fn start_with(pool: PgPool, sign_up_password: Option<&str>) -> SocketAddr 
 
 async fn serve(pool: PgPool, options: Options) -> SocketAddr {
     let identity = Identity::generate().unwrap();
-    let endpoint = net::listen((Ipv4Addr::LOCALHOST, 0).into(), identity).unwrap();
+    let any = (Ipv4Addr::LOCALHOST, 0).into();
+    let endpoint = net::listen_to_all(any, identity, Some(web_certificate())).unwrap();
     let addr = endpoint.local_addr().unwrap();
     let server = Server::new(endpoint, Db::from(pool), options)
         .await
         .unwrap();
     tokio::spawn(async move { server.run().await });
     addr
+}
+
+/// A certificate for browsers, which the tests' own don't look at.
+fn web_certificate() -> Arc<WebCertificate> {
+    let folder = std::env::temp_dir().join(format!("koeyo-chat-{}", rand::random::<u64>()));
+    fs::create_dir_all(&folder).unwrap();
+    let made = rcgen::generate_simple_self_signed(["localhost".to_owned()]).unwrap();
+    let [chain, key] = ["chain.pem", "key.pem"].map(|name| folder.join(name));
+    fs::write(&chain, made.cert.pem()).unwrap();
+    fs::write(&key, made.signing_key.serialize_pem()).unwrap();
+    let certificate = WebCertificate::load(chain, key).unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    Arc::new(certificate)
 }
 
 struct Client {
@@ -57,7 +73,6 @@ struct Client {
     inbox: Reader<ToClient>,
     /// Whether [`Client::hear`] skips news of new accounts.
     newcomers: bool,
-    _endpoint: Endpoint,
 }
 
 impl Client {
@@ -66,7 +81,15 @@ impl Client {
     }
 
     async fn connect_from(endpoint: Endpoint, addr: SocketAddr) -> Self {
-        let (connection, _) = net::connect(&endpoint, addr).await.unwrap();
+        Self::over(net::connect(&endpoint, addr).await.unwrap().0).await
+    }
+
+    /// As browsers do.
+    async fn browse(addr: SocketAddr) -> Self {
+        Self::over(net::connect_as_browser(addr, NEWER[0]).await.unwrap()).await
+    }
+
+    async fn over(connection: Connection) -> Self {
         let (outbox, inbox) = connection.open_bi().await.unwrap();
         Self {
             session: SessionId::default(),
@@ -74,13 +97,16 @@ impl Client {
             outbox,
             inbox: Reader::new(inbox, MAX_TO_CLIENT),
             newcomers: true,
-            _endpoint: endpoint,
         }
     }
 
     /// With a new account.
     async fn join(addr: SocketAddr, name: &str) -> (Self, User, Vec<Channel>) {
-        let mut client = Self::connect(addr).await;
+        Self::connect(addr).await.register(name).await
+    }
+
+    async fn register(self, name: &str) -> (Self, User, Vec<Channel>) {
+        let mut client = self;
         match client.ask(register(name, PASSWORD)).await {
             ToClient::Welcome {
                 you,
@@ -192,7 +218,7 @@ impl Client {
     }
 
     fn send(&self, datagram: Bytes) {
-        self.connection.send_datagram(datagram).unwrap();
+        self.connection.send_datagram(datagram);
     }
 
     /// The next datagram that comes.
@@ -280,9 +306,7 @@ impl Client {
     async fn end(&self) -> String {
         let ended = timeout(Duration::from_secs(10), self.connection.closed()).await;
         match ended.expect("it goes on") {
-            ConnectionError::ApplicationClosed(close) => {
-                String::from_utf8_lossy(&close.reason).into_owned()
-            }
+            Ended::Closed { reason, .. } => reason,
             other => panic!("{other}"),
         }
     }
@@ -337,6 +361,51 @@ async fn everyone_gets_what_is_posted(pool: PgPool) {
     // It's there later, and only where it was posted.
     assert_eq!(max.history(general, None).await, (vec![message], false));
     assert_eq!(max.history(channels[1].id, None).await, (vec![], false));
+}
+
+/// Browsers connect in another way than koeyo's own app, but it's the same server for them.
+#[sqlx::test]
+async fn browsers_do_what_everyone_does(pool: PgPool) {
+    let addr = start(pool).await;
+    let (mut ada, _, channels) = Client::browse(addr).await.register("ada").await;
+    let (mut bob, _, _) = Client::join(addr, "bob").await;
+    let of = |kind| channels.iter().find(|c| c.kind == kind).unwrap().id;
+    let (text, voice) = (of(ChannelKind::Text), of(ChannelKind::Voice));
+
+    // What's said, and longer than one packet.
+    let said = "words ".repeat(600);
+    ada.tell(post(text, &said)).await;
+    for client in [&mut ada, &mut bob] {
+        assert_eq!(client.posted().await.body, said.trim());
+    }
+
+    // Files, more of them than may be sent at once.
+    let content = vec![3; 300_000];
+    for i in 0..5 {
+        let name = format!("{i}.bin");
+        let file = ada.upload(&name, &content).await.unwrap();
+        assert_eq!(ada.fetch(Fetch::File(file.id)).await, content);
+    }
+
+    // Voice, both ways.
+    let open = VoiceState::default();
+    ada.enter(voice, open).await;
+    bob.enter(voice, open).await;
+    ada.sees(bob.session, Some((voice, open))).await;
+    ada.say("hi");
+    assert_eq!(bob.hears().await, (ada.session, "hi".into()));
+    bob.say("hello");
+    assert_eq!(ada.hears().await, (bob.session, "hello".into()));
+
+    // One who leaves is gone.
+    let gone = ada.session;
+    drop(ada);
+    bob.sees(gone, None).await;
+
+    // Whoever is thrown out hears why.
+    let mut eve = Client::browse(addr).await;
+    eve.tell(ToServer::LogOut).await;
+    assert_eq!(eve.end().await, "log in first");
 }
 
 #[sqlx::test]

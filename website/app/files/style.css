@@ -1,0 +1,82 @@
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #15161c;
+  color: #e6e7ee;
+  font: 16px/1.5 system-ui, sans-serif;
+  -webkit-text-size-adjust: none;
+}
+
+#koeyo {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  /* Fingers are koeyo's to make sense of. */
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Over a picture that the user controls, their pointer looks like the sharer's. */
+#koeyo[data-lent] {
+  cursor: var(--lent) !important;
+}
+
+/* What moves: koeyo says where each goes, and what of it is seen. */
+#videos > * {
+  position: fixed;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  object-fit: fill;
+}
+
+/* As large as what's typed into, but not to be seen. (Phones zoom in on smaller letters.) */
+#text, #password {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  opacity: 0;
+  font-size: 16px;
+  pointer-events: none;
+}
+
+#insets {
+  position: fixed;
+  visibility: hidden;
+  pointer-events: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+#starting {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+  background: #15161c;
+}
+
+#starting p {
+  margin: 0;
+  max-width: 32em;
+}

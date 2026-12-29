@@ -78,8 +78,9 @@ pub struct Talker {
 }
 
 impl Talker {
-    /// For a microphone with that many samples per second.
-    pub fn new(rate: u32, suppress_noise: bool) -> Self {
+    /// For a microphone with that many samples per second. It `echoes` if it hears what the
+    /// speakers play.
+    pub fn new(rate: u32, suppress_noise: bool, echoes: bool) -> Self {
         let pipeline = Pipeline {
             maximum_internal_processing_rate: MaxProcessingRate::Rate48kHz,
             ..Default::default()
@@ -91,7 +92,7 @@ impl Talker {
         let cleaning = Config {
             pipeline: pipeline.clone(),
             high_pass_filter: Some(Default::default()),
-            echo_canceller: Some(Default::default()),
+            echo_canceller: echoes.then(Default::default),
             noise_suppression: suppress_noise.then_some(suppression),
             ..Default::default()
         };
@@ -314,7 +315,7 @@ mod tests {
 
     #[test]
     fn only_talking_is_sent_from_a_bit_before_until_a_bit_after() {
-        let mut talker = Talker::new(48_000, true);
+        let mut talker = Talker::new(48_000, true, true);
         assert_eq!(
             send(&mut talker, &[No, Maybe, Maybe, No, No, Maybe, No, No]),
             []
@@ -335,7 +336,7 @@ mod tests {
 
     #[test]
     fn turning_off_ends_what_is_said() {
-        let mut talker = Talker::new(48_000, true);
+        let mut talker = Talker::new(48_000, true, true);
         talker.stop(|p| panic!("{p:?}"));
         assert_eq!(send(&mut talker, &[Yes, Yes]).len(), 2);
         let mut end = None;
@@ -350,7 +351,7 @@ mod tests {
     fn silence_and_noise_are_not_sent_at_any_rate() {
         for rate in [16_000, 44_100, 48_000, 96_000] {
             for seed in 1..=8 {
-                let mut talker = Talker::new(rate, true);
+                let mut talker = Talker::new(rate, true, true);
                 let mut random: u32 = seed;
                 let hiss = (0..rate * 4).map(|i| {
                     random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

@@ -6,15 +6,15 @@ use crate::{
     music::{Music, setup::LogIn},
     voice::{Ears, Seat},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use koeyo_common::{
-    net,
+    net::{self, Connection, Ended, RecvStream, SendStream},
     proto::*,
     wire::{self, MAX_TO_SERVER, Reader},
 };
-use quinn::{Connection, Incoming, RecvStream, SendStream, VarInt};
+use quinn::Incoming;
 use std::{future::Future, pin::Pin, time::Duration};
 use tokio::{
     sync::broadcast::error::RecvError,
@@ -32,19 +32,20 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// What the client sends makes no sense.
-const CONFUSED: VarInt = VarInt::from_u32(1);
+const CONFUSED: u32 = 1;
 
 /// The client doesn't keep up, or takes too long to log in.
-const TOO_SLOW: VarInt = VarInt::from_u32(2);
+const TOO_SLOW: u32 = 2;
 
 /// The server can't go on with the client.
-const BROKEN: VarInt = VarInt::from_u32(3);
+const BROKEN: u32 = 3;
 
 pub async fn serve(incoming: Incoming, shared: &Shared) -> Result<()> {
     let deadline = Instant::now() + LOGIN_TIMEOUT;
-    let connection = incoming.await?;
+    let accepted = timeout_at(deadline, net::accept(incoming)).await?;
+    let connection = accepted.map_err(|e| anyhow!("it can't be let in: {e}"))?;
     let Ok(begun) = timeout_at(deadline, log_in(&connection, shared)).await else {
-        connection.close(TOO_SLOW, b"logging in took too long");
+        connection.close(TOO_SLOW, "logging in took too long");
         bail!("didn't log in in time");
     };
     let Some((seat, mut session)) = begun? else {
@@ -126,7 +127,7 @@ async fn log_in<'a>(
                 user.map(|user| user.inspect(|_| resumed = Some(token)))
             }
             Some(_) => {
-                connection.close(CONFUSED, b"log in first");
+                connection.close(CONFUSED, "log in first");
                 bail!("asked for something before it logged in");
             }
             None => return Ok(None),
@@ -147,12 +148,12 @@ async fn log_in<'a>(
         };
         // Before anything is read from the database: what's posted from here on comes live.
         let Some((seat, ears, now)) = Seat::take(shared, connection, user) else {
-            connection.close(BROKEN, Refusal::Full.to_string().as_bytes());
+            connection.close(BROKEN, &Refusal::Full.to_string());
             bail!("there are too many clients");
         };
         // They may have been taken off the server just before this client could be told.
         if !shared.db.is_member(seat.user().id).await? {
-            connection.close(BROKEN, Refusal::NotAllowed.to_string().as_bytes());
+            connection.close(BROKEN, &Refusal::NotAllowed.to_string());
             bail!("they aren't a member anymore");
         }
         let person = |user: User| Person {
@@ -207,14 +208,16 @@ async fn log_in<'a>(
 /// connection.
 async fn read(connection: &Connection, inbox: &mut Reader<ToServer>) -> Result<Option<ToServer>> {
     match inbox.next().await {
+        // (Browsers may go on for a moment, until they hear why it's over.)
+        Ok(_) if connection.ended() == Some(Ended::Left) => Ok(None),
         Ok(message) => Ok(message),
-        Err(wire::WireError::Read(e)) => match connection.close_reason() {
+        Err(wire::WireError::Read(e)) => match connection.ended() {
             // That's how clients leave.
-            Some(quinn::ConnectionError::ApplicationClosed(_)) => Ok(None),
+            Some(Ended::Closed { .. }) => Ok(None),
             _ => Err(e.into()),
         },
         Err(e) => {
-            connection.close(CONFUSED, e.to_string().as_bytes());
+            connection.close(CONFUSED, &e.to_string());
             Err(e.into())
         }
     }
@@ -247,7 +250,7 @@ impl Session<'_> {
                     Ok(news) => self.outbox.pass(news.encoded).await?,
                     Err(RecvError::Closed) => return Ok(()),
                     Err(RecvError::Lagged(missed)) => {
-                        self.connection.close(TOO_SLOW, b"the connection is too slow");
+                        self.connection.close(TOO_SLOW, "the connection is too slow");
                         bail!("missed {missed} messages");
                     }
                 },
@@ -327,7 +330,7 @@ impl Session<'_> {
                 } = page.inspect_err(|e| {
                     error!("can't read messages: {e:#}");
                     let why = Refusal::ServerError.to_string();
-                    self.connection.close(BROKEN, why.as_bytes());
+                    self.connection.close(BROKEN, &why);
                 })?;
                 if self.newer && !edited.is_empty() {
                     self.outbox.tell(&ToClient::WereEdited(edited)).await?;
@@ -504,7 +507,7 @@ impl Session<'_> {
                 }
             }
             ToServer::Register(_) | ToServer::LogIn(_) | ToServer::Resume(_) => {
-                self.connection.close(CONFUSED, b"already logged in");
+                self.connection.close(CONFUSED, "already logged in");
                 bail!("logged in twice");
             }
         }

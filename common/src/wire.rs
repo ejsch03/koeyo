@@ -1,9 +1,11 @@
 //! Messages on a QUIC stream: each is its length (32 bits, little-endian), then itself in
 //! [postcard](https://postcard.jamesmunns.com/wire-format)'s encoding.
 
-use crate::proto::MAX_PICTURE;
+use crate::{
+    net::{ReadError, RecvStream},
+    proto::MAX_PICTURE,
+};
 use bytes::{Buf, Bytes, BytesMut};
-use quinn::{ReadError, RecvStream};
 use serde::{Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
 
@@ -99,6 +101,7 @@ impl<T: DeserializeOwned> Reader<T> {
                 None => return Ok(Some(rest)),
             }
         }
+        #[allow(clippy::useless_conversion, reason = "it isn't for quinn's")]
         let _ = self.stream.stop(0u32.into());
         Ok(None)
     }

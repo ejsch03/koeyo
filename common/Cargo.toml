@@ -6,16 +6,30 @@ edition = "2024"
 [dependencies]
 bytes = { workspace = true }
 postcard = { version = "1.2.0", features = ["use-std"] }
+# Makes up for lost packets (Reed-Solomon codes).
+reed-solomon-simd = "3.1.0"
+ropus = "0.12.18"
+serde = { workspace = true }
+sha2 = "0.11.3"
+thiserror = "2.0.24"
+# A clock that browsers have, too.
+web-time = "1.1.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 quinn = { workspace = true }
 # For a type that quinn has in a trait, but doesn't name.
 quinn-proto = { version = "0.11.19", default-features = false }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
-# Makes up for lost packets (Reed-Solomon codes).
-reed-solomon-simd = "3.1.0"
-ropus = "0.12.18"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
-serde = { workspace = true }
-sha2 = "0.11.3"
 socket2 = "0.6.7"
-thiserror = "2.0.24"
 tokio = { workspace = true }
+url = "2.5.8"
+# How browsers connect: the messages of HTTP/3 that begin and end a session.
+web-transport-proto = "0.8.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3.107"
+tokio = { version = "1.55.0", default-features = false, features = ["macros", "sync"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = { version = "0.3.107", features = ["ReadableStream", "ReadableStreamDefaultReader", "WebTransport", "WebTransportBidirectionalStream", "WebTransportCloseInfo", "WebTransportCongestionControl", "WebTransportDatagramDuplexStream", "WebTransportOptions", "WebTransportReceiveStream", "WebTransportSendStream", "WritableStream", "WritableStreamDefaultWriter"] }

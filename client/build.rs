@@ -12,9 +12,19 @@ const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 /// How large Linux' menus may show it: the sizes that its themes of icons have.
 const LINUX_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
 
+/// How large phones may show the page's: on Apple's home screens, and among Android's apps.
+const PAGE_SIZES: [u32; 3] = [180, 192, 512];
+
 fn main() {
     let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
-    slint_build::compile_with_config("ui/app.slint", config).expect("the window's design compiles");
+    // (Everywhere but in a browser, there's an icon beside the clock, too.)
+    let in_browser = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
+    let design = if in_browser {
+        "ui/app.slint"
+    } else {
+        "ui/desktop.slint"
+    };
+    slint_build::compile_with_config(design, config).expect("the window's design compiles");
 
     // The icon, for Windows to show the program with, and for its installer.
     println!("cargo::rerun-if-changed=src/logo.rs");
@@ -36,17 +46,26 @@ fn main() {
         // For the AppImage and the Flatpak (`website/publish-linux.sh`).
         Ok("linux") => {
             for size in LINUX_SIZES {
-                fs::write(out.join(format!("koeyo-{size}.png")), png(size))
+                fs::write(out.join(format!("koeyo-{size}.png")), png(size, logo::draw))
                     .expect("the icon is written");
             }
+        }
+        // For what phones show among their apps (`website/app.sh`).
+        _ if in_browser => {
+            for size in PAGE_SIZES {
+                fs::write(out.join(format!("icon-{size}.png")), png(size, logo::draw))
+                    .expect("the icon is written");
+            }
+            let full = png(512, logo::draw_full);
+            fs::write(out.join("icon-full.png"), full).expect("the icon is written");
         }
         _ => {}
     }
 }
 
-/// The logo as a PNG.
-fn png(size: u32) -> Vec<u8> {
-    let pixels: Vec<u8> = logo::draw(size).into_iter().flatten().collect();
+/// The logo as a PNG, whichever way it's drawn.
+fn png(size: u32, draw: fn(u32) -> Vec<[u8; 4]>) -> Vec<u8> {
+    let pixels: Vec<u8> = draw(size).into_iter().flatten().collect();
     let mut png = Vec::new();
     let mut encoder = png::Encoder::new(&mut png, size, size);
     encoder.set_color(png::ColorType::Rgba);

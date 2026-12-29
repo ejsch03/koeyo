@@ -1,6 +1,6 @@
 // The channels on the left: categories, text channels, and voice channels with who's there.
 
-import { Theme, Avatar, BotBadge, Icon, Icons, MenuGap, MenuLine, Sheet, SmallButton, Tip } from "parts.slint";
+import { Shape, Theme, Avatar, BotBadge, Icon, Icons, MenuGap, MenuLine, Sheet, SmallButton, Tip } from "parts.slint";
 import { LiveBadge } from "screens.slint";
 
 // Someone in a voice channel.
@@ -48,12 +48,21 @@ export struct PlaceRow {
 
 export global Places {
     in property <[PlaceRow]> rows;
+    // Whether there are new messages in any channel but the one that shows: 0, none; 1, some; 2,
+    // some that name the user.
+    in property <int> news;
     // Whether the user may change the channels.
     in property <bool> admin;
     callback pick(int);
     callback join(int);
     callback toggle(int);
     callback watch(int);
+    // How often someone's screen was asked for: what lies over it goes then, on a phone.
+    out property <int> looks;
+    public function look(session: int) {
+        looks += 1;
+        watch(session);
+    }
     // Someone's session, and how far down they are.
     callback person(int, length);
     callback bot(int, length);
@@ -91,14 +100,14 @@ component MemberItem inherits Rectangle {
     // Whether the user is in the same channel.
     in property <bool> here;
 
-    height: member.playing != "" ? 42px : 32px;
+    height: member.playing != "" ? 42px : Shape.touch ? 38px : 32px;
     border-radius: 7px;
     background: member.watched ? Theme.raised : touch.has-hover && !member.me ? Theme.raised.with-alpha(50%) : transparent;
     accessible-role: list-item;
     accessible-label: member.name + (member.bot ? ", the music bot" : "") + (member.playing != "" ? ", playing " + member.playing : "") + (member.deafened ? ", can't hear" : member.muted ? ", muted" : member.talks && !member.bot ? ", talking" : "") + (member.live ? ", shares their screen" : "") + (member.silenced ? ", muted for you" : "");
     accessible-action-default => {
         if (root.member.live) {
-            Places.watch(root.member.session);
+            Places.look(root.member.session);
         } else if (root.member.bot) {
             Places.bot(root.member.session, touch.absolute-position.y);
         } else if (!root.member.me) {
@@ -111,9 +120,11 @@ component MemberItem inherits Rectangle {
         mouse-cursor: root.member.live || root.member.bot ? pointer : default;
         clicked => {
             if (root.member.live) {
-                Places.watch(root.member.session);
+                Places.look(root.member.session);
             } else if (root.member.bot) {
                 Places.bot(root.member.session, self.absolute-position.y);
+            } else if (Shape.touch && !root.member.me) {
+                Places.person(root.member.session, self.absolute-position.y);
             }
         }
         pointer-event(event) => {
@@ -277,7 +288,7 @@ export component PlaceItem inherits VerticalLayout {
         && (root.index == Places.rows.length - 1 || Places.drag-y < root.absolute-position.y + root.height + 2px);
     // Categories are further from what's above them.
     private property <length> gap: root.place.kind == 0 && root.index > 0 ? 10px : 0px;
-    private property <bool> upper: Places.drag-y < root.absolute-position.y + root.gap + 17px;
+    private property <bool> upper: Places.drag-y < root.absolute-position.y + root.gap + Shape.line / 2;
     // Channels that the user doesn't care for are a bit gray, unless they're looked at.
     private property <float> strength: root.dragged ? 0.4 : root.place.muted && !root.place.current && !root.place.here ? 0.45 : 1;
     private property <bool> line-above: Places.line-at == root.index && !Places.line-below;
@@ -290,7 +301,7 @@ export component PlaceItem inherits VerticalLayout {
         root.was-dragged = false;
     }
     function drag(y: length) {
-        if (root.draggable && root.held && !Places.dragging && abs(y - root.pressed-y) > 5px) {
+        if (root.draggable && root.held && !Shape.touch && !Places.dragging && abs(y - root.pressed-y) > 5px) {
             Places.drag-kind = root.place.kind;
             Places.drag-id = root.place.id;
             Places.dragging = true;
@@ -368,9 +379,9 @@ export component PlaceItem inherits VerticalLayout {
             if Places.admin: VerticalLayout {
                 alignment: center;
                 SmallButton {
-                    width: 22px;
-                    height: 22px;
-                    size: 14px;
+                    width: Shape.touch ? 32px : 22px;
+                    height: Shape.touch ? 26px : 22px;
+                    size: Shape.touch ? 16px : 14px;
                     icon: Icons.plus;
                     tip: "Add a channel here";
                     clicked => { root.open-menu(root.width - 236px, 30px + root.gap); }
@@ -381,7 +392,7 @@ export component PlaceItem inherits VerticalLayout {
 
     // A text channel, or the music channel.
     if root.place.kind == 1 || root.place.kind == 3: Rectangle {
-        height: 34px;
+        height: Shape.line;
         border-radius: 7px;
         background: root.place.current ? Theme.raised : text-touch.has-hover ? Theme.raised.with-alpha(50%) : transparent;
         animate background { duration: Theme.fade; }
@@ -450,7 +461,7 @@ export component PlaceItem inherits VerticalLayout {
 
     // A voice channel.
     if root.place.kind == 2: Rectangle {
-        height: 34px;
+        height: Shape.line;
         border-radius: 7px;
         background: voice-touch.has-hover && !root.place.here ? Theme.raised.with-alpha(50%) : transparent;
         animate background { duration: Theme.fade; }

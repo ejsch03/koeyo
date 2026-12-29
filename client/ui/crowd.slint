@@ -1,7 +1,7 @@
 // Who's on the server: the owner, the admins and everyone else, those who are online first.
 
 import { ListView } from "std-widgets.slint";
-import { Theme, Avatar, BotBadge, Icon, Icons, Tip } from "parts.slint";
+import { Shape, Theme, Avatar, BotBadge, Icon, Icons, Tip } from "parts.slint";
 
 export struct CrowdRow {
     // A heading when it isn't empty.
@@ -32,7 +32,7 @@ export global Crowd {
 component CrowdItem inherits Rectangle {
     in property <CrowdRow> who;
 
-    height: who.heading != "" ? 36px : 44px;
+    height: who.heading != "" ? 36px : Shape.touch ? 48px : 44px;
     border-radius: 7px;
     background: who.heading == "" && touch.has-hover ? Theme.raised.with-alpha(60%) : transparent;
     accessible-role: list-item;

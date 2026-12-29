@@ -6,7 +6,7 @@ use anyhow::Result;
 use bytes::Bytes;
 use koeyo_common::{
     datagram::{self, Kind},
-    net::{send_soon, set_video},
+    net::{Connection, send_soon, set_video},
     proto::*,
     sound::{self, BITRATE, Recorder},
 };
@@ -18,7 +18,6 @@ use koeyo_screen::{
     surface::Canvas,
     watch::Watch,
 };
-use quinn::Connection;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -28,6 +27,7 @@ use tracing::warn;
 
 /// What the user wants to share, and how.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 pub struct Wanted {
     pub target: Target,
     /// What others see it called.
@@ -45,8 +45,7 @@ struct Line(Connection);
 
 impl Network for Line {
     fn send(&self, datagram: Bytes) {
-        // If it doesn't work, the connection is about to end.
-        let _ = self.0.send_datagram(datagram);
+        self.0.send_datagram(datagram);
     }
 
     fn rtt(&self) -> Duration {
@@ -54,7 +53,7 @@ impl Network for Line {
     }
 
     fn room(&self) -> usize {
-        self.0.max_datagram_size().unwrap_or_default()
+        self.0.room()
     }
 }
 
@@ -163,7 +162,16 @@ impl Screens {
         }
     }
 
+    /// What the user does with them while they're the sharer's.
+    #[cfg(target_arch = "wasm32")]
+    pub fn hand(&self, done: koeyo_screen::control::Done) {
+        if let Some(watched) = &self.watched {
+            watched.watch.hand(done);
+        }
+    }
+
     /// The window heard of a key, by its scan code, which may be for the sharer.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn typed(&self, scan: u32, up: bool) {
         if let Some(watched) = &self.watched {
             watched.watch.typed(scan, up);

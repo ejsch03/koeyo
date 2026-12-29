@@ -508,7 +508,7 @@ mod imp {
         #[test]
         fn the_number_is_white_on_red_in_the_corner() {
             const SIZE: u32 = 64;
-            let plain = crate::logo::draw(SIZE);
+            let plain = crate::logo::draw_kitten(SIZE);
             let drawn = |count| {
                 let mut icon = plain.clone();
                 put(&mut icon, SIZE, count);

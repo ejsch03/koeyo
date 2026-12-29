@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use clap::Parser;
 use koeyo_common::{
-    net,
+    net::{self, WebCertificate},
     proto::{DEFAULT_PORT, check_name},
 };
 use koeyo_server::{
@@ -13,6 +13,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
@@ -40,6 +41,15 @@ struct Args {
     /// bot uses, once an admin logged it in
     #[arg(long, default_value = "koeyo-data")]
     data: PathBuf,
+
+    /// Takes browsers too: a certificate for the server's name, as websites have (PEM, with
+    /// those that vouch for it: certbot's fullchain.pem). It's read again when it's renewed
+    #[arg(long, env = "KOEYO_WEB_CERTIFICATE", requires = "web_key")]
+    web_certificate: Option<PathBuf>,
+
+    /// The private key of that (PEM: certbot's privkey.pem)
+    #[arg(long, env = "KOEYO_WEB_KEY", requires = "web_certificate")]
+    web_key: Option<PathBuf>,
 
     /// Goes without a music bot
     #[arg(long, env = "KOEYO_NO_BOT")]
@@ -121,6 +131,33 @@ fn bot(args: &Args) -> Result<Option<Bot>> {
     }))
 }
 
+/// How often the certificate for browsers is looked at, in case it was renewed.
+const RENEWED: Duration = Duration::from_secs(3600);
+
+/// What browsers know the server by, if they're to be let in.
+fn web(args: &Args) -> Result<Option<Arc<WebCertificate>>> {
+    let (Some(chain), Some(key)) = (args.web_certificate.clone(), args.web_key.clone()) else {
+        info!("browsers can't connect: there's no certificate for them");
+        return Ok(None);
+    };
+    let certificate = WebCertificate::load(chain, key)
+        .map_err(|e| anyhow!("can't use the certificate for browsers: {e}"))?;
+    let certificate = Arc::new(certificate);
+    let looked_at = certificate.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(RENEWED).await;
+            match looked_at.renew() {
+                Ok(true) => info!("there's a new certificate for browsers"),
+                Ok(false) => {}
+                Err(e) => warn!("can't read the certificate for browsers again: {e}"),
+            }
+        }
+    });
+    info!("browsers can connect, too");
+    Ok(Some(certificate))
+}
+
 /// What runs now, also once its file was replaced by a newer one.
 fn this_program() -> Result<PathBuf> {
     match cfg!(target_os = "linux") {
@@ -149,7 +186,7 @@ async fn main() -> Result<()> {
     let identity = net::Identity::load(&path)
         .map_err(|e| anyhow!("can't use the identity in {}: {e}", path.display()))?;
     let fingerprint = identity.fingerprint();
-    let endpoint = net::listen(args.listen, identity)
+    let endpoint = net::listen_to_all(args.listen, identity, web(&args)?)
         .map_err(|e| anyhow!("can't listen at {}: {e}", args.listen))?;
     info!("listening at {}", endpoint.local_addr()?);
     info!("fingerprint, for users to compare: {fingerprint}");

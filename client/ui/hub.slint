@@ -1,6 +1,6 @@
 // The server: what it is, and what its owner can change.
 
-import { Theme, Avatar, Field, Icon, Icons, LinkButton, MenuLine, PrimaryButton, Sheet, SmallButton, Tip } from "parts.slint";
+import { Shape, Theme, Avatar, Field, Icon, Icons, LinkButton, MenuLine, PrimaryButton, Sheet, SmallButton, Tip } from "parts.slint";
 
 export struct LookRow {
     name: string,
@@ -156,99 +156,169 @@ export component ServerPanel inherits Rectangle {
             }
             reject
         }
-    }
-    TouchArea { }
-    Flickable {
-        content-height: content.preferred-height;
-        mouse-drag-pan-enabled: false;
-        content := VerticalLayout {
-            width: parent.width;
-            padding: 16px;
-            spacing: 14px;
-            HorizontalLayout {
-                spacing: 12px;
-                Avatar {
-                    size: 56px;
-                    corner: 16px;
-                    picture: Hub.large-icon;
-                    initial: Hub.initial;
-                    tint: Theme.accent;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    Text { text: Hub.name; color: Theme.text; font-size: 17px; font-weight: 700; overflow: elide; }
-                    HorizontalLayout {
-                        spacing: 4px;
-                        if Hub.role > 0: Icon {
-                            width: 12px;
-                            height: 12px;
-                            icon: Hub.role == 2 ? Icons.crown : Icons.shield;
-                            tint: Hub.role == 2 ? Theme.mention : Theme.accent;
-                        }
-                        Text {
-                            text: Hub.role == 2 ? "You own this server" : Hub.role == 1 ? "You're an admin here" : "You're a member here";
-                            color: Theme.dim;
-                            font-size: 12px;
-                        }
-                    }
-                }
-                VerticalLayout {
-                    alignment: start;
-                    SmallButton { icon: Icons.cross; tip: "Close"; clicked => { root.close(); } }
-                }
-            }
-            Rectangle {
-                border-radius: 8px;
-                background: Theme.base;
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 10px;
-                    Hidden { label: "ADDRESS"; value: Hub.address; }
-                    Hidden { label: "FINGERPRINT"; value: Hub.fingerprint; }
-                }
-            }
-            if Hub.role == 2: VerticalLayout {
-                spacing: 10px;
-                Section { text: "SERVER SETTINGS"; }
+        TouchArea { }
+        Flickable {
+            content-height: content.preferred-height;
+            mouse-drag-pan-enabled: false;
+            content := VerticalLayout {
+                width: parent.width;
+                padding: 16px;
+                spacing: 14px;
                 HorizontalLayout {
-                    spacing: 8px;
-                    name := Field {
-                        label: "Name";
-                        text: Hub.name;
-                        horizontal-stretch: 1;
-                        accepted => { Hub.rename(self.text); }
+                    spacing: 12px;
+                    Avatar {
+                        size: 56px;
+                        corner: 16px;
+                        picture: Hub.large-icon;
+                        initial: Hub.initial;
+                        tint: Theme.accent;
                     }
                     VerticalLayout {
-                        alignment: end;
-                        PrimaryButton {
-                            width: 70px;
-                            text: "Save";
-                            tip: "Rename the server";
-                            enabled: name.text != Hub.name;
-                            clicked => { Hub.rename(name.text); }
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text { text: Hub.name; color: Theme.text; font-size: 17px; font-weight: 700; overflow: elide; }
+                        HorizontalLayout {
+                            spacing: 4px;
+                            if Hub.role > 0: Icon {
+                                width: 12px;
+                                height: 12px;
+                                icon: Hub.role == 2 ? Icons.crown : Icons.shield;
+                                tint: Hub.role == 2 ? Theme.mention : Theme.accent;
+                            }
+                            Text {
+                                text: Hub.role == 2 ? "You own this server" : Hub.role == 1 ? "You're an admin here" : "You're a member here";
+                                color: Theme.dim;
+                                font-size: 12px;
+                            }
                         }
                     }
-                }
-                HorizontalLayout {
-                    spacing: 10px;
-                    Text { text: "Icon"; color: Theme.dim; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-                    LinkButton {
-                        text: Hub.busy ? "Just a moment…" : "Change";
-                        tip: "Choose a picture for the server";
-                        clicked => { if (!Hub.busy) { Hub.choose-icon(); } }
-                    }
-                    if Hub.large-icon.width > 0: LinkButton {
-                        text: "Remove";
-                        tip: "The server goes back to its initial";
-                        clicked => { Hub.remove-icon(); }
+                    VerticalLayout {
+                        alignment: start;
+                        SmallButton { icon: Icons.cross; tip: "Close"; clicked => { root.close(); } }
                     }
                 }
-                if Hub.has-bot: HorizontalLayout {
+                Rectangle {
+                    border-radius: 8px;
+                    background: Theme.base;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+                        Hidden { label: "ADDRESS"; value: Hub.address; }
+                        if Hub.fingerprint != "": Hidden { label: "FINGERPRINT"; value: Hub.fingerprint; }
+                    }
+                }
+                if Hub.role == 2: VerticalLayout {
                     spacing: 10px;
-                    Avatar { size: 24px; corner: 12px; picture: Hub.bot-picture; initial: "♪"; tint: Theme.accent; }
+                    Section { text: "SERVER SETTINGS"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        name := Field {
+                            label: "Name";
+                            text: Hub.name;
+                            horizontal-stretch: 1;
+                            accepted => { Hub.rename(self.text); }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            PrimaryButton {
+                                width: 70px;
+                                text: "Save";
+                                tip: "Rename the server";
+                                enabled: name.text != Hub.name;
+                                clicked => { Hub.rename(name.text); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "Icon"; color: Theme.dim; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                        LinkButton {
+                            text: Hub.busy ? "Just a moment…" : "Change";
+                            tip: "Choose a picture for the server";
+                            clicked => { if (!Hub.busy) { Hub.choose-icon(); } }
+                        }
+                        if Hub.large-icon.width > 0: LinkButton {
+                            text: "Remove";
+                            tip: "The server goes back to its initial";
+                            clicked => { Hub.remove-icon(); }
+                        }
+                    }
+                    if Hub.has-bot: HorizontalLayout {
+                        spacing: 10px;
+                        Avatar { size: 24px; corner: 12px; picture: Hub.bot-picture; initial: "♪"; tint: Theme.accent; }
+                        Text {
+                            text: Hub.bot-name + "'s picture";
+                            color: Theme.dim;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        LinkButton {
+                            text: "Change";
+                            tip: "Choose a picture for the music bot";
+                            clicked => { if (!Hub.busy) { Hub.choose-bot-picture(); } }
+                        }
+                        if Hub.bot-picture.width > 0: LinkButton {
+                            text: "Remove";
+                            tip: "Take the bot's picture away";
+                            clicked => { Hub.remove-bot-picture(); }
+                        }
+                    }
+                    if Hub.has-bot: HorizontalLayout {
+                        spacing: 8px;
+                        bot-name := Field {
+                            label: "Bot's name";
+                            text: Hub.bot-name;
+                            horizontal-stretch: 1;
+                            accepted => { Hub.rename-bot(self.text); }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            PrimaryButton {
+                                width: 70px;
+                                text: "Save";
+                                tip: "Rename the music bot";
+                                enabled: bot-name.text != Hub.bot-name;
+                                clicked => { Hub.rename-bot(bot-name.text); }
+                            }
+                        }
+                    }
+                    if Hub.bans.length > 0: VerticalLayout {
+                        spacing: 2px;
+                        Section { text: "BANNED"; }
+                        for ban in Hub.bans: HorizontalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: ban.name;
+                                color: Theme.dim;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            LinkButton {
+                                text: "Unban";
+                                tip: "They may make an account again";
+                                clicked => { Hub.unban(ban.user); }
+                            }
+                        }
+                    }
                     Text {
-                        text: Hub.bot-name + "'s picture";
+                        text: (Shape.touch ? "Press long on someone" : "Right-click someone") + " in the member list to make them an admin, or to kick or ban them. Admins can change channels and disconnect people.";
+                        color: Theme.faint;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+                if Hub.has-bot && Hub.role > 0: HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { width: 16px; height: 16px; icon: Icons.music; tint: Hub.bot-connected ? Theme.live : Theme.faint; }
+                    }
+                    Text {
+                        text: Hub.bot-connected ? "Connected to Spotify" : "Not connected to Spotify";
                         color: Theme.dim;
                         font-size: 13px;
                         vertical-alignment: center;
@@ -256,104 +326,34 @@ export component ServerPanel inherits Rectangle {
                         overflow: elide;
                     }
                     LinkButton {
-                        text: "Change";
-                        tip: "Choose a picture for the music bot";
-                        clicked => { if (!Hub.busy) { Hub.choose-bot-picture(); } }
-                    }
-                    if Hub.bot-picture.width > 0: LinkButton {
-                        text: "Remove";
-                        tip: "Take the bot's picture away";
-                        clicked => { Hub.remove-bot-picture(); }
+                        text: Hub.bot-connected ? "Change" : "Connect";
+                        tip: "The account that " + Hub.bot-name + " plays music with";
+                        clicked => { Hub.connect-bot(); }
                     }
                 }
-                if Hub.has-bot: HorizontalLayout {
-                    spacing: 8px;
-                    bot-name := Field {
-                        label: "Bot's name";
-                        text: Hub.bot-name;
+                HorizontalLayout {
+                    padding-left: 4px;
+                    spacing: 10px;
+                    Text {
+                        text: Updates.ready ? "koeyo " + Updates.ready-version + " is ready" : "koeyo " + Updates.version;
+                        overflow: elide;
+                        color: Theme.faint;
+                        font-size: 12px;
+                        vertical-alignment: center;
                         horizontal-stretch: 1;
-                        accepted => { Hub.rename-bot(self.text); }
                     }
-                    VerticalLayout {
-                        alignment: end;
-                        PrimaryButton {
-                            width: 70px;
-                            text: "Save";
-                            tip: "Rename the music bot";
-                            enabled: bot-name.text != Hub.bot-name;
-                            clicked => { Hub.rename-bot(bot-name.text); }
-                        }
+                    if Updates.ready: LinkButton {
+                        text: "Update";
+                        tip: "Installs it, and koeyo starts again";
+                        clicked => { Updates.install(); }
                     }
                 }
-                if Hub.bans.length > 0: VerticalLayout {
-                    spacing: 2px;
-                    Section { text: "BANNED"; }
-                    for ban in Hub.bans: HorizontalLayout {
-                        spacing: 8px;
-                        Text {
-                            text: ban.name;
-                            color: Theme.dim;
-                            font-size: 13px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                        }
-                        LinkButton {
-                            text: "Unban";
-                            tip: "They may make an account again";
-                            clicked => { Hub.unban(ban.user); }
-                        }
-                    }
+                MenuLine {
+                    text: "Log out";
+                    icon: Icons.leave;
+                    danger: true;
+                    clicked => { Hub.log-out(); }
                 }
-                Text {
-                    text: "Right-click someone in the member list to make them an admin, or to kick or ban them. Admins can change channels and disconnect people.";
-                    color: Theme.faint;
-                    font-size: 12px;
-                    wrap: word-wrap;
-                }
-            }
-            if Hub.has-bot && Hub.role > 0: HorizontalLayout {
-                spacing: 10px;
-                VerticalLayout {
-                    alignment: center;
-                    Icon { width: 16px; height: 16px; icon: Icons.music; tint: Hub.bot-connected ? Theme.live : Theme.faint; }
-                }
-                Text {
-                    text: Hub.bot-connected ? "Connected to Spotify" : "Not connected to Spotify";
-                    color: Theme.dim;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    overflow: elide;
-                }
-                LinkButton {
-                    text: Hub.bot-connected ? "Change" : "Connect";
-                    tip: "The account that " + Hub.bot-name + " plays music with";
-                    clicked => { Hub.connect-bot(); }
-                }
-            }
-            HorizontalLayout {
-                padding-left: 4px;
-                spacing: 10px;
-                Text {
-                    text: Updates.ready ? "koeyo " + Updates.ready-version + " is ready" : "koeyo " + Updates.version;
-                    overflow: elide;
-                    color: Theme.faint;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                }
-                if Updates.ready: LinkButton {
-                    text: "Update";
-                    tip: "Installs it, and koeyo starts again";
-                    clicked => { Updates.install(); }
-                }
-            }
-            MenuLine {
-                text: "Log out";
-                icon: Icons.leave;
-                danger: true;
-                clicked => { Hub.log-out(); }
             }
         }
     }
@@ -381,49 +381,52 @@ export component AskDialog inherits Rectangle {
             }
             reject
         }
-    }
-    TouchArea { clicked => { Ask.shown = false; } }
-    Rectangle {
-        width: min(420px, parent.width - 40px);
-        height: content.preferred-height;
-        border-radius: 14px;
-        background: Theme.panel;
-        border-width: 1px;
-        border-color: Theme.line;
-        drop-shadow-blur: 30px;
-        drop-shadow-color: Theme.shadow;
-        TouchArea { }
-        content := VerticalLayout {
-            padding: 20px;
-            spacing: 14px;
-            Text { text: Ask.title; color: Theme.text; font-size: 18px; font-weight: 700; wrap: word-wrap; }
-            if Ask.about != "": Text { text: Ask.about; color: Theme.dim; font-size: 14px; wrap: word-wrap; }
-            field := Field {
-                visible: Ask.field;
-                height: Ask.field ? self.preferred-height : 0px;
-                label: "";
-                placeholder: Ask.placeholder;
-                text <=> Ask.text;
-                accepted => { Ask.done(Ask.text); }
-            }
-            HorizontalLayout {
-                spacing: 10px;
-                alignment: end;
-                LinkButton { text: "Cancel"; clicked => { Ask.shown = false; } }
-                Rectangle {
-                    width: confirm.preferred-width + 32px;
-                    height: 38px;
-                    border-radius: 9px;
-                    background: Ask.danger ? (go.has-hover ? Theme.danger.brighter(8%) : Theme.danger) : (go.has-hover ? Theme.accent.brighter(8%) : Theme.accent);
-                    go := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { Ask.done(Ask.text); }
+        TouchArea { clicked => { Ask.shown = false; } }
+        Rectangle {
+            width: min(420px, parent.width - 40px);
+            height: content.preferred-height;
+            border-radius: 14px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            drop-shadow-blur: 30px;
+            drop-shadow-color: Theme.shadow;
+            TouchArea { }
+            content := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                Text { text: Ask.title; color: Theme.text; font-size: 18px; font-weight: 700; wrap: word-wrap; }
+                if Ask.about != "": Text { text: Ask.about; color: Theme.dim; font-size: 14px; wrap: word-wrap; }
+                field := Field {
+                    visible: Ask.field;
+                    height: Ask.field ? self.preferred-height : 0px;
+                    label: "";
+                    placeholder: Ask.placeholder;
+                    text <=> Ask.text;
+                    accepted => { Ask.done(Ask.text); }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        LinkButton { text: "Cancel"; clicked => { Ask.shown = false; } }
                     }
-                    confirm := Text {
-                        text: Ask.confirm;
-                        color: Ask.danger ? #ffffff : Theme.on-accent;
-                        font-size: 14px;
-                        font-weight: 700;
+                    Rectangle {
+                        width: confirm.preferred-width + 32px;
+                        height: 38px;
+                        border-radius: 9px;
+                        background: Ask.danger ? (go.has-hover ? Theme.danger.brighter(8%) : Theme.danger) : (go.has-hover ? Theme.accent.brighter(8%) : Theme.accent);
+                        go := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Ask.done(Ask.text); }
+                        }
+                        confirm := Text {
+                            text: Ask.confirm;
+                            color: Ask.danger ? #ffffff : Theme.on-accent;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
                     }
                 }
             }

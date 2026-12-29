@@ -10,16 +10,7 @@ pub use imp::listen;
 #[cfg(target_os = "linux")]
 pub mod offered;
 
-use super::files::Unread;
-
-/// What happens to something that's dragged.
-pub enum Drag {
-    /// It's over the window, and there's something in it to send.
-    Over,
-    /// It left the window, or can't be dropped there.
-    Gone,
-    Dropped(Unread),
-}
+pub use super::files::Drag;
 
 /// Hears what winit tells of drags, one file at a time. (It only does with X11.)
 #[cfg(not(windows))]

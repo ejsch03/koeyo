@@ -4,12 +4,12 @@ use crate::{capture::Waker, lock};
 use koeyo_common::{
     proto::{Quality, SessionId, Wishes},
     rate::Congestion,
+    time::{Duration, Instant},
     video::{LossEstimate, Lost, Report, is_newer, nearest_picture},
 };
 use std::{
     mem,
     sync::{Mutex, MutexGuard},
-    time::{Duration, Instant},
 };
 
 /// A keyframe sent this long ago, that the viewer still asks for, didn't get there.

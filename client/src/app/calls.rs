@@ -3,12 +3,12 @@
 
 use super::{App, looks_at_chat, with_app};
 use crate::{Hub, Prefs, chime::Chime, log, marks, popup::Popup, settings, stage::is_used};
-use koeyo_common::proto::*;
-use slint::ComponentHandle;
-use std::{
-    collections::HashMap,
+use koeyo_common::{
+    proto::*,
     time::{Duration, Instant},
 };
+use slint::ComponentHandle;
+use std::collections::HashMap;
 use tracing::warn;
 
 /// Messages that come closer together than this are heard as one.
@@ -36,6 +36,7 @@ pub fn open(channel: ChannelId) {
 }
 
 /// koeyo quits: nothing would hear that something is clicked that popped up.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn end() {
     with_app(|app| app.popups.end());
 }

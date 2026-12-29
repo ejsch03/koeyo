@@ -5,11 +5,11 @@ use crate::{PlaceRow, log::Log, rooms::Rooms};
 use koeyo_common::proto::{
     Category, CategoryId, Channel, ChannelId, ChannelKind, MessageId, ToServer,
 };
+use koeyo_common::time::{Duration, Instant};
 use slint::{Model, ModelRc, VecModel};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
-    time::{Duration, Instant},
 };
 
 /// What a row stands for, as the window has it.
@@ -187,6 +187,19 @@ impl Layout {
             self.rows.remove(rows.len());
         }
         self.channels.iter().map(|channel| calls(channel.id)).sum()
+    }
+
+    /// Whether there are new messages in other channels than the one that shows, as `Places.news`
+    /// has it.
+    pub fn news(&self, around: &Around) -> i32 {
+        let others = self.channels.iter().map(|channel| channel.id);
+        let others = others.filter(|id| Some(*id) != around.current && !around.muted.contains(id));
+        let new = others.map(|id| {
+            let calls = around.calls.get(&id).is_some_and(|calls| !calls.is_empty());
+            let unread = around.logs.get(&id).is_some_and(|log| log.unread);
+            if calls { 2 } else { i32::from(unread) }
+        });
+        new.max().unwrap_or(0)
     }
 
     /// The channels' ids, by category.

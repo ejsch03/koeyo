@@ -1,0 +1,4 @@
+# koeyo in the browser: some of what it uses there is so new that web-sys only has it if it's
+# asked to. (Every browser that has that has SIMD, too.)
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg=web_sys_unstable_apis", "-Ctarget-feature=+simd128"]

@@ -1,17 +1,14 @@
 [package]
 name = "koeyo-client"
-version = "0.2.14"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
-arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
-# Updates: what the website signs, and the installer it names, over HTTPS.
-aws-lc-rs = "1.20.0"
 bytes = { workspace = true }
-cpal = "0.18.2"
-dirs = "7.0.0"
 fast_image_resize = "6.2.0"
+# What's sent and fetched at the same time, on one thread.
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 # Where mentions are in a message, which slint itself doesn't tell, and having it draw all of the
 # window. (Of the version that slint has.)
 i-slint-core = { version = "=1.19.1", default-features = false }
@@ -19,19 +16,12 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 jiff = "1.1.1"
 koeyo-common = { workspace = true }
 koeyo-screen = { workspace = true }
-quinn = { workspace = true }
-raw-window-handle = "0.6.2"
 # What messages say is Markdown. (Slint only shows some of that.)
 pulldown-cmark = { version = "0.13.6", default-features = false }
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-webpki-roots-no-provider"] }
-rfd = "0.18.0"
 ropus = "0.12.18"
-rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { workspace = true }
 serde_json = "1.0.157"
-# Drawn by the processor: a graphics driver takes more memory than all of koeyo, and what moves
-# (video) has a window of its own.
-slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit", "compat-1-2", "raw-window-handle-06", "renderer-software", "std", "system-tray", "unstable-fontique-012", "unstable-winit-030"] }
+slint = { version = "1.19.1", default-features = false, features = ["compat-1-2", "std", "unstable-fontique-012"] }
 # WebRTC's echo canceller and noise suppression.
 sonora = "0.3.0"
 sonora-agc2 = "0.3.0"
@@ -39,12 +29,121 @@ sonora-simd = "0.3.0"
 # Code in its colors, by the grammars that `bat` has.
 syntect = { version = "5.3.0", default-features = false, features = ["dump-load", "parsing", "regex-fancy"] }
 thiserror = "2.0.24"
-tokio = { workspace = true }
 toml = "0.9.12"
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
+
+url = "2.5.8"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+arboard = { version = "3.7.0", default-features = false, features = ["image-data"] }
+# Updates: what the website signs, and the installer it names, over HTTPS.
+aws-lc-rs = "1.20.0"
+cpal = "0.18.2"
+dirs = "7.0.0"
+quinn = { workspace = true }
+raw-window-handle = "0.6.2"
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls-webpki-roots-no-provider"] }
+rfd = "0.18.0"
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+# Drawn by the processor: a graphics driver takes more memory than all of koeyo, and what moves
+# (video) has a window of its own.
+slint = { version = "1.19.1", default-features = false, features = ["accessibility", "backend-winit", "raw-window-handle-06", "renderer-software", "system-tray", "unstable-winit-030"] }
+tokio = { workspace = true }
+tracing-subscriber = { workspace = true }
 webpki-roots = "1.0.12"
+
+# In a browser, which has most of that itself: `src/web` asks it.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1.7"
+jiff = { version = "1.1.1", features = ["js"] }
+js-sys = "0.3.107"
+# Fonts, made of what the browser draws: `src/web/fonts`.
+kurbo = "0.13.2"
+postcard = { version = "1.2.0", features = ["use-std"] }
+slint = { version = "1.19.1", default-features = false, features = ["renderer-femtovg"] }
+tokio = { version = "1.55.0", default-features = false, features = ["macros", "sync"] }
+unicode-segmentation = "1.14.0"
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4.80"
+web-sys = { version = "0.3.107", features = [
+    "AddEventListenerOptions",
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioContext",
+    "AudioContextOptions",
+    "AudioContextState",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioWorklet",
+    "AudioWorkletNode",
+    "AudioWorkletNodeOptions",
+    "BaseAudioContext",
+    "Blob",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
+    "Clipboard",
+    "ClipboardEvent",
+    "console",
+    "CssStyleDeclaration",
+    "DataTransfer",
+    "DedicatedWorkerGlobalScope",
+    "Document",
+    "DomRect",
+    "DragEvent",
+    "Element",
+    "ErrorEvent",
+    "Event",
+    "EventTarget",
+    "File",
+    "FileList",
+    "History",
+    "HtmlAnchorElement",
+    "HtmlCanvasElement",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "ImageData",
+    "InputEvent",
+    "KeyboardEvent",
+    "Location",
+    "MediaDeviceInfo",
+    "MediaDeviceKind",
+    "MediaDevices",
+    "MediaQueryList",
+    "MediaStream",
+    "MediaStreamAudioSourceNode",
+    "MediaStreamConstraints",
+    "MediaStreamTrack",
+    "MediaStreamTrackState",
+    "MessageChannel",
+    "MessageEvent",
+    "MessagePort",
+    "MouseEvent",
+    "Navigator",
+    "Node",
+    "Notification",
+    "NotificationOptions",
+    "NotificationPermission",
+    "PointerEvent",
+    "PopStateEvent",
+    "RequestCache",
+    "RequestInit",
+    "Response",
+    "Screen",
+    "ServiceWorkerContainer",
+    "ServiceWorkerRegistration",
+    "Storage",
+    "TextMetrics",
+    "Url",
+    "VisualViewport",
+    "WheelEvent",
+    "Window",
+    "Worker",
+    "WorkerOptions",
+    "WorkerType",
+] }
+write-fonts = { version = "0.50.0", features = ["read"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation", "Foundation_Collections", "UI_Notifications", "Win32_UI_Notifications", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

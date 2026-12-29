@@ -1,7 +1,9 @@
 //! The messages of a channel, and how they show.
 
 use crate::{
-    FileRow, MessageRow, ReactionRow, Span, links,
+    FileRow, MessageRow, ReactionRow, Span,
+    app::film,
+    links,
     marks::{self, Sayings, Shades},
     media::{self, Key, Media},
     pictures::{AUTHOR, CARD, Pictures, SMALL},
@@ -516,6 +518,7 @@ fn file_row(file: &koeyo_common::proto::File, shown: &mut Shown) -> FileRow {
         id: file.id.0 as i32,
         name: file.name.as_str().into(),
         size: size(file.size).into(),
+        film: film::is_one(&file.name),
         image,
         slot,
         width,

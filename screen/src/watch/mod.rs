@@ -1,14 +1,13 @@
 //! Watching what someone shares: pictures are put together, decoded on the GPU, and shown as
 //! soon as they're there.
 
-mod reception;
-
 pub use crate::kinds::watch::{Event, Stats};
 use crate::{
     CRASHED, IfCrashed, Network,
     clocks::{Clocks, Work},
     control::take::Controller,
     decoder::Decoder,
+    reception::Reception,
     surface::{Canvas, Painter},
     timer::{Awake, FineTimer},
 };
@@ -19,7 +18,6 @@ use koeyo_common::{
     proto::{Loan, SessionId},
     video::Clock,
 };
-use reception::Reception;
 use std::{
     sync::{
         Arc,

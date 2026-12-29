@@ -97,6 +97,8 @@ macro_rules! functions {
     };
 }
 
+pub(super) use functions;
+
 functions! {
     /// What's needed of EGL.
     Egl:

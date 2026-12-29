@@ -3,21 +3,23 @@
 Text channels, voice channels, screen sharing, and a bot that plays music from Spotify.
 Everything goes through one server.
 
-- `client`: the app, for Windows and Linux. Its window is in [Slint](https://slint.dev)
-  (`client/ui`).
+- `client`: the app, for Windows, Linux and [browsers](#in-a-browser). Its window is in
+  [Slint](https://slint.dev) (`client/ui`).
 - `server`: passes messages on, and keeps them and the accounts in PostgreSQL. The music bot
   is part of it (`server/src/music`).
 - `common`: what both agree on: the messages (`proto.rs`), how they're written (`wire.rs`),
   what's said (`voice.rs`) and shared (`video.rs`, `sound.rs`), and the QUIC connections
   (`net.rs`).
 - `screen`: captures windows and screens, encodes and decodes them on the GPU, and shows them, on
-  Windows and on Linux (`screen/src/linux`). Elsewhere, it says that it can't
-  (`screen/src/elsewhere.rs`).
-- `website`: the page that tells others of koeyo, and what publishes a new version of it.
+  Windows, on Linux (`screen/src/linux`) and in browsers (`screen/src/web`). Elsewhere, it says
+  that it can't (`screen/src/elsewhere.rs`).
+- `website`: the page that tells others of koeyo, the one that koeyo runs in for browsers
+  (`website/app`), and what publishes a new version of it.
 
 The app is among the [releases](https://github.com/ejsch03/koeyo/releases): an installer for
-Windows, and a Flatpak and an AppImage for Linux (on 64-bit PCs). It needs a server: somebody's
-that one is invited to, or [one's own](#running-it).
+Windows, and a Flatpak and an AppImage for Linux (on 64-bit PCs). For browsers, it's at
+<https://koeyo.rustychads.com/app/>. It needs a server: somebody's that one is invited to, or
+[one's own](#running-it).
 
 Closing the window only hides it, with koeyo's icon beside the clock to bring it back, unless one
 [would rather](#settings) have it quit. On Linux, it also quits where nothing shows that icon (GNOME
@@ -32,6 +34,11 @@ another program, a browser's pictures included. The GIF button finds GIFs at
 [KLIPY](https://klipy.com), with the server's key in `KOEYO_KLIPY_KEY` (free, from
 partner.klipy.com); there are none without one. GIFs only move while at least a third of them is on
 the screen, and koeyo is; or only while the mouse is on them, for those who'd rather have it quiet.
+
+Videos play in the middle of the window when they're clicked (`client/src/app/film.rs`), and take
+the whole screen with `F`. The system plays them, or the browser (`screen/src/film.rs` and those
+like it): MP4s with H.264 play everywhere, and others where there's something for them. On Linux,
+that takes GStreamer with its plugins.
 
 Addresses of websites (`https://…`, `www.…`) are links, which open in the browser, and
 `[text](address)` is one that shows the text instead (`client/src/links.rs`). One that shows the
@@ -239,6 +246,46 @@ what's shared with their own mouse and keyboard, after "Take control" or Ctrl+Al
   their own. Controlling others' screens works with all desktops, but some keep Alt+Tab and such for
   themselves, or ask first.
 
+## In a browser
+
+It's the same koeyo, compiled to WebAssembly: the same window, drawn on the page by WebGL, and the
+same code for what's said and shared. What the system does otherwise, the browser does here
+(`client/src/web`, `screen/src/web`, `common/src/browser.rs`).
+
+- **It takes** a current browser: Chrome, Edge and others that are made of Chromium were tried;
+  Firefox and Safari have what it needs, too, but weren't. On phones and tablets, the lists slide
+  over the messages, and what the right mouse button does elsewhere, a long press does. Added to the
+  home screen, it's like an app.
+- **The connection** is WebTransport, which is QUIC as well. Browsers only trust servers as they do
+  websites, so the server needs a [certificate](#hosting-it), and there's no fingerprint to compare.
+- **Voice, pictures and the connection** are in a worker, so that nothing waits for the page
+  (`client/src/web/workers.rs`). Sound goes through an AudioWorklet, and the browser takes echo out.
+- **Shared screens** are HEVC here, too, so the browser has to know that (WebCodecs): with
+  Windows, Chrome and Edge decode it if the graphics card does. Pictures get from screen to screen
+  within 24 ms at 60 a second, on one computer. Sharing takes a browser that also encodes HEVC, as
+  Chrome does; Edge only does if it's started with
+  `--enable-features=PlatformHEVCEncoderSupport`. Phones can't share.
+- **Characters** that koeyo's font (Inter) lacks are made into fonts as they come, from how the
+  browser draws them (`client/src/web/fonts`): emoji, Japanese and all others.
+- **Not possible**: letting someone control what's shared (but controlling others' screens is),
+  logging the bot in to Spotify, which takes an installed koeyo once, and pictures of windows to
+  choose by, as the browser asks for that itself.
+- **What it keeps** is in the browser: settings, and what logs one in again.
+
+`website/app.sh <folder>` builds it, and says what that takes; any web server can have the result,
+over HTTPS (or without, at `localhost`), as `website/nginx.conf` does. With `--dev`, it's built
+sooner, and says more of what goes wrong. To try it with a server on the same computer, that can have
+a certificate that one made (for an EC key), if Chrome or Edge is started to trust it, with a profile
+of its own:
+
+```sh
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 \
+    -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout key.pem -out cert.pem
+cargo run -p koeyo-server -- --web-certificate cert.pem --web-key key.pem
+key=$(openssl x509 -in cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64)
+chrome --user-data-dir=/tmp/koeyo --ignore-certificate-errors-spki-list=$key http://localhost:8000/
+```
+
 ## Pictures
 
 Everyone may choose a picture, in the settings. The client makes it a square of 256 pixels at
@@ -374,6 +421,27 @@ sudo cp -r media w /var/lib/koeyo/ && sudo chown -R koeyo: /var/lib/koeyo/media 
 sudo systemctl restart koeyo-server
 ```
 
+For [browsers](#in-a-browser), the server needs a certificate for its name, like a website. With
+certbot's, which only root can read, have certbot give the server a copy of each new one:
+
+```sh
+sudo tee /etc/letsencrypt/renewal-hooks/deploy/koeyo-server > /dev/null <<'END'
+#!/bin/sh
+# koeyo-server runs as a user that can't read certbot's certificates: it gets a copy.
+[ "$RENEWED_LINEAGE" = /etc/letsencrypt/live/koeyo.example.com ] || exit 0
+install -d -m 750 -g koeyo /etc/koeyo/web
+install -m 640 -g koeyo "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" /etc/koeyo/web/
+END
+sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/koeyo-server
+sudo RENEWED_LINEAGE=/etc/letsencrypt/live/koeyo.example.com /etc/letsencrypt/renewal-hooks/deploy/koeyo-server
+printf '%s\n' KOEYO_WEB_CERTIFICATE=/etc/koeyo/web/fullchain.pem KOEYO_WEB_KEY=/etc/koeyo/web/privkey.pem |
+    sudo tee -a /etc/koeyo/server.env > /dev/null
+sudo systemctl restart koeyo-server
+```
+
+(`koeyo.example.com` is the server's name, twice.) It reads the certificate again by itself once
+there's a new one. Browsers use the same port as everyone.
+
 To update it, build and install it again, then `sudo systemctl restart koeyo-server`. When the
 version in `common/src/proto.rs` changed, the clients have to be updated too.
 
@@ -411,6 +479,16 @@ has for each system (`website/page.sh`). Linux' koeyo is built in a container wi
 (`website/linux`), so that it runs where glibc is 2.35 or newer, and is put in an AppImage and in
 a Flatpak that runs on Flathub's runtime.
 
+koeyo for browsers is on the website, under `/app/`, and is published by itself, as nobody has to
+install it (it takes `rustup target add wasm32-unknown-unknown`, and
+`cargo install --locked wasm-bindgen-cli` in the version that `Cargo.lock` has):
+
+```sh
+website/publish-web.sh         # or with --dry-run, to only have it in target/website-app
+```
+
+Pages that are open notice a newer one within 15 minutes, and offer to load it.
+
 Clients update themselves: when they open, every 15 minutes, and when their user asks for it
 (Settings, Updates), they read `update.json` (Windows') or
 `update-linux.json` (the AppImage's) from the newest release that has it, which names the
@@ -422,7 +500,8 @@ public half is in `client/src/update.rs`; keep a copy of that key somewhere safe
 nobody's koeyo can be updated anymore. Builds are numbered by when they were published
 (`KOEYO_BUILD`), and others, such as `cargo run`'s, aren't updated.
 
-When the version in `common/src/proto.rs` changed, update the servers along with it.
+When the version in `common/src/proto.rs` changed, update the servers along with it: before the
+clients.
 
 It was set up once, on the server:
 

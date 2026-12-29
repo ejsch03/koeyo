@@ -81,6 +81,14 @@ impl Bits {
     }
 }
 
+/// The bytes of a NAL unit as they're meant (see [`Bits::new`]), as many as this at most.
+#[cfg(target_arch = "wasm32")]
+pub fn unescaped(unit: &[u8], most: usize) -> Vec<u8> {
+    let mut bytes = Bits::new(unit, 2 * most).bytes;
+    bytes.truncate(most);
+    bytes
+}
+
 /// The types of NAL units that matter here.
 pub mod nal {
     pub const IDR_W_RADL: u8 = 19;

@@ -4,8 +4,8 @@
 //! only get so far by making things blurry. A smaller picture looks better then, and takes
 //! less time to get there. Once it's calm, it's back to the whole of it, for text to be sharp.
 
-use super::renditions::{LINES, scaled};
-use std::time::{Duration, Instant};
+use super::quality::{LINES, scaled};
+use koeyo_common::time::{Duration, Instant};
 
 /// It's judged by what was sent over this long.
 const WINDOW: Duration = Duration::from_millis(500);

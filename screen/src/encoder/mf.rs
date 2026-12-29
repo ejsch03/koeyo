@@ -43,7 +43,7 @@ const KEPT: usize = 2;
 const KEEP_EVERY: u32 = 8;
 
 /// Loads Media Foundation, once.
-fn start() -> Result<()> {
+pub fn start() -> Result<()> {
     static STARTED: OnceLock<windows::core::Result<()>> = OnceLock::new();
     start_com()?;
     let started = STARTED.get_or_init(|| unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) });

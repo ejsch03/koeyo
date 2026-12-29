@@ -1,6 +1,6 @@
 //! When pictures go out.
 
-use std::time::{Duration, Instant};
+use koeyo_common::time::{Duration, Instant};
 
 /// How long a picture must stay the same before it's sent again: longer than the time
 /// between two pictures of any film, so those aren't repeated in between.

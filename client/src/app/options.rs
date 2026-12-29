@@ -10,13 +10,15 @@ use crate::{
     chime::Chime,
     settings::{LOUDEST, Preferences},
 };
-use koeyo_common::proto::*;
+use koeyo_common::{
+    proto::*,
+    time::{Duration, Instant},
+};
 use slint::ComponentHandle;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     thread,
-    time::{Duration, Instant},
 };
 use tracing::warn;
 
@@ -109,7 +111,22 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     prefs.on_set_still(move |still| on.borrow_mut().prefer(|prefs| prefs.still = still));
 
     let on = app.clone();
-    prefs.on_set_popups(move |pop| on.borrow_mut().prefer(|prefs| prefs.popups = pop));
+    prefs.on_set_popups(move |pop| {
+        on.borrow_mut().prefer(|prefs| prefs.popups = pop);
+        // (Browsers ask the user first.)
+        #[cfg(target_arch = "wasm32")]
+        if pop {
+            let on = on.clone();
+            crate::popup::ask(move |trouble| {
+                let app = on.borrow();
+                let window = app.window();
+                show(&window, &app.settings.preferences);
+                let prefs = window.global::<Prefs>();
+                prefs.set_call_wrong(trouble.is_some());
+                prefs.set_call_note(trouble.unwrap_or_default().into());
+            });
+        }
+    });
     let on = app.clone();
     prefs.on_set_call_chime(move |chime| {
         on.borrow_mut().prefer(|prefs| prefs.call_chime = chime);
@@ -137,7 +154,10 @@ pub fn show(window: &AppWindow, chosen: &Preferences) {
     prefs.set_chimes(chosen.chimes.min(LOUDEST) as f32);
     prefs.set_long_clock(chosen.long_clock);
     prefs.set_still(chosen.still);
+    #[cfg(not(target_arch = "wasm32"))]
     prefs.set_popups(chosen.popups);
+    #[cfg(target_arch = "wasm32")]
+    prefs.set_popups(chosen.popups && crate::popup::is_allowed());
     prefs.set_call_chime(chosen.call_chime);
     prefs.set_starts_hidden(chosen.starts_hidden);
     prefs.set_stays(chosen.stays);

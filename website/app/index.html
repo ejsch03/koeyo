@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en" data-files="{{FILES}}/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
+<title>koeyo</title>
+<meta name="description" content="koeyo in your browser: talk, write and share your screen with friends.">
+<meta name="theme-color" content="#15161c">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="koeyo.webmanifest">
+<link rel="stylesheet" href="{{FILES}}/style.css">
+<link rel="modulepreload" href="{{FILES}}/koeyo.js">
+<script type="module" src="{{FILES}}/start.js"></script>
+</head>
+<body>
+<!-- What koeyo draws on. Videos and what others share lie on top of it, where it leaves room. -->
+<canvas id="koeyo" tabindex="0"></canvas>
+<div id="videos"></div>
+<!-- What a phone's keyboard types into: nobody sees these (see client/src/web/typing.rs). -->
+<textarea id="text" tabindex="-1" autocomplete="off" autocapitalize="sentences" spellcheck="true" aria-label="Text"></textarea>
+<input id="password" type="password" tabindex="-1" autocomplete="current-password" aria-label="Password">
+<!-- How much of the page the screen's corners take. -->
+<div id="insets"></div>
+<div id="starting">
+  <img src="icon.svg" alt="" width="96" height="96">
+  <p id="says">Starting koeyo…</p>
+  <noscript>koeyo needs JavaScript and WebAssembly.</noscript>
+</div>
+</body>
+</html>

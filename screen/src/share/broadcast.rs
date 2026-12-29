@@ -8,8 +8,8 @@ use super::{
 };
 use crate::{
     Network,
-    clocks::Work,
     encoder::{Encoder, Out},
+    kinds::{share::Tell, work::Work},
     lock,
 };
 use anyhow::Result;
@@ -18,6 +18,7 @@ use koeyo_common::{
     datagram,
     proto::SessionId,
     rate::{RateControl, Sent},
+    time::{Duration, Instant},
     video::{Credit, Form, Header, LossEstimate, Missing, Packetizer, Recent},
 };
 use std::{
@@ -28,7 +29,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU8, AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
 };
 
 /// Keyframes follow each other at least this far apart. They're big and rough, and
@@ -45,7 +45,7 @@ const MOST_KEPT: usize = 4 * 1024 * 1024;
 pub struct Wire {
     pub me: SessionId,
     pub network: Arc<dyn Network>,
-    tell: Arc<dyn Fn(Event) + Send + Sync>,
+    tell: Tell,
     recent: Mutex<(Recent, Credit)>,
     /// What send times count from.
     epoch: Instant,
@@ -57,11 +57,7 @@ pub struct Wire {
 }
 
 impl Wire {
-    pub fn new(
-        me: SessionId,
-        network: Arc<dyn Network>,
-        tell: Arc<dyn Fn(Event) + Send + Sync>,
-    ) -> Self {
+    pub fn new(me: SessionId, network: Arc<dyn Network>, tell: Tell) -> Self {
         Self {
             me,
             network,

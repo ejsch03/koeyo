@@ -9,13 +9,12 @@ use bytes::Bytes;
 use koeyo_common::{
     datagram::{self, Kind},
     input::MAX_INPUT,
-    net::{self, set_video},
+    net::{self, Connection, set_video},
     proto::*,
     sound,
     video::{Missing, Report},
     voice::MAX_PACKET,
 };
-use quinn::Connection;
 use std::{
     collections::{HashMap, HashSet},
     convert::Infallible,
@@ -157,9 +156,14 @@ impl Voice {
         let theirs: Vec<SessionId> = theirs.map(|(id, _)| *id).collect();
         for id in theirs {
             sessions.leave(shared, id);
-            sessions.all[&id]
-                .connection
-                .close(net::REMOVED, why.as_bytes());
+            sessions.all[&id].connection.close(net::REMOVED, why);
+        }
+    }
+
+    /// The server quits: all clients leave, and are told why.
+    pub fn end(&self, why: &str) {
+        for client in self.sessions().all.values() {
+            client.connection.close(0, why);
         }
     }
 

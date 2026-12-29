@@ -6,7 +6,12 @@ use crate::{
     screens::Wanted, settings::ScreenSettings, zoom::screen_scale,
 };
 use anyhow::Result;
-use koeyo_common::proto::*;
+use koeyo_common::{
+    proto::*,
+    time::{Duration, Instant},
+};
+#[cfg(target_arch = "wasm32")]
+use koeyo_screen::capture::{self, Chosen, Handed};
 #[cfg(target_os = "linux")]
 use koeyo_screen::surface::Parent;
 use koeyo_screen::{
@@ -20,11 +25,9 @@ use slint::{
     ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, VecModel, Weak,
     platform::{Key, WindowEvent},
 };
-use std::{
-    rc::Rc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::thread;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 #[cfg(windows)]
 use windows::Win32::{
@@ -36,8 +39,11 @@ use windows::Win32::{
 const SHARED_FPS: [u32; 3] = [30, 60, 120];
 const SHARED_MBPS: [u32; 4] = [5, 10, 20, 40];
 const WATCHED_LINES: [u16; 4] = [0, 1080, 720, 480];
-const WATCHED_FPS: [u16; 3] = [0, 30, 15];
+const WATCHED_FPS: [u16; 7] = [0, 240, 144, 120, 60, 30, 15];
 const WATCHED_MBPS: [u32; 4] = [0, 20, 10, 5];
+
+/// The one of [`WATCHED_FPS`] that watching begins with: 60, which is all that most screens show.
+const USUAL_FPS: usize = 4;
 
 /// While nobody can see the picture, there's the least of it: just enough for it to be there at
 /// once, and sharp soon after, when someone can again.
@@ -51,6 +57,7 @@ const LEAST: Quality = Quality {
 const UNSEEN: Duration = Duration::from_secs(5);
 
 /// The size of the small pictures of what there is to share: enough for sharp screens.
+#[cfg(not(target_arch = "wasm32"))]
 const THUMBNAIL: (u32, u32) = (480, 270);
 
 /// Joining the channel of someone whom the user wants to watch doesn't take longer than this.
@@ -105,8 +112,15 @@ pub fn is_used(_window: &AppWindow) -> bool {
     process == std::process::id()
 }
 
+/// Whether the page is what's used now.
+#[cfg(target_arch = "wasm32")]
+pub fn is_used(_window: &AppWindow) -> bool {
+    let document = crate::web::page::document();
+    !document.hidden() && document.has_focus().unwrap_or(false)
+}
+
 /// Whether koeyo is the app that's used now: whether its window has the keyboard.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_arch = "wasm32")))]
 pub fn is_used(window: &AppWindow) -> bool {
     use slint::winit_030::WinitWindowAccessor;
     let focused = window
@@ -130,8 +144,8 @@ pub struct Stage {
     source_rows: Rc<VecModel<SourceRow>>,
     /// How many times that was looked for.
     looks: u32,
-    /// The desktop asks the user what to share.
-    #[cfg(target_os = "linux")]
+    /// The desktop asks the user what to share, or the browser does.
+    #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
     asks: bool,
 }
 
@@ -167,6 +181,7 @@ struct Shared {
 /// What's found when looking for what there is to share.
 pub enum Found {
     Sources(Vec<Source>),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Thumbnail(Target, Thumbnail),
 }
 
@@ -188,7 +203,7 @@ impl Stage {
             sources: Vec::new(),
             source_rows: source_rows.clone(),
             looks: 0,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
             asks: false,
         };
         stage.window().set_sources(ModelRc::from(source_rows));
@@ -288,7 +303,7 @@ impl Stage {
         }
         let window = self.window();
         window.set_stream_quality(0);
-        window.set_stream_fps(0);
+        window.set_stream_fps(USUAL_FPS as i32);
         window.set_stream_bitrate(0);
         window.set_stream_stats("".into());
         window.set_stream_trouble(false);
@@ -298,7 +313,10 @@ impl Stage {
         window.set_stream_note(format!("Waiting for {name}'s screen…").into());
         window.set_watching(true);
         let wishes = Wishes {
-            quality: Quality::default(),
+            quality: Quality {
+                fps: WATCHED_FPS[USUAL_FPS],
+                ..Quality::default()
+            },
             sound: self.hears(sharing, deafened),
         };
         self.watched = Some(Watched {
@@ -385,7 +403,12 @@ impl Stage {
             // as that. (The window goes when it's hidden, on Wayland: see `follow_window`.)
             #[cfg(target_os = "linux")]
             let surface = unsafe { Surface::new(parent(&self.window())?)? };
-            #[cfg(not(any(windows, target_os = "linux")))]
+            #[cfg(target_arch = "wasm32")]
+            let surface = Surface::new(&crate::web::page::part("videos"), |canvas, drawn| {
+                use crate::{net::start as network, web::workers::Letter};
+                network::tell(Letter::new(&network::Order::Canvas(canvas)).with(drawn));
+            })?;
+            #[cfg(not(any(windows, target_os = "linux", target_arch = "wasm32")))]
             let surface = Surface::new()?;
             self.surface = Some(surface);
         }
@@ -455,6 +478,8 @@ impl Stage {
         let lending = window.global::<Lending>();
         lending.set_lent(lent);
         lending.set_holds(false);
+        #[cfg(target_arch = "wasm32")]
+        crate::web::hold::lent(lent);
     }
 
     /// Hands the user's mouse and keyboard to the sharer, or takes them back.
@@ -532,6 +557,8 @@ impl Stage {
             height: pixels(window.get_person_height()),
         });
         let cut = surface.cut_out(seen, hole, pixels(window.get_person_corner()));
+        #[cfg(target_arch = "wasm32")]
+        crate::web::hold::shows(seen, picture, hole);
         if moved || cut {
             self.command(Command::Repaint);
         }
@@ -616,10 +643,14 @@ impl Stage {
                     prefs.invoke_draw_soon();
                 }
             }
+            #[cfg(target_arch = "wasm32")]
+            watch::Event::Pointer(look) => crate::web::hold::look(look),
             watch::Event::Holds(holds) => {
                 // (It may have ended meanwhile.)
                 let holds = holds && watched.lent;
                 window.global::<Lending>().set_holds(holds);
+                #[cfg(target_arch = "wasm32")]
+                crate::web::hold::holds(holds);
                 // (It may have been hidden, which only the window itself undoes on Wayland.)
                 #[cfg(target_os = "linux")]
                 {
@@ -647,6 +678,10 @@ impl Stage {
     pub fn look(&mut self) -> (u32, UnboundedReceiver<Found>) {
         self.looks += 1;
         let (found, finds) = mpsc::unbounded_channel();
+        // (A browser has one answer, and at once.)
+        #[cfg(target_arch = "wasm32")]
+        let _ = found.send(Found::Sources(sources::list()));
+        #[cfg(not(target_arch = "wasm32"))]
         thread::spawn(move || {
             let sources = sources::list();
             let targets: Vec<_> = sources.iter().map(|source| source.target).collect();
@@ -711,13 +746,14 @@ impl Stage {
     }
 
     /// What's chosen in the picker.
+    #[cfg(not(target_arch = "wasm32"))]
     fn chosen(&self) -> Option<&Source> {
         let chosen = usize::try_from(self.window().get_source()).ok()?;
         self.sources.get(chosen)
     }
 
     /// Shares what's chosen.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
     pub fn share(&mut self) {
         let Some(source) = self.chosen() else {
             return;
@@ -727,7 +763,7 @@ impl Stage {
             Target::Window(_) => &source.detail,
             Target::Screen(_) => &source.name,
         };
-        self.share_that(source.target, title.clone());
+        self.share_that(source.target, title.clone(), self.settings.sound);
     }
 
     /// What to have the desktop ask for, if it's to do that now. The answer goes to
@@ -739,7 +775,62 @@ impl Stage {
         Some(what)
     }
 
-    #[cfg(target_os = "linux")]
+    /// Has the browser ask what to share, if it's to do that now. The answer goes to
+    /// [`Stage::answered`].
+    #[cfg(target_arch = "wasm32")]
+    pub fn ask<F: FnOnce(Target) + 'static>(
+        &mut self,
+        ended: F,
+    ) -> Option<impl Future<Output = Result<Option<Chosen>>> + use<F>> {
+        if self.asks {
+            return None;
+        }
+        self.set_asks(true);
+        let settings = &self.settings;
+        let fps = share::rate(settings.fps, settings.game);
+        Some(capture::ask(fps, settings.sound, ended))
+    }
+
+    /// Shares what the user chose when the browser asked them, if they did. Returns what to tell
+    /// them.
+    #[cfg(target_arch = "wasm32")]
+    pub fn answered(&mut self, answer: Result<Option<Chosen>>) -> Option<String> {
+        use crate::{net::start as network, web::workers::Letter};
+        self.set_asks(false);
+        let chosen = match answer {
+            Ok(chosen) => chosen?,
+            Err(why) => return Some(format!("Your screen can't be shared: {why:#}.")),
+        };
+        if !self.window().get_picker_shown() {
+            chosen.target.end(); // they closed that meanwhile
+            return None;
+        }
+        let mut letter = Letter::new(&network::Order::Chosen(chosen.target));
+        let Handed { pictures, sound } = chosen.handed;
+        let has_sound = sound.is_some();
+        letter.things.extend(pictures.into_iter().chain(sound));
+        network::tell(letter);
+        let before = self.shared.as_ref().map(|shared| shared.what.target);
+        self.share_that(chosen.target, chosen.title.into(), has_sound);
+        if let Some(before) = before {
+            before.end();
+        }
+        chosen.silent.map(Into::into)
+    }
+
+    /// The user had the browser end what's shared.
+    #[cfg(target_arch = "wasm32")]
+    pub fn ended(&mut self, target: Target) {
+        if self
+            .shared
+            .as_ref()
+            .is_some_and(|it| it.what.target == target)
+        {
+            self.stop_sharing();
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
     fn set_asks(&mut self, asks: bool) {
         self.asks = asks;
         self.window().set_asking(asks);
@@ -757,7 +848,7 @@ impl Stage {
                     Target::Screen(_) => "a screen",
                     Target::Window(_) => "a window",
                 };
-                self.share_that(target, title.into());
+                self.share_that(target, title.into(), self.settings.sound);
                 None
             }
             // They closed that meanwhile.
@@ -770,11 +861,11 @@ impl Stage {
         }
     }
 
-    fn share_that(&mut self, target: Target, title: String) {
+    fn share_that(&mut self, target: Target, title: String, sound: bool) {
         let what = Wanted {
             target,
             title,
-            sound: self.settings.sound,
+            sound,
             fps: self.settings.fps,
             bitrate: self.settings.mbps * 1_000_000,
             game: self.settings.game,
@@ -877,7 +968,9 @@ impl Stage {
     }
 
     pub fn stop_sharing(&mut self) {
-        if self.shared.take().is_some() {
+        if let Some(_shared) = self.shared.take() {
+            #[cfg(target_arch = "wasm32")]
+            _shared.what.target.end();
             self.command(Command::StopSharing);
             self.show_shared();
         }
@@ -990,6 +1083,7 @@ mod tests {
         (stats.latency, stats.loss) = (None, 0.031);
         assert_eq!(describe(None, &stats), "60 fps · 12.3 Mbps · 3 % lost");
         assert_eq!(nearest(&SHARED_FPS, 60), 1);
+        assert_eq!(WATCHED_FPS[USUAL_FPS], 60);
         assert_eq!(nearest(&SHARED_MBPS, 1000), 3);
     }
 }

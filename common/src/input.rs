@@ -13,14 +13,12 @@
 use crate::{
     datagram::{self, Kind},
     proto::{Loan, SessionId},
+    time::{Duration, Instant},
     video::is_newer,
 };
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::{HashSet, VecDeque},
-    time::{Duration, Instant},
-};
+use std::collections::{HashSet, VecDeque};
 
 /// Presses and releases that a datagram tells, at most: the newest.
 pub const MAX_EVENTS: usize = 32;
@@ -84,6 +82,101 @@ struct Input {
     first: u32,
     /// What's pressed (`true`) or released.
     events: Vec<(Press, bool)>,
+}
+
+/// The number that [`Press::Key`] has for a key, by what browsers call it. (That goes by where it is
+/// on the keyboard, too, and is named after what it is on an American one.)
+pub fn key(code: &str) -> Option<u8> {
+    const NAMED: &[(&str, u8)] = &[
+        ("Enter", 0x28),
+        ("Escape", 0x29),
+        ("Backspace", 0x2a),
+        ("Tab", 0x2b),
+        ("Space", 0x2c),
+        ("Minus", 0x2d),
+        ("Equal", 0x2e),
+        ("BracketLeft", 0x2f),
+        ("BracketRight", 0x30),
+        ("Backslash", 0x31),
+        ("Semicolon", 0x33),
+        ("Quote", 0x34),
+        ("Backquote", 0x35),
+        ("Comma", 0x36),
+        ("Period", 0x37),
+        ("Slash", 0x38),
+        ("CapsLock", 0x39),
+        ("PrintScreen", 0x46),
+        ("ScrollLock", 0x47),
+        ("Pause", 0x48),
+        ("Insert", 0x49),
+        ("Home", 0x4a),
+        ("PageUp", 0x4b),
+        ("Delete", 0x4c),
+        ("End", 0x4d),
+        ("PageDown", 0x4e),
+        ("ArrowRight", 0x4f),
+        ("ArrowLeft", 0x50),
+        ("ArrowDown", 0x51),
+        ("ArrowUp", 0x52),
+        ("NumLock", 0x53),
+        ("NumpadDivide", 0x54),
+        ("NumpadMultiply", 0x55),
+        ("NumpadSubtract", 0x56),
+        ("NumpadAdd", 0x57),
+        ("NumpadEnter", 0x58),
+        ("NumpadDecimal", 0x63),
+        ("IntlBackslash", 0x64),
+        ("ContextMenu", 0x65),
+        ("NumpadEqual", 0x67),
+        ("AudioVolumeMute", 0x7f),
+        ("AudioVolumeUp", 0x80),
+        ("AudioVolumeDown", 0x81),
+        ("NumpadComma", 0x85),
+        ("IntlRo", 0x87),
+        ("KanaMode", 0x88),
+        ("IntlYen", 0x89),
+        ("Convert", 0x8a),
+        ("NonConvert", 0x8b),
+        ("ControlLeft", 0xe0),
+        ("ShiftLeft", 0xe1),
+        ("AltLeft", 0xe2),
+        ("MetaLeft", 0xe3),
+        ("ControlRight", 0xe4),
+        ("ShiftRight", 0xe5),
+        ("AltRight", 0xe6),
+        ("MetaRight", 0xe7),
+        ("MediaPlayPause", 0xe8),
+        ("MediaStop", 0xe9),
+        ("MediaTrackPrevious", 0xea),
+        ("MediaTrackNext", 0xeb),
+    ];
+    // The digits from 1 on, and then 0.
+    let digit = |rest: &str, one: u8| match rest.as_bytes() {
+        [b'0'] => Some(one + 9),
+        [digit @ b'1'..=b'9'] => Some(one + digit - b'1'),
+        _ => None,
+    };
+    if let Some(letter) = code.strip_prefix("Key") {
+        return match letter.as_bytes() {
+            [letter @ b'A'..=b'Z'] => Some(0x04 + letter - b'A'),
+            _ => None,
+        };
+    }
+    if let Some(rest) = code.strip_prefix("Digit") {
+        return digit(rest, 0x1e);
+    }
+    let named = NAMED.iter().find(|(name, _)| *name == code);
+    if let Some((_, key)) = named {
+        return Some(*key);
+    }
+    if let Some(rest) = code.strip_prefix("Numpad") {
+        return digit(rest, 0x59);
+    }
+    match code.strip_prefix('F')?.parse().ok()? {
+        number @ 1..=12 => Some(0x3a + number - 1),
+        number @ 13..=24 => Some(0x68 + number - 13),
+        _ => None,
+    }
 }
 
 /// The viewer's side: keeps what's to be told, and makes the datagrams that tell it.
@@ -380,6 +473,31 @@ pub enum Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_are_known_by_what_browsers_call_them() {
+        for (code, number) in [
+            ("KeyA", 0x04),
+            ("KeyZ", 0x1d),
+            ("Digit1", 0x1e),
+            ("Digit0", 0x27),
+            ("F1", 0x3a),
+            ("F12", 0x45),
+            ("F13", 0x68),
+            ("F24", 0x73),
+            ("Numpad1", 0x59),
+            ("Numpad0", 0x62),
+            ("NumpadEnter", 0x58),
+            ("ShiftRight", 0xe5),
+        ] {
+            assert_eq!(key(code), Some(number), "{code}");
+        }
+        for unknown in [
+            "", "Key", "KeyÄ", "Key1", "Digit", "F0", "F25", "Fn", "Numpad10",
+        ] {
+            assert_eq!(key(unknown), None, "{unknown}");
+        }
+    }
 
     const LOAN: Loan = Loan(7);
     const ME: SessionId = SessionId(3);

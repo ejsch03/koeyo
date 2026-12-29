@@ -1,9 +1,7 @@
 //! Congestion control that leaves room for voice and video.
 
-use quinn::{
-    Connection,
-    congestion::{Controller, ControllerFactory, ControllerMetrics, CubicConfig},
-};
+use crate::net::Connection;
+use quinn::congestion::{Controller, ControllerFactory, ControllerMetrics, CubicConfig};
 use quinn_proto::RttEstimator;
 use std::{
     any::Any,
@@ -26,7 +24,7 @@ const VIDEO_FLOOR: u64 = 8 * 1024 * 1024;
 
 /// Whether video is sent on this connection, for which it makes room.
 pub fn set_video(connection: &Connection, video: bool) {
-    let controller = connection.congestion_state().into_any();
+    let controller = connection.quic().congestion_state().into_any();
     if let Ok(floored) = controller.downcast::<Floored>() {
         let floor = if video { VIDEO_FLOOR } else { FLOOR };
         floored.floor.store(floor, Ordering::Relaxed);

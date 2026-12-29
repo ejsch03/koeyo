@@ -1,49 +1,43 @@
 //! The connection to the server, on a thread of its own: the window tells it what to do with
 //! [`Command`]s, and hears of it in [`Event`]s.
 
+// (A browser has its own way to connect, and to do that beside what the window does.)
+#[cfg_attr(target_arch = "wasm32", path = "web/dial.rs")]
+mod dial;
+#[cfg_attr(target_arch = "wasm32", path = "web/network.rs")]
+pub mod start;
+
+pub use start::start;
+
 use crate::{
     screens::{Screens, Wanted},
     voice::{Audio, Voice},
 };
 use anyhow::{Result, anyhow, bail};
 use bytes::Bytes;
+use dial::Dialer;
+use futures_util::{StreamExt, future::LocalBoxFuture, stream::FuturesUnordered};
 use koeyo_common::{
     datagram::{self, Kind},
-    net::{self, Fingerprint},
+    net::{self, Connection, Ended, Fingerprint},
     proto::*,
+    time::{self, Duration, Instant, timeout},
     wire::{self, MAX_TO_CLIENT, Reader},
 };
 use koeyo_screen::{share, surface::Canvas, watch};
-use quinn::{Connection, ConnectionError, Endpoint, VarInt};
-use std::{
-    future::pending,
-    io,
-    net::{IpAddr, SocketAddr},
-    thread::{self, JoinHandle},
-    time::{Duration, Instant},
-};
-use tokio::{
-    net::lookup_host,
-    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
-    task::JoinSet,
-    time::{sleep, timeout},
-};
-
-/// How long each of a server's addresses has to answer.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long each has before the next one is tried as well.
-const HEAD_START: Duration = Duration::from_millis(250);
+#[cfg(target_arch = "wasm32")]
+use serde::{Deserialize, Serialize};
+use std::future::pending;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 /// How long the server has to hear that the client leaves.
 const LEAVE_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// How long that may keep the app from quitting.
-const QUIT_TIMEOUT: Duration = Duration::from_secs(1);
-
 /// How often the server is pinged while the user is in a voice channel.
 const PING_EVERY: Duration = Duration::from_secs(1);
 
+// (In a browser, commands and events go from one program to another.)
+#[cfg_attr(target_arch = "wasm32", derive(Serialize, Deserialize))]
 pub enum Command {
     /// Connects and logs in. One [`Event::Ended`] follows sooner or later, unless
     /// [`Command::Leave`] does.
@@ -74,8 +68,12 @@ pub enum Command {
     /// Hands the user's mouse and keyboard to whoever lets them control what they share, or takes
     /// them back.
     Hold(bool),
+    /// What the user does with them while they're someone else's.
+    #[cfg(target_arch = "wasm32")]
+    Hand(koeyo_screen::control::Done),
     /// The window heard of a key, by its scan code, while someone lets the user do that. Whether
     /// it's released.
+    #[cfg(not(target_arch = "wasm32"))]
     Typed(u32, bool),
     /// How loud that is.
     Volume(f32),
@@ -90,6 +88,7 @@ pub enum Command {
 }
 
 #[derive(Debug)]
+#[cfg_attr(target_arch = "wasm32", derive(Serialize, Deserialize))]
 pub struct Login {
     pub address: String,
     /// The fingerprint that the server has to have, if it's known.
@@ -103,6 +102,7 @@ pub struct Login {
 // Nearly every event is something heard, which a box would only make slower.
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
+#[cfg_attr(target_arch = "wasm32", derive(Serialize, Deserialize))]
 pub enum Event {
     /// The server isn't known yet. It's told nothing until the user trusts it.
     Unknown(Fingerprint),
@@ -130,50 +130,6 @@ pub enum Event {
     Removed(String),
 }
 
-pub struct Network {
-    commands: UnboundedSender<Command>,
-    events: Option<UnboundedReceiver<Event>>,
-    thread: JoinHandle<()>,
-}
-
-pub fn start() -> io::Result<Network> {
-    let (commands, inbox) = mpsc::unbounded_channel();
-    let (outbox, events) = mpsc::unbounded_channel();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let thread = thread::Builder::new()
-        .name("network".into())
-        .spawn(move || runtime.block_on(run(inbox, outbox)))?;
-    Ok(Network {
-        commands,
-        events: Some(events),
-        thread,
-    })
-}
-
-impl Network {
-    pub fn commands(&self) -> UnboundedSender<Command> {
-        self.commands.clone()
-    }
-
-    /// What happens. There's only one to give.
-    pub fn events(&mut self) -> UnboundedReceiver<Event> {
-        self.events.take().expect("taken once")
-    }
-
-    /// Leaves the server, if there's a connection, and ends the thread (unless that takes
-    /// too long).
-    pub fn stop(self) {
-        let _ = self.commands.send(Command::Leave);
-        let _ = self.commands.send(Command::Quit);
-        let deadline = Instant::now() + QUIT_TIMEOUT;
-        while !self.thread.is_finished() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-}
-
 async fn run(mut commands: UnboundedReceiver<Command>, events: UnboundedSender<Event>) {
     while let Some(command) = commands.recv().await {
         match command {
@@ -198,16 +154,21 @@ async fn visit(
     commands: &mut UnboundedReceiver<Command>,
     events: &UnboundedSender<Event>,
 ) -> Result<()> {
-    let endpoint = net::client().map_err(|e| anyhow!("Can't use the network: {e}."))?;
+    let dialer = Dialer::new()?;
     let dialed = tokio::select! {
-        dialed = dial(&endpoint, &login.address) => dialed?,
+        dialed = dialer.dial(&login.address) => dialed?,
         () = left(commands) => return Ok(()),
     };
     let (connection, fingerprint) = dialed;
     let stayed = stay(&connection, fingerprint, login, commands, events).await;
-    connection.close(VarInt::from_u32(0), b"");
-    let _ = timeout(LEAVE_TIMEOUT, endpoint.wait_idle()).await;
+    connection.close(0, "");
+    let _ = timeout(LEAVE_TIMEOUT, dialer.rest()).await;
     stayed
+}
+
+/// What the user is told if the server doesn't understand this koeyo.
+fn other_version() -> anyhow::Error {
+    anyhow!("The server speaks another version of koeyo: it or this app needs an update.")
 }
 
 /// Waits for the user to leave.
@@ -215,61 +176,11 @@ async fn left(commands: &mut UnboundedReceiver<Command>) {
     while !matches!(commands.recv().await, Some(Command::Leave) | None) {}
 }
 
-async fn dial(endpoint: &Endpoint, address: &str) -> Result<(Connection, Fingerprint)> {
-    let addrs = resolve(address)
-        .await
-        .map_err(|e| anyhow!("Can't find {address}: {e}."))?;
-    dial_any(endpoint, address, addrs).await
-}
-
-/// Connects to whichever of `addrs`, which `address` stands for, answers first.
-async fn dial_any(
-    endpoint: &Endpoint,
-    address: &str,
-    addrs: Vec<SocketAddr>,
-) -> Result<(Connection, Fingerprint)> {
-    // One that doesn't work may just never answer, such as an IPv6 address where only IPv4
-    // gets through. So don't wait for that, and take the first that answers.
-    let mut attempts = JoinSet::new();
-    for (start, addr) in (0..).map(|i| HEAD_START * i).zip(addrs) {
-        let endpoint = endpoint.clone();
-        attempts.spawn(async move {
-            sleep(start).await;
-            timeout(CONNECT_TIMEOUT, net::connect(&endpoint, addr)).await
-        });
-    }
-    let mut failed = anyhow!("Can't find {address}.");
-    while let Some(attempt) = attempts.join_next().await {
-        failed = match attempt? {
-            Ok(Ok(connected)) => return Ok(connected),
-            Ok(Err(e)) if net::is_other_version(&*e) => {
-                bail!("The server speaks another version of koeyo: it or this app needs an update.")
-            }
-            Ok(Err(e)) => anyhow!("Can't connect to {address}: {e}."),
-            Err(_) => anyhow!("No answer from {address}. Is the server running?"),
-        };
-    }
-    Err(failed)
-}
-
 /// A server's address as it was typed, without what only belongs in a browser.
 pub fn bare(typed: &str) -> &str {
     let typed = typed.trim();
     let typed = typed.strip_prefix("https://").unwrap_or(typed);
     typed.trim_end_matches('/')
-}
-
-/// The addresses that `address` stands for: a host's name or an IP address, and a port if it
-/// isn't the usual one.
-async fn resolve(address: &str) -> io::Result<Vec<SocketAddr>> {
-    let bare = address.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = bare.parse::<IpAddr>() {
-        return Ok(vec![(ip, DEFAULT_PORT).into()]);
-    }
-    Ok(match address.contains(':') {
-        true => lookup_host(address).await?.collect(),
-        false => lookup_host((address, DEFAULT_PORT)).await?.collect(),
-    })
 }
 
 async fn stay(
@@ -311,10 +222,9 @@ async fn stay(
     let written = outbox.write_chunk(wire::encode(&login.hello)).await;
     written.map_err(|_| why_gone(connection))?;
     let minor = net::minor(connection);
-    let mut transfers = JoinSet::new();
+    let mut transfers = FuturesUnordered::<LocalBoxFuture<()>>::new();
     let started = Instant::now();
-    let mut pings = tokio::time::interval(PING_EVERY);
-    pings.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pings = time::interval(PING_EVERY);
     loop {
         tokio::select! {
             heard = inbox.next() => match heard {
@@ -369,25 +279,28 @@ async fn stay(
                 }
                 Some(Command::Lend(viewer)) => screens.lend(viewer),
                 Some(Command::Hold(hold)) => screens.hold(hold),
+                #[cfg(target_arch = "wasm32")]
+                Some(Command::Hand(done)) => screens.hand(done),
+                #[cfg(not(target_arch = "wasm32"))]
                 Some(Command::Typed(scan, up)) => screens.typed(scan, up),
                 Some(Command::Volume(volume)) => screens.set_volume(volume),
                 Some(Command::Repaint) => screens.repaint(),
                 Some(Command::Look) => screens.look(),
                 Some(Command::Upload { tag, name, content }) => {
                     let (connection, events) = (connection.clone(), events.clone());
-                    transfers.spawn(async move {
+                    transfers.push(Box::pin(async move {
                         if upload(&connection, tag, name, content).await.is_err() {
                             let file = Err(Refusal::NotSent);
                             let _ = events.send(Event::Heard(ToClient::Uploaded { tag, file }));
                         }
-                    });
+                    }));
                 }
                 Some(Command::Fetch(what)) => {
                     let (connection, events) = (connection.clone(), events.clone());
-                    transfers.spawn(async move {
+                    transfers.push(Box::pin(async move {
                         let fetched = fetch(&connection, &what).await.ok().filter(|c| !c.is_empty());
                         let _ = events.send(Event::Fetched(what, fetched));
-                    });
+                    }));
                 }
                 Some(Command::Audio(audio)) => voice.set_audio(audio),
                 Some(Command::Level(who, level)) => voice.set_level(who, level),
@@ -419,6 +332,9 @@ async fn stay(
                     if let Some(sent) = datagram::decode::<u64>(&content) {
                         let now = started.elapsed().as_micros() as u64;
                         let took = Duration::from_micros(now.saturating_sub(sent));
+                        // (Browsers don't say how long that takes.)
+                        #[cfg(target_arch = "wasm32")]
+                        connection.took(took);
                         events.send(Event::Latency(took))?;
                     }
                 }
@@ -430,7 +346,7 @@ async fn stay(
                 let now = started.elapsed().as_micros() as u64;
                 net::send_soon(connection, datagram::encode(Kind::Ping, me, &now));
             },
-            Some(_) = transfers.join_next() => {}
+            Some(()) = transfers.next() => {}
         }
     }
 }
@@ -466,50 +382,31 @@ async fn read_datagram(connection: &Connection) -> Bytes {
     }
 }
 
-/// What to tell the user once the connection doesn't work anymore.
 /// The user was taken off the server: what it says of that.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 struct Removed(String);
 
+/// What to tell the user once the connection doesn't work anymore.
 fn why_gone(connection: &Connection) -> anyhow::Error {
-    match connection.close_reason() {
-        Some(ConnectionError::ApplicationClosed(close)) if close.error_code == net::REMOVED => {
-            Removed(String::from_utf8_lossy(&close.reason).into_owned()).into()
-        }
-        Some(ConnectionError::ApplicationClosed(close)) if !close.reason.is_empty() => {
-            let reason = String::from_utf8_lossy(&close.reason);
-            anyhow!(
-                "The server ended the connection: {}.",
-                reason.trim_end_matches('.')
-            )
-        }
-        Some(ConnectionError::TimedOut | ConnectionError::Reset) => {
-            anyhow!("The connection to the server was lost.")
-        }
-        Some(ConnectionError::ApplicationClosed(_)) | None => {
+    match connection.ended() {
+        Some(Ended::Closed { code, reason }) if code == net::REMOVED => Removed(reason).into(),
+        Some(Ended::Closed { code, .. }) if code == net::OTHER_VERSION => other_version(),
+        Some(Ended::Closed { reason, .. }) if !reason.is_empty() => anyhow!(
+            "The server ended the connection: {}.",
+            reason.trim_end_matches('.')
+        ),
+        Some(Ended::Lost) => anyhow!("The connection to the server was lost."),
+        Some(Ended::Broken(why)) => anyhow!("The connection to the server broke: {why}."),
+        Some(Ended::Closed { .. } | Ended::Left) | None => {
             anyhow!("The server ended the connection.")
         }
-        Some(e) => anyhow!("The connection to the server broke: {e}."),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn silent_addresses_hold_nothing_up() {
-        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let any = "127.0.0.1:0".parse().unwrap();
-        let server = net::listen(any, net::Identity::generate().unwrap()).unwrap();
-        let addrs = vec![silent.local_addr().unwrap(), server.local_addr().unwrap()];
-        tokio::spawn(async move { server.accept().await.unwrap().await });
-        let endpoint = net::client().unwrap();
-        let start = Instant::now();
-        dial_any(&endpoint, "both", addrs).await.unwrap();
-        assert!(start.elapsed() < CONNECT_TIMEOUT / 2);
-    }
 
     /// It would end the connection.
     #[tokio::test]
@@ -519,7 +416,7 @@ mod tests {
             let server = net::listen(any, net::Identity::generate().unwrap()).unwrap();
             let addr = server.local_addr().unwrap();
             let told = tokio::spawn(async move {
-                let connection = server.accept().await.unwrap().await.unwrap();
+                let connection = net::accept(server.accept().await.unwrap()).await.unwrap();
                 let (_outbox, inbox) = connection.accept_bi().await.unwrap();
                 let mut inbox = Reader::<ToServer>::new(inbox, wire::MAX_TO_SERVER);
                 let mut seen = false;
@@ -531,8 +428,8 @@ mod tests {
                     }
                 }
             });
-            let endpoint = net::client_speaking(&[version]).unwrap();
-            let (connection, fingerprint) = net::connect(&endpoint, addr).await.unwrap();
+            let started = net::client_speaking(&[version]).unwrap();
+            let (connection, fingerprint) = net::connect(&started, addr).await.unwrap();
             let login = Login {
                 address: addr.to_string(),
                 known: Some(fingerprint),
@@ -565,23 +462,5 @@ mod tests {
         ] {
             assert_eq!(bare(typed), expected, "{typed}");
         }
-    }
-
-    #[tokio::test]
-    async fn addresses_may_leave_out_the_port() {
-        for (address, expected) in [
-            ("127.0.0.1", "127.0.0.1:54288"),
-            ("127.0.0.1:99", "127.0.0.1:99"),
-            ("::1", "[::1]:54288"),
-            ("[::1]", "[::1]:54288"),
-            ("[::1]:99", "[::1]:99"),
-        ] {
-            let resolved = resolve(address).await.unwrap();
-            assert_eq!(resolved, [expected.parse().unwrap()], "{address}");
-        }
-        let port = |addrs: Vec<SocketAddr>| addrs[0].port();
-        assert_eq!(port(resolve("localhost").await.unwrap()), DEFAULT_PORT);
-        assert_eq!(port(resolve("localhost:99").await.unwrap()), 99);
-        assert!(resolve("localhost:port").await.is_err());
     }
 }

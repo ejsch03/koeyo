@@ -506,8 +506,14 @@ impl Server {
 
     /// Tells clients that the server quits.
     pub async fn close(&self) {
-        self.endpoint
-            .close(VarInt::from_u32(0), b"the server is shutting down");
-        let _ = timeout(QUIT_TIMEOUT, self.endpoint.wait_idle()).await;
+        let why = "the server is shutting down";
+        self.shared.voice.end(why);
+        // (Whoever hasn't logged in yet.)
+        let leaving = async {
+            tokio::time::sleep(QUIT_TIMEOUT / 4).await;
+            self.endpoint.close(VarInt::from_u32(0), why.as_bytes());
+            self.endpoint.wait_idle().await;
+        };
+        let _ = timeout(QUIT_TIMEOUT, leaving).await;
     }
 }

@@ -88,17 +88,16 @@ pub fn start(window: &AppWindow, now_hidden: bool) -> Result<Tray> {
     Ok(tray)
 }
 
-/// The icon beside the clock, while so many messages name the user. (Windows has that number on
-/// the taskbar.)
-pub fn icon(calls: usize) -> Image {
+/// The icon beside the clock, only the logo's kitten, while so many messages name the user.
+/// (Windows has that number on the taskbar.)
+pub fn icon(#[cfg_attr(windows, allow(unused_variables))] calls: usize) -> Image {
     let size = imp::icon_size();
-    if cfg!(windows) || calls == 0 {
-        return logo(size);
-    }
     #[allow(unused_mut)]
-    let mut pixels = crate::logo::draw(size);
+    let mut pixels = crate::logo::draw_kitten(size);
     #[cfg(not(windows))]
-    crate::badge::put(&mut pixels, size, calls);
+    if calls > 0 {
+        crate::badge::put(&mut pixels, size, calls);
+    }
     image(size, pixels)
 }
 
@@ -479,29 +478,66 @@ mod imp {
 mod tests {
     use super::*;
 
+    /// The color at a place in the square of 32 that the SVG is drawn in.
+    fn at(logo: &Image, x: f32, y: f32) -> [u8; 4] {
+        let logo = logo.to_rgba8().unwrap();
+        let pixel = |v: f32| (v / 32.0 * logo.width() as f32) as u32;
+        let p = logo.as_slice()[(pixel(y) * logo.width() + pixel(x)) as usize];
+        [p.r, p.g, p.b, p.a]
+    }
+
     #[test]
-    fn the_logo_is_a_face_on_a_round_square() {
+    fn the_logo_is_a_kitten_on_a_round_square() {
         for size in [16, 32, 64, 256] {
-            let logo = logo(size).to_rgba8().unwrap();
-            // Where in the square of 32 that the SVG is drawn in.
-            let at = |x: f32, y: f32| {
-                let pixel = |v: f32| (v / 32.0 * size as f32) as usize;
-                let p = logo.as_slice()[pixel(y) * size as usize + pixel(x)];
-                (p.r, p.g, p.b, p.a)
-            };
-            assert_eq!(at(0.1, 0.1).3, 0, "outside of the corner");
-            let (r, g, b, a) = at(16.0, 2.0);
+            let logo = logo(size);
+            let at = |x, y| at(&logo, x, y);
+            assert_eq!(at(0.1, 0.1)[3], 0, "outside of the corner");
+            let square = at(16.0, 1.6);
             assert!(
-                a == 255 && b > 240 && r < 160 && g < 170,
-                "the square: {:?}",
-                (r, g, b, a)
+                square[3] == 255 && square[2] > 240 && square[0] < 160,
+                "the square: {square:?}"
             );
-            assert_eq!(at(16.0, 9.5), (255, 255, 255, 255), "the bubble");
-            assert_eq!(at(10.6, 23.0).0, 255, "its tail");
-            assert!(at(12.4, 14.2).0 < 60, "an eye");
-            assert!(at(16.0, 17.9).0 < 140, "the smile");
-            let cheek = at(9.9, 17.6);
-            assert!(cheek.0 == 255 && cheek.1 < 230, "a cheek, pink: {cheek:?}");
+            let stripe = at(2.5, 11.0);
+            assert!(stripe[0] > square[0] + 40, "the trail: {stripe:?}");
+            assert_eq!(at(16.0, 12.0), [255, 253, 250, 255], "the kitten");
+            assert!(at(13.2, 17.4)[0] < 90, "an eye: {:?}", at(13.2, 17.4));
+            let cheek = at(10.4, 20.0);
+            assert!(cheek[0] > 240 && cheek[1] < 235, "pink: {cheek:?}");
+        }
+    }
+
+    #[test]
+    fn beside_the_clock_there_is_only_the_kitten() {
+        for size in [16, 20, 24, 32, 64] {
+            let icon = image(size, crate::logo::draw_kitten(size));
+            let at = |x, y| at(&icon, x, y);
+            // Nothing's around it, not even between its ears.
+            for (x, y) in [
+                (0.5, 0.5),
+                (31.5, 0.5),
+                (31.5, 31.5),
+                (0.5, 31.5),
+                (16.0, 2.0),
+            ] {
+                assert_eq!(at(x, y)[3], 0, "at {x}, {y}, with {size}");
+            }
+            assert_eq!(at(16.0, 12.0), [255, 253, 250, 255]);
+            let ear = at(26.4, 11.0);
+            assert!(ear[2] > 240 && ear[0] < 160, "its other color: {ear:?}");
+            assert!(at(10.2, 17.6)[0] < 90, "an eye");
+        }
+    }
+
+    #[test]
+    fn the_website_has_the_same_logo() {
+        let svg = include_str!("../../website/icon.svg");
+        for shape in crate::logo::SHAPES {
+            let mut path = format!("M{} {}", shape[0].0, shape[0].1);
+            for curve in shape[1..].chunks(3) {
+                let points: Vec<_> = curve.iter().map(|(x, y)| format!("{x} {y}")).collect();
+                path += &format!("C{}", points.join(" "));
+            }
+            assert!(svg.contains(&path), "{path}");
         }
     }
 }

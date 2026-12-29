@@ -456,20 +456,26 @@ pub fn title_bar(window: &AppWindow, look: &Look) {
     }
 }
 
+/// Phones draw what's above a page in its color, and what's behind it shows while it's moved.
+#[cfg(target_arch = "wasm32")]
+pub fn title_bar(_window: &AppWindow, look: &Look) {
+    crate::web::page::set_colors(look.panel, look.base, look.light);
+}
+
 /// Linux draws the bar at the top as its own theme has it, or the window does, as on GNOME: light
 /// or dark, as the theme is, once there's a window. KDE takes the theme's colors, too.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_arch = "wasm32")))]
 pub fn title_bar(window: &AppWindow, look: &Look) {
     bar(window, look.light);
 }
 
 /// The window was made anew (as Wayland does each time it's shown): the same once more.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn title_bar_again(window: &AppWindow) {
     bar(window, window.global::<Theme>().get_light());
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_arch = "wasm32")))]
 fn bar(window: &AppWindow, light: bool) {
     use slint::winit_030::{WinitWindowAccessor, winit::window::Theme as Bar};
     let bar = if light { Bar::Light } else { Bar::Dark };

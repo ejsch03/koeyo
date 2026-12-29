@@ -1,26 +1,25 @@
 //! What goes with messages: files that are sent, opened and saved, the clipboard, GIFs,
 //! replies, reactions; and pictures for the user, the server and its bot.
 
-use super::{APP, App, Attachment, drops::Drag, is_typing};
+use super::{APP, App, Attachment, film, is_typing, outside};
 use crate::{
     AppWindow, Emoji, GifRow, Hub, Pending, Prefs, Talk, Viewer, log, marks,
     media::{self, Key},
     net::Command,
-    pictures,
 };
 use koeyo_common::proto::*;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
-    borrow::Cow,
     cell::RefCell,
-    fs,
-    io::{self, Cursor, Read as _},
-    path::{Path, PathBuf},
     rc::{Rc, Weak},
-    thread,
 };
-use tokio::sync::oneshot;
 use tracing::warn;
+
+pub use super::outside::Unread;
+#[cfg(not(target_arch = "wasm32"))]
+pub use super::outside::open;
+#[cfg(test)]
+pub use super::outside::read;
 
 /// How large GIFs show in the picker.
 const GIF_TILE: (f32, f32) = (137.0, 104.0);
@@ -70,6 +69,7 @@ pub fn wire(window: &AppWindow, app: &Rc<RefCell<App>>) {
     viewer.on_save(move |id| save_file(on.clone(), FileId(id.into())));
     let on = app.clone();
     talk.on_save_file(move |id| save_file(on.clone(), FileId(id.into())));
+    film::wire(window, app);
     let on = app.clone();
     talk.on_attach(move || attach(on.clone()));
     let on = app.clone();
@@ -115,17 +115,9 @@ pub fn choose_picture(app: Rc<RefCell<App>>, whose: Whose) {
         Whose::Server => "Choose the server's picture",
         Whose::Bot => "Choose the bot's picture",
     };
-    let dialog = rfd::FileDialog::new()
-        .set_title(title)
-        .add_filter("Pictures", &["jpg", "jpeg", "png", "webp", "gif"])
-        .set_parent(&window.window().window_handle());
-    let (tell, told) = oneshot::channel();
-    thread::spawn(move || {
-        let chosen = dialog.pick_file().map(|path| pictures::prepare(&path));
-        let _ = tell.send(chosen);
-    });
+    let chosen = outside::choose_picture(&window, title);
     slint::spawn_local(async move {
-        let chosen = told.await.ok().flatten();
+        let chosen = chosen.await;
         let mut app = app.borrow_mut();
         set_busy(&app.window(), false);
         match chosen {
@@ -141,61 +133,11 @@ pub fn choose_picture(app: Rc<RefCell<App>>, whose: Whose) {
 /// Lets the user choose files to send.
 fn attach(app: Rc<RefCell<App>>) {
     let window = app.borrow().window();
-    let dialog = rfd::FileDialog::new()
-        .set_title("Choose files to send")
-        .set_parent(&window.window().window_handle());
-    let (tell, told) = oneshot::channel();
-    thread::spawn(move || {
-        let chosen = dialog.pick_files().unwrap_or_default();
-        let _ = tell.send(read(open(&chosen)));
-    });
-    attach_when_read(app, told);
+    attach_when_read(app, outside::choose_files(&window));
 }
 
 /// Files' names, each with what's in it or why it couldn't be read.
 pub type Read = Vec<(String, Result<Vec<u8>, String>)>;
-
-/// Files that are about to be read: their names, each with where to read it from.
-pub type Unread = Vec<(String, Result<Box<dyn io::Read + Send>, String>)>;
-
-/// Opens files, unless they're too large. What's open can be read even if it's deleted meanwhile,
-/// as programs do with what they unpacked for being dragged somewhere.
-pub fn open(paths: &[PathBuf]) -> Unread {
-    let open = |path: &PathBuf| {
-        let name = path
-            .file_name()
-            .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-        let file = match fs::metadata(path) {
-            Ok(about) if about.is_dir() => Err(format!("{name} is a folder: those aren't sent.")),
-            Ok(about) if about.len() > MAX_FILE => Err(too_large(&name)),
-            Ok(_) => fs::File::open(path)
-                .map(|file| Box::new(file) as _)
-                .map_err(|e| format!("{name} can't be read: {e}.")),
-            Err(e) => Err(format!("{name} can't be read: {e}.")),
-        };
-        (name, file)
-    };
-    let mut files: Unread = paths.iter().take(MAX_FILES).map(open).collect();
-    if paths.len() > MAX_FILES {
-        files.push((String::new(), Err(too_many())));
-    }
-    files
-}
-
-pub fn read(files: Unread) -> Read {
-    let read = |(name, file): (String, Result<Box<dyn io::Read + Send>, String>)| {
-        let content = file.and_then(|file| {
-            let mut content = Vec::new();
-            match file.take(MAX_FILE + 1).read_to_end(&mut content) {
-                Ok(_) if content.len() as u64 > MAX_FILE => Err(too_large(&name)),
-                Ok(_) => Ok(content),
-                Err(e) => Err(format!("{name} can't be read: {e}.")),
-            }
-        });
-        (name, content)
-    };
-    files.into_iter().map(read).collect()
-}
 
 pub fn too_large(name: &str) -> String {
     format!(
@@ -206,6 +148,15 @@ pub fn too_large(name: &str) -> String {
 
 pub fn too_many() -> String {
     format!("A message takes up to {MAX_FILES} files.")
+}
+
+/// What happens to something that's dragged.
+pub enum Drag {
+    /// It's over the window, and there's something in it to send.
+    Over,
+    /// It left the window, or can't be dropped there.
+    Gone,
+    Dropped(Unread),
 }
 
 /// Something is dragged into the window: it goes with the user's message once it's dropped, as long
@@ -228,18 +179,16 @@ pub fn take(drag: Drag) -> bool {
     if let Drag::Dropped(files) = drag
         && is_seen
     {
-        let (tell, told) = oneshot::channel();
-        thread::spawn(move || tell.send(read(files)));
-        attach_when_read(app, told);
+        attach_when_read(app, outside::read_soon(files));
     }
     is_seen
 }
 
-fn attach_when_read(app: Rc<RefCell<App>>, told: oneshot::Receiver<Read>) {
+fn attach_when_read(app: Rc<RefCell<App>>, files: impl Future<Output = Read> + 'static) {
     slint::spawn_local(async move {
-        let Ok(read) = told.await else { return };
+        let files = files.await;
         let mut app = app.borrow_mut();
-        for (name, content) in read {
+        for (name, content) in files {
             match content {
                 Ok(content) => app.attach_file(name, content),
                 Err(why) => app.window().set_notice(why.into()),
@@ -254,45 +203,13 @@ fn paste(app: Rc<RefCell<App>>) -> bool {
     if app.borrow().chat.is_none() {
         return false;
     }
-    let Ok(mut clipboard) = arboard::Clipboard::new() else {
-        return false;
-    };
-    if let Ok(paths) = clipboard.get().file_list()
-        && !paths.is_empty()
-    {
-        let (tell, told) = oneshot::channel();
-        thread::spawn(move || tell.send(read(open(&paths))));
-        attach_when_read(app, told);
-        return true;
+    match outside::pasted() {
+        Some(files) => {
+            attach_when_read(app, files);
+            true
+        }
+        None => false,
     }
-    // Some programs copy text with a picture of it too.
-    if clipboard.get_text().is_ok_and(|text| !text.is_empty()) {
-        return false;
-    }
-    let Ok(image) = clipboard.get_image() else {
-        return false;
-    };
-    let (width, height, bytes) = (image.width as u32, image.height as u32, image.bytes);
-    let (tell, told) = oneshot::channel();
-    let bytes: Vec<u8> = match bytes {
-        Cow::Owned(bytes) => bytes,
-        Cow::Borrowed(bytes) => bytes.to_vec(),
-    };
-    thread::spawn(move || {
-        let png = image::RgbaImage::from_raw(width, height, bytes).and_then(|image| {
-            let mut png = Cursor::new(Vec::new());
-            image.write_to(&mut png, image::ImageFormat::Png).ok()?;
-            Some(png.into_inner())
-        });
-        let read = match png {
-            Some(png) if png.len() as u64 > MAX_FILE => Err(too_large("That picture")),
-            Some(png) => Ok(png),
-            None => Err("That picture can't be sent.".into()),
-        };
-        let _ = tell.send(vec![("screenshot.png".into(), read)]);
-    });
-    attach_when_read(app, told);
-    true
 }
 
 /// Asks where to save a file, then gets it.
@@ -302,16 +219,11 @@ fn save_file(app: Rc<RefCell<App>>, id: FileId) {
         let name = app.file(id).map(|file| file.name.clone());
         (app.window(), name.unwrap_or_else(|| "file".into()))
     };
-    let dialog = rfd::FileDialog::new()
-        .set_title("Save the file")
-        .set_file_name(&name)
-        .set_parent(&window.window().window_handle());
-    let (tell, told) = oneshot::channel();
-    thread::spawn(move || tell.send(dialog.save_file()));
+    let place = outside::choose_place(&window, name);
     slint::spawn_local(async move {
-        let Ok(Some(path)) = told.await else { return };
+        let Some(place) = place.await else { return };
         let mut app = app.borrow_mut();
-        app.saving.insert(id, path);
+        app.saving.insert(id, place);
         app.command(Command::Fetch(Fetch::File(id)));
     })
     .expect("this is the window's thread");
@@ -340,25 +252,6 @@ fn picture_extension(content: &[u8]) -> Option<&'static str> {
         ] => Some("webp"),
         _ => None,
     }
-}
-
-/// Opens a picture with whatever shows pictures.
-fn open_picture(id: FileId, content: &[u8]) -> Result<(), String> {
-    let extension =
-        picture_extension(content).ok_or("Only pictures open here: save it instead.")?;
-    let folder = std::env::temp_dir().join("koeyo");
-    let path = folder.join(format!("{}.{extension}", id.0));
-    let written = fs::create_dir_all(&folder).and_then(|()| fs::write(&path, content));
-    written.map_err(|e| format!("The picture can't be opened: {e}."))?;
-    open_path(&path).map_err(|e| format!("The picture can't be opened: {e}."))
-}
-
-fn open_path(path: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    let mut command = std::process::Command::new("explorer");
-    #[cfg(not(windows))]
-    let mut command = std::process::Command::new("xdg-open");
-    command.arg(path).spawn().map(|_| ())
 }
 
 impl App {
@@ -469,7 +362,7 @@ impl App {
         };
         chat.reply = Some(message);
         window.global::<Talk>().set_replying(author.into());
-        window.invoke_focus_text();
+        window.invoke_start_typing();
     }
 
     fn cancel_reply(&mut self) {
@@ -537,20 +430,23 @@ impl App {
 
     /// Puts a text where Ctrl+V finds it.
     fn put(&self, text: String) {
-        let copied = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
-        match copied {
+        match outside::copy(text) {
             Ok(()) => self.toast("Copied."),
-            Err(e) => warn!("can't copy: {e}"),
+            Err(e) => warn!("can't copy: {e:#}"),
         }
     }
 
-    /// A picture shows large, in the middle of the window; other files open as they did.
+    /// A picture shows large, in the middle of the window, and a video plays there; other files open
+    /// as they did.
     fn view_file(&mut self, id: FileId) {
-        let Some((w, h, name)) = self
-            .file(id)
-            .and_then(|file| Some((file.image?.0, file.image?.1, file.name.clone())))
-        else {
-            return self.open_file(id);
+        let Some((image, name)) = self.file(id).map(|file| (file.image, file.name.clone())) else {
+            return;
+        };
+        let Some((w, h)) = image else {
+            if !self.show_film(id, &name) {
+                self.open_file(id);
+            }
+            return;
         };
         let window = self.window();
         let scale = window.window().scale_factor();
@@ -565,6 +461,7 @@ impl App {
         );
         let large = self.media.large(id, physical((large_w, large_h)));
         let viewer = window.global::<Viewer>();
+        viewer.set_film(false);
         viewer.set_file(id.0 as i32);
         viewer.set_name(name.into());
         viewer.set_small(small as i32);
@@ -584,25 +481,28 @@ impl App {
     /// A file or a GIF came, if there is one.
     pub(super) fn fetched(&mut self, fetch: Fetch, content: Option<Vec<u8>>) {
         if let Fetch::File(id) = fetch {
+            self.film_came(id, content.as_deref());
             if self.opening.remove(&id) {
                 let opened = match &content {
-                    Some(content) => open_picture(id, content),
+                    Some(content) => picture_extension(content)
+                        .or_else(|| film::extension(content))
+                        .ok_or_else(|| {
+                            "Only pictures and videos open here: save it instead.".to_owned()
+                        })
+                        .and_then(|kind| outside::open_file(id, kind, content)),
                     None => Err("That file is gone.".into()),
                 };
                 if let Err(why) = opened {
                     self.window().set_notice(why.into());
                 }
             }
-            if let Some(path) = self.saving.remove(&id) {
+            if let Some(place) = self.saving.remove(&id) {
                 let saved = match &content {
-                    Some(content) => fs::write(&path, content).map_err(|e| e.to_string()),
+                    Some(content) => place.save(content),
                     None => Err("it's gone".into()),
                 };
                 match saved {
-                    Ok(()) => {
-                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                        self.toast(&format!("Saved {}.", name.unwrap_or_default()));
-                    }
+                    Ok(()) => self.toast(&format!("Saved {}.", place.name())),
                     Err(why) => {
                         self.window()
                             .set_notice(format!("The file wasn't saved: {why}.").into());

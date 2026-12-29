@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>koeyo: voice, text and screen sharing</title>
-<meta name="description" content="A small, fast app for Windows and Linux to talk, write and share your screen with friends.">
+<meta name="description" content="A small, fast app for Windows, Linux and browsers to talk, write and share your screen with friends.">
 <meta name="theme-color" content="#15161c">
 <meta property="og:type" content="website">
 <meta property="og:title" content="koeyo">
@@ -28,14 +28,16 @@
 <main>
   <section class="wrap hero">
     <h1>Talk, write and share your screen with friends</h1>
-    <p>koeyo is a small, fast app for Windows and Linux with voice channels, text channels and smooth screen sharing. People run servers of their own, so to join one, you need an invitation from whoever runs it.</p>
+    <p>koeyo is a small, fast app for Windows, Linux and browsers with voice channels, text channels and smooth screen sharing. People run servers of their own, so to join one, you need an invitation from whoever runs it.</p>
     <div class="get">
       <a class="download" href="{{WINDOWS}}">Download for Windows</a>
       <a class="download other" href="{{FLATPAK}}">Linux (Flatpak)</a>
       <a class="download other" href="{{APPIMAGE}}">Linux (AppImage)</a>
+      <a class="download other web" href="/app/">Open in your browser</a>
     </div>
     <p class="note">Windows: version {{WINDOWS_VERSION}}, {{WINDOWS_DATE}}. {{WINDOWS_MB}} MB, for Windows 10 or 11 (64-bit).</p>
     <p class="note">Linux: version {{APPIMAGE_VERSION}}, {{APPIMAGE_DATE}}. {{FLATPAK_MB}} MB as a Flatpak, {{APPIMAGE_MB}} MB as an AppImage, for 64-bit PCs. Sharing and watching screens takes a graphics card of AMD's or Intel's there.</p>
+    <p class="note">In a browser, there's nothing to install, on phones and tablets either. It takes a current one, such as Chrome or Edge, and a server that lets browsers in.</p>
   </section>
 
   <section class="wrap">
@@ -68,6 +70,7 @@
         <p>Or have <a href="{{APPIMAGE}}">koeyo-x86_64.AppImage</a> be a program, and start it. It updates itself when you say so.</p>
         <pre class="example"><code>chmod +x koeyo-x86_64.AppImage
 ./koeyo-x86_64.AppImage</code></pre>
+        <p id="browser">Or <a href="/app/">open koeyo in your browser</a>. On a phone, add it to your home screen from the browser's menu to have it like an app.</p>
       </li>
       <li>
         <h3>Make an account</h3>
@@ -77,7 +80,7 @@
       </li>
       <li>
         <h3>Compare the fingerprint</h3>
-        <p>The first time, koeyo shows the server's fingerprint before it sends your password. Ask whoever runs the server what it should be: if yours shows another, you aren't connected to their server.</p>
+        <p>The first time, koeyo shows the server's fingerprint before it sends your password. Ask whoever runs the server what it should be: if yours shows another, you aren't connected to their server. (In a browser, there's nothing to compare: the server proves who it is like a website does.)</p>
       </li>
     </ol>
     <p class="own">To run a server of your own, see <a href="https://github.com/ejsch03/koeyo#running-it">how it's done</a>.</p>

@@ -8,13 +8,12 @@
 use bytes::Bytes;
 use koeyo_common::{
     datagram::{self, Kind},
-    net,
+    net::{self, Connection},
     proto::{SessionId, TIGHT},
     video::{
         ALL, Credit, Gap, Header, LossEstimate, Missing, Recent, Report, is_newer, nearest_picture,
     },
 };
-use quinn::Connection;
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -53,8 +52,7 @@ pub trait Line {
 
 impl Line for Connection {
     fn send(&self, datagram: Bytes) {
-        // If it doesn't work, the connection is about to end.
-        let _ = self.send_datagram(datagram);
+        self.send_datagram(datagram);
     }
 
     fn rtt(&self) -> Duration {
@@ -66,7 +64,7 @@ impl Line for Connection {
     }
 
     fn room(&self) -> usize {
-        self.max_datagram_size().unwrap_or_default()
+        Self::room(self)
     }
 }
 

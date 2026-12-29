@@ -1,6 +1,7 @@
 // Messages, and what's typed.
 
-import { Theme, Avatar, BotBadge, Icon, Icons, LinkButton, MenuGap, MenuLine, Picture, Sheet, Tip, Tips } from "parts.slint";
+import { Clock, Shape, Theme, Avatar, BotBadge, Icon, IconToggle, Icons, LinkButton, MenuGap, MenuLine, Picture, SeekBar, Sheet, SmallButton, Tip, Tips } from "parts.slint";
+import { Slider } from "std-widgets.slint";
 import { CrowdRow } from "crowd.slint";
 import { Prefs } from "settings.slint";
 
@@ -8,6 +9,8 @@ export struct FileRow {
     id: int,
     name: string,
     size: string,
+    // It's a video, which plays.
+    film: bool,
     // Pictures show: where among Talk.images, once it's loaded (-1 until then), and how big.
     image: bool,
     slot: int,
@@ -259,6 +262,36 @@ export global Viewer {
     in property <length> height;
     callback save(int);
     callback open-outside(int);
+    // It's a video: whether it's still fetched, what's wrong with it, and how it goes (in
+    // seconds). Its length is 0 while that isn't known.
+    in property <bool> film;
+    in property <bool> busy;
+    in property <string> note;
+    in property <bool> plays;
+    in property <float> at;
+    in property <float> length;
+    // How loud it is, from 0 to 1.
+    in property <float> level: 1;
+    // The picture that's to be seen, where the window draws that itself.
+    in property <image> frame;
+    // It takes the whole screen.
+    in property <bool> whole;
+    callback toggle();
+    callback seek(float);
+    callback set-level(float);
+    callback toggle-whole();
+    // Where in the window it is now: its left, its top, and its size.
+    callback placed(length, length, length, length);
+    callback closed();
+    private property <float> before: 1;
+    public function toggle-sound() {
+        if (level > 0) {
+            before = level;
+            set-level(0);
+        } else {
+            set-level(before);
+        }
+    }
 }
 
 // The emoji that are offered first.
@@ -415,6 +448,11 @@ component FileItem inherits Rectangle {
         clicked => { root.open(); }
         Moving { slot: root.file.slot; above: root.above; below: root.below; pointed: opens.has-hover; }
     }
+    if root.file.film: plays := Tip {
+        tip: "Play " + root.file.name;
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
     if !root.file.image: HorizontalLayout {
         padding: 10px;
         padding-left: 12px;
@@ -426,7 +464,8 @@ component FileItem inherits Rectangle {
                 height: 36px;
                 border-radius: 4px;
                 background: Theme.accent.with-alpha(18%);
-                Text { text: "📄"; font-size: 16px; }
+                if !root.file.film: Text { text: "📄"; font-size: 16px; }
+                if root.file.film: Icon { icon: Icons.play; tint: Theme.accent; filled: true; }
             }
         }
         VerticalLayout {
@@ -580,8 +619,8 @@ component Highlight inherits StyledText {
     in property <Span> at;
     function select() { self.set-selection-offsets(self.at.from, self.at.to); }
 
-    default-color: transparent;
-    link-color: transparent;
+    default-color: Shape.unseen;
+    link-color: Shape.unseen;
     selection-background-color: Theme.accent.with-alpha(Theme.light ? 16% : 22%);
     selection-foreground-color: transparent;
     accessible-role: none;
@@ -624,7 +663,7 @@ component CodeBox inherits Rectangle {
         }
     }
     Rectangle {
-        visible: touch.has-hover || copy.hovered;
+        visible: touch.has-hover || copy.hovered || Shape.touch;
         x: parent.width - self.width - 5px;
         y: 5px;
         width: 28px;
@@ -874,12 +913,21 @@ component MessageMenu inherits PopupWindow {
             MenuLine {
                 text: "Reply";
                 icon: Icons.reply;
-                clicked => { Talk.reply(root.message.id); root.close(); }
+                // (Closed first: that gives the keyboard back to what had it, and this is to have it.)
+                clicked => {
+                    let id = root.message.id;
+                    root.close();
+                    Talk.reply(id);
+                }
             }
             if root.message.can-edit: MenuLine {
                 text: "Edit message";
                 icon: Icons.pencil;
-                clicked => { Talk.edit(root.message.id); root.close(); }
+                clicked => {
+                    let id = root.message.id;
+                    root.close();
+                    Talk.edit(id);
+                }
             }
             if root.message.has-text || root.message.card: MenuLine {
                 text: "Copy text";
@@ -909,12 +957,12 @@ export component MessageItem inherits Rectangle {
     in property <length> footroom;
     callback link-clicked(string);
 
-    // The pointer is on it or on its toolbar, or a menu of it is open.
-    private property <bool> pointed: touch.has-hover || tools-touch.has-hover || menu-open || emojis-open;
+    // The pointer is on it or on its toolbar, or a menu of it is open. (A finger on it scrolls.)
+    private property <bool> pointed: (!Shape.touch && (touch.has-hover || tools-touch.has-hover)) || menu-open || emojis-open;
     private property <bool> holds: Toolbar.held && Toolbar.holder == root.message.id;
     private property <bool> hovered: root.holds || (root.pointed && !Toolbar.held);
-    private property <bool> menu-open;
-    private property <bool> emojis-open;
+    private property <bool> menu-open: menu.is-open;
+    private property <bool> emojis-open: emojis.is-open;
     // Whether who wrote it shows.
     private property <bool> headed: root.message.first || root.message.reply || root.message.asked != "";
 
@@ -926,7 +974,6 @@ export component MessageItem inherits Rectangle {
         if (touch.has-hover) {
             root.menu-x = touch.mouse-x;
             root.menu-y = touch.absolute-position.y - root.absolute-position.y + touch.mouse-y;
-            root.menu-open = true;
             menu.show();
         }
     }
@@ -991,7 +1038,6 @@ export component MessageItem inherits Rectangle {
     function pick-emoji(x: length, top: length, bottom: length) {
         root.emojis-x = x;
         root.emojis-y = root.absolute-position.y + top - Emoji.grid-height - 4px >= 0 ? top - Emoji.grid-height - 4px : bottom + 4px;
-        root.emojis-open = true;
         emojis.show();
     }
 
@@ -1029,9 +1075,9 @@ export component MessageItem inherits Rectangle {
                         command: root.message.asked-command;
                     }
                     HorizontalLayout {
-                        padding-left: 20px;
-                        padding-right: 28px;
-                        spacing: 14px;
+                        padding-left: Shape.slim ? 12px : 20px;
+                        padding-right: Shape.slim ? 12px : 28px;
+                        spacing: Shape.slim ? 12px : 14px;
                         VerticalLayout {
                             width: 38px;
                             alignment: start;
@@ -1137,7 +1183,7 @@ export component MessageItem inherits Rectangle {
                                     reaction: reaction;
                                     toggled => { Talk.react(root.message.id, reaction.emoji); }
                                 }
-                                if root.hovered: AddReaction {
+                                if root.hovered || Shape.touch: AddReaction {
                                     clicked => {
                                         root.pick-emoji(
                                             self.absolute-position.x - root.absolute-position.x,
@@ -1152,7 +1198,8 @@ export component MessageItem inherits Rectangle {
             }
             // What can be done with it, while it's hovered.
             Rectangle {
-                visible: root.hovered;
+                // (A finger that stays on a message opens its menu, with the same.)
+                visible: root.hovered && !Shape.touch;
                 x: parent.width - self.width - 20px;
                 y: -14px;
                 width: tools.preferred-width + 8px;
@@ -1208,7 +1255,6 @@ export component MessageItem inherits Rectangle {
         x: root.menu-x;
         y: root.menu-y;
         message: root.message;
-        changed visible => { if (!self.visible) { root.menu-open = false; } }
         more-emoji => {
             root.pick-emoji(root.menu-x, root.menu-y, root.menu-y);
         }
@@ -1220,7 +1266,6 @@ export component MessageItem inherits Rectangle {
         width: Emoji.grid-width;
         height: Emoji.grid-height;
         close-policy: close-on-click-outside;
-        changed visible => { if (!self.visible) { root.emojis-open = false; } }
         EmojiGrid {
             picked(emoji) => {
                 Talk.react(root.message.id, emoji);
@@ -1245,11 +1290,12 @@ component GifPicker inherits Rectangle {
     drop-shadow-color: Theme.shadow;
     clip: true;
 
-    public function focus-search() { search.focus(); }
+    // (On a phone, its keyboard would take the room that they need.)
+    public function focus-search() { if (!Shape.touch) { search.focus(); } }
     // What's popular shows until something is looked for.
     init => {
         Talk.find-gifs("");
-        search.focus();
+        self.focus-search();
     }
 
     VerticalLayout {
@@ -1278,8 +1324,15 @@ component GifPicker inherits Rectangle {
                 color: Theme.text;
                 font-size: 14px;
                 accessible-label: "Search KLIPY";
-                edited => { searching.restart(); }
-                accepted => { Talk.find-gifs(self.text); }
+                // (Restarting is only for a timer that runs.)
+                edited => {
+                    searching.running = true;
+                    searching.restart();
+                }
+                accepted => {
+                    searching.running = false;
+                    Talk.find-gifs(self.text);
+                }
             }
             searching := Timer {
                 interval: 350ms;
@@ -1404,6 +1457,9 @@ export component Composer inherits Rectangle {
         input.set-selection-offsets(1000000, 1000000);
         input.focus();
     }
+    function send() {
+        if (root.post(input.text)) { input.text = ""; }
+    }
     function take(index: int) {
         input.text = root.complete(index);
         // (Commands are ASCII, so that many bytes as well.)
@@ -1418,11 +1474,11 @@ export component Composer inherits Rectangle {
     }
 
     if root.suggestions.length > 0 && input.has-focus: Suggestions {
-        title: "Commands · Tab picks the first";
+        title: Shape.touch ? "Commands" : "Commands · Tab picks the first";
         for command[i] in root.suggestions: Rectangle {
             height: 32px;
             border-radius: 7px;
-            background: pick.has-hover || i == 0 ? Theme.raised : transparent;
+            background: pick.has-hover || (i == 0 && !Shape.touch) ? Theme.raised : transparent;
             pick := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.take(i); }
@@ -1453,7 +1509,7 @@ export component Composer inherits Rectangle {
     if Talk.people.length > 0 && input.has-focus: Suggestions {
         x: 0px;
         width: min(parent.width, 340px);
-        title: "People · Enter picks, ↑ and ↓ choose";
+        title: Shape.touch ? "People" : "People · Enter picks, ↑ and ↓ choose";
         for person[i] in Talk.people: Rectangle {
             height: 36px;
             border-radius: 7px;
@@ -1531,7 +1587,7 @@ export component Composer inherits Rectangle {
                         vertical-alignment: center;
                     }
                     Text {
-                        text: Talk.editing ? " ·  Enter saves, Esc cancels" : Talk.replying;
+                        text: !Talk.editing ? Talk.replying : Shape.touch ? "" : " ·  Enter saves, Esc cancels";
                         color: Talk.editing ? Theme.faint : Theme.text;
                         font-size: 13px;
                         font-weight: Talk.editing ? 400 : 600;
@@ -1650,7 +1706,7 @@ export component Composer inherits Rectangle {
                         single-line: false;
                         wrap: word-wrap;
                         enabled: false;
-                        color: transparent;
+                        color: Shape.unseen;
                         font-size: 15px;
                         selection-background-color: Theme.accent.with-alpha(Theme.light ? 16% : 22%);
                         selection-foreground-color: transparent;
@@ -1710,11 +1766,10 @@ export component Composer inherits Rectangle {
                                 Talk.edit-last();
                                 return accept;
                             }
-                            // Shift+Enter starts a new line; in code, Enter does as well.
-                            if (event.text == Key.Return && !event.modifiers.shift && !Talk.in-code(self.text, self.cursor-position-byte-offset)) {
-                                if (root.post(self.text)) {
-                                    self.text = "";
-                                }
+                            // Shift+Enter starts a new line; in code, Enter does as well. (And on
+                            // a phone, which has no Shift+Enter, but a button to send it.)
+                            if (event.text == Key.Return && !event.modifiers.shift && !Shape.touch && !Talk.in-code(self.text, self.cursor-position-byte-offset)) {
+                                root.send();
                                 return accept;
                             }
                             reject
@@ -1743,10 +1798,7 @@ export component Composer inherits Rectangle {
                         gif := Tip {
                             tip: "Send a GIF";
                             mouse-cursor: pointer;
-                            clicked => {
-                                Talk.gifs-shown = !Talk.gifs-shown;
-                                if (Talk.gifs-shown && Talk.gifs.length == 0) { Talk.find-gifs(""); }
-                            }
+                            clicked => { Talk.gifs-shown = !Talk.gifs-shown; }
                         }
                         Rectangle {
                             width: 30px;
@@ -1763,78 +1815,250 @@ export component Composer inherits Rectangle {
                         }
                     }
                 }
+                if Shape.touch: VerticalLayout {
+                    alignment: start;
+                    padding-top: 5px;
+                    Rectangle {
+                        private property <bool> ready: input.text != "" || Talk.pending.length > 0;
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 18px;
+                        background: self.ready ? Theme.accent : transparent;
+                        animate background { duration: Theme.fade; }
+                        accessible-role: button;
+                        accessible-label: "Send";
+                        accessible-action-default => { root.send(); }
+                        TouchArea { clicked => { root.send(); } }
+                        Icon { icon: Icons.send; tint: parent.ready ? Theme.on-accent : Theme.faint; }
+                    }
+                }
             }
         }
     }
 }
 
-// The picture that was clicked, over all else: until it's clicked beside, or Esc is pressed.
+// What can be done with the video that plays.
+component FilmBar inherits Rectangle {
+    in property <bool> whole;
+
+    height: root.whole ? 52px : 46px;
+    border-radius: root.whole ? 0px : 10px;
+    background: Theme.panel;
+    // (A click beside its buttons isn't beside the video.)
+    TouchArea { }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            SmallButton {
+                width: 34px;
+                height: 34px;
+                icon: Viewer.plays ? Icons.pause : Icons.play;
+                filled: !Viewer.plays;
+                tip: Viewer.plays ? "Pause (space)" : "Play (space)";
+                enabled: !Viewer.busy;
+                clicked => { Viewer.toggle(); }
+            }
+        }
+        Text {
+            text: Clock.of(Viewer.at) + (Viewer.length > 0 ? " / " + Clock.of(Viewer.length) : "");
+            color: Theme.dim;
+            font-size: 12px;
+            vertical-alignment: center;
+            // (What's beside it stays where it is as the time goes on.)
+            min-width: 74px;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            SeekBar {
+                height: Shape.touch ? 34px : 18px;
+                at: Viewer.at / max(Viewer.length, 0.001);
+                length-s: Viewer.length;
+                enabled: Viewer.length > 0;
+                seek(to) => { Viewer.seek(to * Viewer.length); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconToggle {
+                icon: Icons.speaker;
+                label: self.off ? "Hear it again (M)" : "Don't hear it (M)";
+                off: Viewer.level == 0;
+                clicked => { Viewer.toggle-sound(); }
+            }
+        }
+        if root.width > 430px: VerticalLayout {
+            alignment: center;
+            width: 80px;
+            Slider {
+                minimum: 0;
+                maximum: 1;
+                value: Viewer.level;
+                accessible-label: "How loud it is";
+                changed(value) => { Viewer.set-level(value); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            SmallButton {
+                width: 34px;
+                height: 34px;
+                icon: root.whole ? Icons.small : Icons.full;
+                tip: root.whole ? "Leave the full screen (F)" : "Full screen (F)";
+                clicked => { Viewer.toggle-whole(); }
+            }
+        }
+    }
+}
+
+// The picture or the video that was clicked, over all else: until it's clicked beside, or Esc is
+// pressed.
 export component PictureViewer inherits Rectangle {
+    // What's said for a moment. (The rest of the window is covered.)
+    in property <string> toast;
     // (For the text to have the focus again.)
     callback closed;
     private property <bool> shown: Viewer.shown;
-    // Smaller if the window is.
-    private property <float> fit: min(1, (root.width - 48px) / max(Viewer.width, 1px), (root.height - 110px) / max(Viewer.height, 1px));
+    private property <bool> film: Viewer.film;
+    private property <bool> whole: Viewer.film && Viewer.whole;
+    // The room there is for it. What's below takes some, and so may the screen's corners.
+    private property <length> room-x: root.width - (root.whole ? 0px : Shape.slim && root.film ? 0px : 48px) - Shape.left - Shape.right;
+    private property <length> room-y: root.height - (root.whole ? 52px : root.film ? 150px : 110px) - Shape.top - Shape.bottom;
+    // Smaller if the window is. Small videos are larger than they are.
+    private property <float> fit: min(root.whole ? 1000 : root.film ? 2 : 1, root.room-x / max(Viewer.width, 1px), root.room-y / max(Viewer.height, 1px));
 
     visible: self.opacity > 0;
     opacity: Viewer.shown ? 1 : 0;
     animate opacity { duration: 120ms; }
-    background: #000000c8;
-    changed shown => { if (self.shown) { keys.focus(); } }
+    background: root.whole ? #000000 : #000000c8;
+    changed shown => {
+        if (self.shown) {
+            keys.focus();
+            root.tell-place();
+        } else {
+            Viewer.closed();
+        }
+    }
     function close() {
         Viewer.shown = false;
         root.closed();
     }
+    // (All of that at once, as there's only one thing to hear of.)
+    property <length> place: box.absolute-position.x + box.absolute-position.y * 3 + box.width * 7 + box.height * 11;
+    changed place => { root.tell-place(); }
+    function tell-place() {
+        if (Viewer.film && Viewer.shown) {
+            Viewer.placed(box.absolute-position.x, box.absolute-position.y, box.width, box.height);
+        }
+    }
 
     TouchArea { clicked => { root.close(); } }
     keys := FocusScope {
+        // (A click beside the picture closes it, also if something else had the focus.)
+        focus-on-click: false;
         key-pressed(event) => {
             if (event.text == Key.Escape) {
-                root.close();
+                if (root.whole) {
+                    Viewer.toggle-whole();
+                } else {
+                    root.close();
+                }
                 return accept;
+            }
+            if (Viewer.film) {
+                if (event.text == Key.Space) {
+                    Viewer.toggle();
+                    return accept;
+                }
+                if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                    Viewer.seek(Viewer.at + (event.text == Key.LeftArrow ? -5 : 5));
+                    return accept;
+                }
+                if (event.text == "f") {
+                    Viewer.toggle-whole();
+                    return accept;
+                }
+                if (event.text == "m") {
+                    Viewer.toggle-sound();
+                    return accept;
+                }
             }
             reject
         }
     }
     // (Placed, so that what's in it doesn't size the viewer.)
     VerticalLayout {
-        x: 0px;
-        y: 0px;
-        width: root.width;
-        height: root.height;
+        x: Shape.left;
+        y: Shape.top;
+        width: root.width - Shape.left - Shape.right;
+        height: root.height - Shape.top - Shape.bottom;
         alignment: center;
-        spacing: 10px;
+        spacing: root.whole ? 0px : 10px;
         HorizontalLayout {
             alignment: center;
-            Rectangle {
+            box := Rectangle {
                 width: Viewer.width * root.fit;
                 height: Viewer.height * root.fit;
-                border-radius: 6px;
+                border-radius: root.film ? 0px : 6px;
                 clip: true;
-                background: Theme.raised;
-                drop-shadow-blur: 24px;
+                background: root.film ? #000000 : Theme.raised;
+                drop-shadow-blur: root.whole ? 0px : 24px;
                 drop-shadow-color: #00000080;
-                if root.visible: Picture {
+                if root.visible && !root.film: Picture {
                     source: Talk.images[Viewer.large].width > 0 ? Talk.images[Viewer.large] : Talk.images[Viewer.small];
                     whole: true;
                     name: Viewer.name;
                 }
+                if root.visible && root.film: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Viewer.frame;
+                    image-fit: fill;
+                }
+                if root.film && (Viewer.busy || Viewer.note != ""): Text {
+                    width: parent.width - 32px;
+                    text: Viewer.busy ? "Loading " + Viewer.name + "…" : Viewer.note;
+                    color: #ffffffb0;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
                 // (A click on it isn't beside it.)
-                TouchArea { }
+                TouchArea {
+                    clicked => { if (root.film) { Viewer.toggle(); } }
+                    double-clicked => { if (root.film) { Viewer.toggle-whole(); } }
+                }
             }
         }
-        HorizontalLayout {
+        if root.film: HorizontalLayout {
+            alignment: center;
+            FilmBar {
+                width: root.whole ? root.width - Shape.left - Shape.right : min(max(box.width, 440px), root.width - Shape.left - Shape.right);
+                whole: root.whole;
+            }
+        }
+        if !root.whole: HorizontalLayout {
             alignment: center;
             spacing: 18px;
             LinkButton {
-                text: "Open original";
-                tip: "In the system's picture viewer";
+                text: root.film ? "Open elsewhere" : "Open original";
+                tip: Shape.page ? "In another tab" : root.film ? "In the system's video player" : "In the system's picture viewer";
                 clicked => { Viewer.open-outside(Viewer.file); }
             }
             LinkButton {
                 text: "Save";
                 tip: "Save " + Viewer.name;
                 clicked => { Viewer.save(Viewer.file); }
+            }
+            if root.toast != "": Text {
+                text: root.toast;
+                color: #ffffffb0;
+                font-size: 13px;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
     }

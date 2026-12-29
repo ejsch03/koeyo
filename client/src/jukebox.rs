@@ -5,13 +5,12 @@ use crate::{
     TuneRow, Tunes,
     pictures::{COVER, Pictures},
 };
-use koeyo_common::proto::{ChannelId, Music, MusicKind, Queue, ToServer, UserId};
-use slint::{Model, ModelRc, VecModel};
-use std::{
-    collections::HashMap,
-    rc::Rc,
+use koeyo_common::{
+    proto::{ChannelId, Music, MusicKind, Queue, ToServer, UserId},
     time::{Duration, Instant},
 };
+use slint::{Model, ModelRc, VecModel};
+use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Page {

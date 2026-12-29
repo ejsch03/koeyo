@@ -144,12 +144,39 @@ pub(crate) struct Music {
     spotify: Option<Spotify>,
     covers: Arc<Covers>,
     /// What everyone was told it plays.
-    queue: Arc<Mutex<Queue>>,
+    queue: Arc<Mutex<Told>>,
     /// Where it's shown what to play.
     channel: ChannelId,
 }
 
 type Me = Arc<Mutex<User>>;
+
+/// What everyone was told of the queue, and when: they go on counting by themselves.
+struct Told {
+    queue: Queue,
+    at: Instant,
+}
+
+impl Told {
+    fn new(queue: Queue) -> Self {
+        let at = Instant::now();
+        Self { queue, at }
+    }
+
+    /// What to tell those who come later: it's played further by then.
+    fn now(&self) -> Queue {
+        let mut queue = self.queue.clone();
+        if let (Some(playing), false, false) = (&queue.playing, queue.paused, queue.loading) {
+            let played = queue.played_ms + self.at.elapsed().as_millis() as u64;
+            // (Not all files say how long they are.)
+            queue.played_ms = match playing.length_ms {
+                0 => played,
+                length => played.min(length),
+            };
+        }
+        queue
+    }
+}
 
 struct Order {
     /// Who told it, and where.
@@ -190,7 +217,7 @@ impl Music {
             ..
         } = bot;
         let me = Arc::new(Mutex::new(me));
-        let queue = Arc::new(Mutex::new(Queue::default()));
+        let queue = Arc::new(Mutex::new(Told::new(Queue::default())));
         let (orders, inbox) = mpsc::unbounded_channel();
         let (looks, finder) = mpsc::unbounded_channel::<Order>();
         let (found_tx, found) = mpsc::unbounded_channel();
@@ -279,7 +306,7 @@ impl Music {
 
     /// What it plays.
     pub fn queue(&self) -> Queue {
-        self.queue.lock().unwrap().clone()
+        self.queue.lock().unwrap().now()
     }
 
     /// Looks for music.
@@ -433,7 +460,7 @@ struct Bot {
     known: HashMap<String, Option<PictureId>>,
     covered: UnboundedSender<(String, Option<PictureId>)>,
     /// What everyone was told of the queue.
-    queue: Arc<Mutex<Queue>>,
+    queue: Arc<Mutex<Told>>,
     pictures: Option<Pictures>,
 }
 
@@ -989,23 +1016,23 @@ impl Bot {
             next: listed.take(LISTED).collect(),
             more: deck.map_or(0, |deck| deck.queue().count().saturating_sub(LISTED + 1)),
         };
-        let mut queue = self.queue.lock().unwrap();
+        let mut told = self.queue.lock().unwrap();
         // (How far it played changes all the time: clients go on counting. Not while it loads,
         // though: then it changes only as it's moved about in.)
         let played_ms = if now.loading {
             now.played_ms
         } else {
-            queue.played_ms
+            told.queue.played_ms
         };
         let same = Queue {
             played_ms,
             ..now.clone()
-        } == *queue;
+        } == told.queue;
         if same {
             return;
         }
-        *queue = now.clone();
-        drop(queue);
+        *told = Told::new(now.clone());
+        drop(told);
         if let Some(shared) = self.shared.upgrade() {
             shared.tell_everyone(&ToClient::Queue(now));
         }
@@ -1165,6 +1192,38 @@ fn plain(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_comes_later_hears_how_far_it_is_by_then() {
+        let song = proto::Music {
+            uri: "x".into(),
+            kind: MusicKind::Song,
+            title: "x".into(),
+            about: String::new(),
+            length_ms: 9000,
+            picture: None,
+        };
+        let queue = Queue {
+            playing: Some(song),
+            played_ms: 1000,
+            ..Queue::default()
+        };
+        let later = |queue: Queue, seconds| {
+            let at = Instant::now().checked_sub(Duration::from_secs(seconds));
+            let told = Told {
+                queue,
+                at: at.expect("the computer runs for longer than that"),
+            };
+            told.now().played_ms
+        };
+        assert!((4000..5000).contains(&later(queue.clone(), 3)));
+        assert_eq!(later(queue.clone(), 30), 9000);
+        let paused = Queue {
+            paused: true,
+            ..queue
+        };
+        assert_eq!(later(paused, 3), 1000);
+    }
 
     #[test]
     fn songs_are_named_as_they_are() {

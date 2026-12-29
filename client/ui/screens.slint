@@ -1,7 +1,7 @@
 // Sharing the screen, and watching what others share.
 
 import { CheckBox, Slider } from "std-widgets.slint";
-import { Theme, Icon, IconButton, IconToggle, Icons, LinkButton, Picture, PrimaryButton, Segments, Tip } from "parts.slint";
+import { Shape, Theme, Icon, IconButton, IconToggle, Icons, LinkButton, Picture, PrimaryButton, Segments, SmallButton, Tip } from "parts.slint";
 
 // Something to share.
 export struct SourceRow {
@@ -126,8 +126,6 @@ export component Picker inherits Rectangle {
     background: black.with-alpha(55%);
     public function take-focus() { keys.focus(); }
 
-    // What's behind it isn't to be clicked.
-    TouchArea { clicked => { root.close(); } }
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
@@ -140,9 +138,12 @@ export component Picker inherits Rectangle {
             }
             reject
         }
+        // What's behind it isn't to be clicked.
+        TouchArea { clicked => { root.close(); } }
         Rectangle {
             width: min(780px, parent.width - 48px);
-            height: min(620px, parent.height - 48px);
+            // (A browser has a list of its own.)
+            height: min(Shape.page ? 380px : 620px, parent.height - 48px);
             border-radius: 14px;
             border-width: 1px;
             border-color: Theme.line;
@@ -246,6 +247,11 @@ export component Picker inherits Rectangle {
     }
 }
 
+component RateChoice inherits Segments {
+    label: "Pictures per second at most";
+    choices: ["All fps", "240", "144", "120", "60", "30", "15"];
+}
+
 component BitrateChoice inherits Segments {
     label: "Mbps at most";
     choices: ["All Mbps", "20", "10", "5"];
@@ -274,14 +280,16 @@ export component StreamView inherits Rectangle {
     callback set-fps(int);
     callback set-bitrate(int);
     callback toggle-full;
+    // On a phone: the channels.
+    callback open-menu;
 
     private property <bool> options;
     // In full screen, the bar shows while the mouse moves.
     private property <bool> awake: true;
     private property <bool> bar-shown: !full || awake || options;
     private property <float> before-mute: 1;
-    // Not all choices fit beside each other.
-    private property <bool> narrow: root.width < 760px;
+    // In so many rows, all choices fit beside each other.
+    private property <int> rows: root.width >= 740px ? 1 : root.width >= 500px ? 2 : 3;
     private property <bool> lent: Lending.lent;
     private property <bool> holds: Lending.holds;
 
@@ -353,43 +361,52 @@ export component StreamView inherits Rectangle {
 
         bar := Rectangle {
             y: root.bar-shown ? 0px : -self.height;
-            height: !root.options ? 56px : root.narrow ? 142px : 100px;
+            height: !root.options ? 56px : 58px + root.rows * 42px;
             background: Theme.panel;
             bar-touch := TouchArea { }
             VerticalLayout {
                 alignment: start;
                 HorizontalLayout {
                     height: 56px;
-                    padding-left: 20px;
-                    padding-right: 12px;
-                    spacing: 10px;
-                    VerticalLayout { alignment: center; LiveBadge { } }
+                    padding-left: Shape.slim ? 8px : 20px;
+                    padding-right: Shape.slim ? 6px : 12px;
+                    spacing: Shape.slim ? 6px : 10px;
+                    if Shape.slim && !root.full: VerticalLayout {
+                        alignment: center;
+                        SmallButton { icon: Icons.menu; tip: "Channels"; clicked => { root.open-menu(); } }
+                    }
+                    // (On a phone, all else is needed more.)
+                    if !(Shape.slim && Lending.lent): VerticalLayout { alignment: center; LiveBadge { } }
                     Text {
                         text: root.who;
                         color: Theme.text;
                         font-size: 15px;
                         font-weight: 600;
                         vertical-alignment: center;
+                        overflow: elide;
+                        min-width: min(self.preferred-width, 40px);
                     }
                     Text {
                         min-width: 0px;
-                        text: root.holds ? "Ctrl+Alt+Shift+Z gives you your mouse and keyboard back" : root.title;
-                        color: root.holds ? Theme.mention : Theme.dim;
+                        // (In a browser, the mouse is only the sharer's over the picture: there's a
+                        // button for that.)
+                        text: root.holds && !Shape.page ? "Ctrl+Alt+Shift+Z gives you your mouse and keyboard back" : root.title;
+                        color: root.holds && !Shape.page ? Theme.mention : Theme.dim;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if Lending.lent && !root.holds: VerticalLayout {
+                    if Lending.lent && (!root.holds || Shape.page): VerticalLayout {
                         alignment: center;
                         PrimaryButton {
                             width: 112px;
                             height: 32px;
-                            text: "Take control";
-                            tip: "Use it with your mouse and keyboard (Ctrl+Alt+Shift+Z)";
-                            clicked => { Lending.hold(true); }
+                            text: root.holds ? "Let go" : "Take control";
+                            tip: root.holds ? "Your mouse and keyboard are yours again (Ctrl+Alt+Shift+Z)" : "Use it with your mouse and keyboard (Ctrl+Alt+Shift+Z)";
+                            clicked => { Lending.hold(!root.holds); }
                         }
                     }
-                    if root.trouble || root.width > (Lending.lent ? 880px : 760px): Text {
+                    if (root.trouble && !Shape.slim) || root.width > (Lending.lent ? 880px : 760px): Text {
                         text: root.stats;
                         color: root.trouble ? Theme.danger : Theme.faint;
                         font-size: 12px;
@@ -462,7 +479,7 @@ export component StreamView inherits Rectangle {
                     }
                 }
                 if root.options: HorizontalLayout {
-                    height: 44px;
+                    height: 42px;
                     padding-left: 20px;
                     padding-bottom: 12px;
                     spacing: 12px;
@@ -473,18 +490,26 @@ export component StreamView inherits Rectangle {
                         current: root.quality;
                         picked(i) => { root.set-quality(i); }
                     }
-                    Segments {
-                        label: "Pictures per second";
-                        choices: ["All fps", "30 fps", "15 fps"];
+                    if root.rows == 1: RateChoice {
                         current: root.fps;
                         picked(i) => { root.set-fps(i); }
                     }
-                    if !root.narrow: BitrateChoice {
+                    if root.rows <= 2: BitrateChoice {
                         current: root.bitrate;
                         picked(i) => { root.set-bitrate(i); }
                     }
                 }
-                if root.options && root.narrow: HorizontalLayout {
+                if root.options && root.rows >= 2: HorizontalLayout {
+                    height: 42px;
+                    padding-left: 20px;
+                    padding-bottom: 12px;
+                    alignment: start;
+                    RateChoice {
+                        current: root.fps;
+                        picked(i) => { root.set-fps(i); }
+                    }
+                }
+                if root.options && root.rows >= 3: HorizontalLayout {
                     height: 42px;
                     padding-left: 20px;
                     padding-bottom: 12px;

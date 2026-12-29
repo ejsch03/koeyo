@@ -4,7 +4,10 @@
 
 use super::{App, with_app};
 use crate::{AppWindow, Hub, Setup};
-use koeyo_common::proto::{MusicSetup, Role, SPOTIFY_PAGES, SPOTIFY_RETURNS, SetUpMusic, ToServer};
+use koeyo_common::{
+    proto::{MusicSetup, Role, SPOTIFY_PAGES, SPOTIFY_RETURNS, SetUpMusic, ToServer},
+    time::{Duration, Instant},
+};
 use slint::ComponentHandle;
 use std::{
     cell::RefCell,
@@ -16,7 +19,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant},
 };
 
 /// How long the user has to log in.
@@ -237,6 +239,11 @@ fn wait_for(
     say: impl FnOnce(Result<String, String>) + Send + 'static,
 ) -> Result<Waiting, String> {
     let state = query(page, "state").ok_or("The server didn't send one of Spotify's pages.")?;
+    if cfg!(target_arch = "wasm32") {
+        let why = "Spotify's page comes back to this computer, where only an installed koeyo can \
+                   wait for it: do this once with koeyo for Windows or Linux.";
+        return Err(why.into());
+    }
     let (host, path) = returns();
     let listener = TcpListener::bind(host).and_then(|listener| {
         listener.set_nonblocking(true)?;

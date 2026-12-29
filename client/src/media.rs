@@ -6,6 +6,10 @@
 //! more than [`MOST_KEPT`] all the same, those that aren't on the screen are let go of, and
 //! fetched again when they're back on it.
 
+// (In a browser, others do it in a worker.)
+#[cfg_attr(target_arch = "wasm32", path = "web/media.rs")]
+pub mod work;
+
 use anyhow::{Context, Result};
 use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
@@ -15,7 +19,10 @@ use image::{
     AnimationDecoder, DynamicImage, Frames, ImageReader, Limits,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
 };
-use koeyo_common::proto::{Fetch, FileId};
+use koeyo_common::{
+    proto::{Fetch, FileId},
+    time::{Duration, Instant},
+};
 use slint::{
     Image, Model, ModelNotify, ModelRc, ModelTracker, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer,
 };
@@ -24,22 +31,17 @@ use std::{
     collections::HashMap,
     io::Cursor,
     rc::Rc,
-    sync::{Arc, Condvar, Mutex, mpsc},
-    thread,
-    time::{Duration, Instant},
+    sync::Arc,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tracing::{debug, warn};
+use work::Workers;
 
 /// How large pictures in messages show at most, in logical pixels.
 pub const MOST_SHOWN: (f32, f32) = (400.0, 300.0);
 
 /// How many bytes of pictures are kept once they aren't on the screen anymore.
 const MOST_KEPT: usize = 64 << 20;
-
-/// How many still pictures are decoded at once: each takes as much memory as it's large, until
-/// it's made as small as it shows.
-const AT_ONCE: usize = 3;
 
 /// How long pictures have to say that they're on the screen, before the others are let go of.
 const ASKED_FOR: Duration = Duration::from_millis(900);
@@ -249,8 +251,7 @@ pub struct Media {
     /// Slots that nobody shows anymore.
     free: Vec<usize>,
     wanted: Vec<Fetch>,
-    stills: Arc<Stills>,
-    movies: mpsc::Sender<Movie>,
+    work: Workers,
     /// Since when those on the screen are asked to say so.
     asking: Option<Instant>,
 }
@@ -259,13 +260,6 @@ impl Media {
     /// `decoded` takes what becomes of pictures, for [`Media::decoded`]. `called` is called while
     /// the window draws, for [`Media::called`] to be called after it.
     pub fn new(decoded: UnboundedSender<Decoded>, called: impl Fn() + 'static) -> Self {
-        let stills = Arc::new(Stills::default());
-        for _ in 0..AT_ONCE.min(thread::available_parallelism().map_or(1, usize::from)) {
-            let (stills, decoded) = (stills.clone(), decoded.clone());
-            start("pictures", move || stills.work(&decoded));
-        }
-        let (movies, orders) = mpsc::channel();
-        start("GIFs", move || play(&orders, &decoded));
         Self {
             shelf: Rc::new(Shelf {
                 call: Some(Box::new(called)),
@@ -275,8 +269,7 @@ impl Media {
             state: Vec::new(),
             free: Vec::new(),
             wanted: Vec::new(),
-            stills,
-            movies,
+            work: Workers::start(decoded),
             asking: None,
         }
     }
@@ -400,15 +393,15 @@ impl Media {
                 until: Instant::now(),
                 bytes: content.len(),
             });
-            let _ = self.movies.send(Movie::Open {
+            self.work.follow(Movie::Open {
                 slot,
                 round,
                 content: content.into(),
                 size,
             });
-            let _ = self.movies.send(Movie::Next(slot));
+            self.work.follow(Movie::Next(slot));
         } else {
-            self.stills.add(Still {
+            self.work.decode(Still {
                 slot,
                 round,
                 content,
@@ -446,7 +439,7 @@ impl Media {
                 moves.bytes += 3 * pixels.bytes();
                 state.shows = Some(pixels.bytes());
                 self.shelf.set(slot, pixels.image());
-                let _ = self.movies.send(Movie::Next(slot));
+                self.work.follow(Movie::Next(slot));
             }
             What::Only => state.moves = None,
         }
@@ -458,7 +451,7 @@ impl Media {
         state.round = state.round.wrapping_add(1);
         (state.shows, state.asked, state.done) = (None, false, false);
         if state.moves.take().is_some() {
-            let _ = self.movies.send(Movie::Close(slot));
+            self.work.follow(Movie::Close(slot));
         }
         self.shelf.set(slot, Image::default());
     }
@@ -562,7 +555,7 @@ impl Media {
             let until = moves.until + delay;
             moves.until = if until > now { until } else { now + delay };
             self.shelf.set(slot, pixels.image());
-            let _ = self.movies.send(Movie::Next(slot));
+            self.work.follow(Movie::Next(slot));
         }
         awake
     }
@@ -576,66 +569,33 @@ impl Media {
     }
 }
 
-fn start(name: &str, work: impl FnOnce() + Send + 'static) {
-    if let Err(e) = thread::Builder::new().name(name.into()).spawn(work) {
-        warn!("pictures won't show: {e}");
-    }
-}
-
 /// A still picture to decode.
-struct Still {
+pub struct Still {
     slot: usize,
     round: u32,
     content: Vec<u8>,
     size: (u32, u32),
 }
 
-/// Those that wait for it. The last goes first: it's the newest message's, which is looked at.
-#[derive(Default)]
-struct Stills {
-    waiting: Mutex<Vec<Still>>,
-    more: Condvar,
-}
-
-impl Stills {
-    fn add(&self, still: Still) {
-        self.waiting.lock().unwrap().push(still);
-        self.more.notify_one();
-    }
-
-    fn next(&self) -> Still {
-        let mut waiting = self.waiting.lock().unwrap();
-        loop {
-            match waiting.pop() {
-                Some(next) => return next,
-                None => waiting = self.more.wait(waiting).unwrap(),
-            }
-        }
-    }
-
-    fn work(&self, decoded: &UnboundedSender<Decoded>) {
-        loop {
-            let Still {
-                slot,
-                round,
-                content,
-                size,
-            } = self.next();
-            match still(&content, size) {
-                Ok(pixels) => {
-                    let what = What::Still(pixels);
-                    if decoded.send(Decoded { slot, round, what }).is_err() {
-                        return;
-                    }
-                }
-                Err(e) => debug!("a picture can't be shown: {e:#}"),
-            }
-        }
+impl Still {
+    /// Makes it as large as it shows, if it can be shown.
+    fn decode(self) -> Option<Decoded> {
+        let Self {
+            slot,
+            round,
+            content,
+            size,
+        } = self;
+        let pixels = still(&content, size)
+            .inspect_err(|e| debug!("a picture can't be shown: {e:#}"))
+            .ok()?;
+        let what = What::Still(pixels);
+        Some(Decoded { slot, round, what })
     }
 }
 
 /// What's done with something that moves.
-enum Movie {
+pub enum Movie {
     Open {
         slot: usize,
         round: u32,
@@ -647,6 +607,10 @@ enum Movie {
     Close(usize),
 }
 
+/// Who reads those that move, one picture at a time.
+#[derive(Default)]
+pub struct Players(HashMap<usize, Player>);
+
 struct Player {
     round: u32,
     content: Arc<[u8]>,
@@ -656,10 +620,9 @@ struct Player {
     read: usize,
 }
 
-/// Reads those that move, one picture at a time.
-fn play(orders: &mpsc::Receiver<Movie>, decoded: &UnboundedSender<Decoded>) {
-    let mut players: HashMap<usize, Player> = HashMap::new();
-    while let Ok(order) = orders.recv() {
+impl Players {
+    /// Does that. Returns what comes of it, if something does.
+    pub fn follow(&mut self, order: Movie) -> Option<Decoded> {
         match order {
             Movie::Open {
                 slot,
@@ -674,15 +637,15 @@ fn play(orders: &mpsc::Receiver<Movie>, decoded: &UnboundedSender<Decoded>) {
                     frames: None,
                     read: 0,
                 };
-                players.insert(slot, player);
+                self.0.insert(slot, player);
+                None
             }
             Movie::Close(slot) => {
-                players.remove(&slot);
+                self.0.remove(&slot);
+                None
             }
             Movie::Next(slot) => {
-                let Some(player) = players.get_mut(&slot) else {
-                    continue;
-                };
+                let player = self.0.get_mut(&slot)?;
                 let round = player.round;
                 let what = match player.next() {
                     Ok(Some((pixels, delay))) => What::Next(pixels, delay),
@@ -693,11 +656,9 @@ fn play(orders: &mpsc::Receiver<Movie>, decoded: &UnboundedSender<Decoded>) {
                     }
                 };
                 if matches!(what, What::Only) {
-                    players.remove(&slot);
+                    self.0.remove(&slot);
                 }
-                if decoded.send(Decoded { slot, round, what }).is_err() {
-                    return;
-                }
+                Some(Decoded { slot, round, what })
             }
         }
     }

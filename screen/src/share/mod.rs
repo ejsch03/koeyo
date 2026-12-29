@@ -9,6 +9,7 @@ mod head_start;
 mod pace;
 #[cfg(windows)]
 mod picture;
+mod quality;
 mod renditions;
 
 pub use crate::kinds::share::{Event, Settings, Stats};
@@ -21,6 +22,7 @@ use crate::{
     control::act::{self, Controlled, Terms},
     encoder::EncoderConfig,
     gpu::Gpu,
+    kinds::share::Tell,
     lock,
     timer::{Awake, FineTimer},
 };
@@ -70,7 +72,7 @@ pub struct Share {
     audience: Arc<Audience>,
     wire: Arc<Wire>,
     orders: Arc<Orders>,
-    tell: Arc<dyn Fn(Event) + Send + Sync>,
+    tell: Tell,
     /// The viewer who controls it.
     lent: Mutex<Option<(SessionId, Controlled)>>,
 }
@@ -90,7 +92,7 @@ impl Share {
         network: Arc<dyn Network>,
         tell: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let tell: Arc<dyn Fn(Event) + Send + Sync> = Arc::new(tell);
+        let tell: Tell = Arc::new(tell);
         let audience = Arc::new(Audience::new(Waker::new()?));
         let wire = Arc::new(Wire::new(me, network, tell.clone()));
         let orders = Arc::new(Orders {
@@ -230,7 +232,7 @@ struct Sharer {
     audience: Arc<Audience>,
     wire: Arc<Wire>,
     orders: Arc<Orders>,
-    tell: Arc<dyn Fn(Event) + Send + Sync>,
+    tell: Tell,
 }
 
 /// Why capturing stopped.

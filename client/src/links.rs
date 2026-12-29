@@ -6,8 +6,8 @@
 //! link that shows an address leads there: one that would lead elsewhere shows as it was typed.
 
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
-use reqwest::Url;
 use std::ops::Range;
+use url::Url;
 
 /// What there is of Markdown in messages.
 pub const MARKDOWN: Options = Options::ENABLE_STRIKETHROUGH

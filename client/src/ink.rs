@@ -2,19 +2,22 @@
 //! moment to be ready for a language, and memory once they are. So that's done beside everything
 //! else, only when there's something new; and until it's done, code shows without them.
 
-use std::{
-    collections::HashMap,
-    ops::Range,
-    sync::{Arc, mpsc},
-    time::{Duration, Instant},
-};
+// (In a browser, a worker does it.)
+#[cfg_attr(target_arch = "wasm32", path = "web/ink.rs")]
+pub mod looks;
+
+use koeyo_common::time::{Duration, Instant};
+use looks::Looks;
+#[cfg(target_arch = "wasm32")]
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 /// How much is known at once.
 const MOST: usize = 256;
 /// How long the grammars stay in memory once nobody asks for them, and of how many languages. (One
 /// that's ready takes from 10 MB to 90 MB, and a moment to be ready again.)
-const IDLE: Duration = Duration::from_secs(5);
+pub const IDLE: Duration = Duration::from_secs(5);
 const READY: usize = 4;
 /// How long one text may take: what's after that has no colors.
 const LONGEST: Duration = Duration::from_secs(3);
@@ -106,6 +109,7 @@ pub fn is_language(word: &str) -> bool {
 
 /// What a part of code is. What's none of these shows as text does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(target_arch = "wasm32", derive(Serialize, Deserialize))]
 pub enum Part {
     Comment,
     Keyword,
@@ -180,6 +184,7 @@ const SCOPES: &[(&str, Option<Part>)] = &[
 
 /// Some code, and what language it's said to be in.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(target_arch = "wasm32", derive(Serialize, Deserialize))]
 pub struct Code {
     pub language: String,
     pub code: String,
@@ -188,7 +193,11 @@ pub struct Code {
 /// Where the parts of a code are, in order.
 pub type Parts = Vec<(Range<usize>, Part)>;
 
+#[cfg(target_arch = "wasm32")]
+pub use crate::web::fonts::code as font;
+
 /// The font that the system has for code.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn font() -> Option<String> {
     let mut fonts = slint::fontique_012::shared_collection();
     let family = slint::fontique_012::fontique::GenericFamily::Monospace;
@@ -196,14 +205,17 @@ pub fn font() -> Option<String> {
     fonts.family_name(family).map(str::to_owned)
 }
 
+/// Hears what the parts of a code are, wherever that's found out.
+pub type Found = Arc<dyn Fn(Code, Parts) + Send + Sync>;
+
 /// What's known of code.
 pub struct Ink {
     /// `None` while it's being looked at. With when it was last asked for.
     known: HashMap<Code, (Option<Arc<Parts>>, u64)>,
     asked: u64,
-    /// Tells what's found, from another thread.
-    found: Arc<dyn Fn(Code, Parts) + Send + Sync>,
-    looks: Option<mpsc::Sender<Code>>,
+    /// Hears what's found.
+    found: Found,
+    looks: Option<Looks>,
 }
 
 impl Ink {
@@ -232,13 +244,11 @@ impl Ink {
             self.known.retain(|_, (_, asked)| *asked >= since);
         }
         let looks = self.looks.get_or_insert_with(|| {
-            let (looks, codes) = mpsc::channel();
-            let found = self.found.clone();
-            std::thread::spawn(move || look(&codes, &*found));
-            looks
+            // (There may never be any code.)
+            Looks::start(self.found.clone())
         });
         self.known.insert(code.clone(), (None, self.asked));
-        let _ = looks.send(code.clone());
+        looks.at(code.clone());
         None
     }
 
@@ -249,35 +259,42 @@ impl Ink {
     }
 }
 
-/// Looks at one code after another.
-fn look(codes: &mpsc::Receiver<Code>, found: &dyn Fn(Code, Parts)) {
-    let rules = rules();
-    let mut grammars = None;
-    let mut ready: Vec<String> = Vec::new();
-    loop {
-        let code = match codes.recv_timeout(IDLE) {
-            Ok(code) => code,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                grammars = None;
-                match codes.recv() {
-                    Ok(code) => code,
-                    Err(_) => return,
-                }
-            }
-        };
-        if ready.len() >= READY && !ready.contains(&code.language) {
-            grammars = None;
+/// Who looks at codes.
+pub struct Looker {
+    rules: Vec<(Scope, Option<Part>)>,
+    grammars: Option<SyntaxSet>,
+    /// The languages that those are ready for.
+    ready: Vec<String>,
+}
+
+impl Looker {
+    pub fn new() -> Self {
+        Self {
+            rules: rules(),
+            grammars: None,
+            ready: Vec::new(),
         }
-        if grammars.is_none() {
-            ready.clear();
+    }
+
+    /// Nobody asked for so long that what's ready isn't worth its memory.
+    pub fn rest(&mut self) {
+        self.grammars = None;
+    }
+
+    pub fn look(&mut self, code: &Code) -> Parts {
+        if self.ready.len() >= READY && !self.ready.contains(&code.language) {
+            self.grammars = None;
         }
-        if !ready.contains(&code.language) {
-            ready.push(code.language.clone());
+        if self.grammars.is_none() {
+            self.ready.clear();
         }
-        let grammars = grammars.get_or_insert_with(two_face::syntax::extra_newlines);
-        let parts = parts(grammars, &rules, &code);
-        found(code, parts);
+        if !self.ready.contains(&code.language) {
+            self.ready.push(code.language.clone());
+        }
+        let grammars = self
+            .grammars
+            .get_or_insert_with(two_face::syntax::extra_newlines);
+        parts(grammars, &self.rules, code)
     }
 }
 
@@ -360,6 +377,7 @@ fn part(scopes: &[Scope], rules: &[(Scope, Option<Part>)], word: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     fn inked(grammars: &SyntaxSet, language: &str, code: &str) -> Vec<(String, Part)> {
         let code = Code {

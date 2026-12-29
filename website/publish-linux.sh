@@ -85,7 +85,7 @@ fi
 rm -rf $out $stage
 mkdir -p $out $stage/files
 cp website/*.{html,css,svg,webp,jpg} $out
-node website/licenses.mjs x86_64-pc-windows-msvc x86_64-unknown-linux-gnu > $out/licenses.txt
+node website/licenses.mjs x86_64-pc-windows-msvc x86_64-unknown-linux-gnu wasm32-unknown-unknown > $out/licenses.txt
 files=$stage/files
 install -m 755 $client $files/koeyo
 cp website/linux/$id.desktop $out/licenses.txt $files

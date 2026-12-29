@@ -7,6 +7,9 @@
 //! app uses of it all the same, which says that it can't be done there (`elsewhere.rs`), and
 //! [`SUPPORTED`] says so first.
 
+// (In a browser, nothing can go to other threads.)
+#![cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+
 mod kinds;
 
 #[cfg(windows)]
@@ -20,11 +23,17 @@ pub mod decoder;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod encoder;
 #[cfg(windows)]
+pub mod film;
+#[cfg(windows)]
 pub mod gpu;
-#[cfg(any(windows, target_os = "linux"))]
+// (A browser decodes by itself. It's only to be told what.)
+#[cfg(any(windows, target_os = "linux", target_arch = "wasm32"))]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod hevc;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(windows, target_os = "linux", target_arch = "wasm32"))]
+mod reception;
 #[cfg(windows)]
 pub mod scale;
 #[cfg(windows)]
@@ -43,40 +52,59 @@ pub mod timer;
 pub mod watch;
 
 #[cfg(target_os = "linux")]
-pub use linux::{capture, portal, signal, sound, sources, surface, wayland};
+pub use linux::{capture, film, portal, signal, sound, sources, surface, wayland};
 #[cfg(target_os = "linux")]
 use linux::{clocks, control, decoder, gpu, timer};
 
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod testing;
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(target_arch = "wasm32")]
+use web::encoder;
+#[cfg(target_arch = "wasm32")]
+pub use web::{capture, control, film, share, sound, sources, surface, watch};
+
+#[cfg(not(any(windows, target_os = "linux", target_arch = "wasm32")))]
 mod elsewhere;
-#[cfg(not(any(windows, target_os = "linux")))]
-pub use elsewhere::{capture, share, sound, sources, surface, watch};
+#[cfg(not(any(windows, target_os = "linux", target_arch = "wasm32")))]
+pub use elsewhere::{capture, film, share, sound, sources, surface, watch};
 
 #[cfg(windows)]
 use anyhow::{Context as _, Result};
 use bytes::Bytes;
 #[cfg(windows)]
 use std::sync::OnceLock;
-use std::time::Duration;
+#[cfg(any(windows, target_os = "linux", target_arch = "wasm32"))]
+use std::sync::{Mutex, MutexGuard, PoisonError};
 #[cfg(any(windows, target_os = "linux"))]
-use std::{
-    sync::{Mutex, MutexGuard, PoisonError},
-    thread,
-};
+use std::thread;
+use std::time::Duration;
 #[cfg(windows)]
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 
-/// Whether screens can be shared and watched here.
-pub const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
+/// Whether screens can be shared and watched here. (Not every browser can do either, which it only
+/// says once it's asked.)
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "linux", target_arch = "wasm32"));
 
 /// Whether a viewer can be handed control of what's shared here, or be handed someone else's.
-pub const CONTROLLED: bool = cfg!(any(windows, target_os = "linux"));
+/// (In a browser, it's only the latter.)
+pub const CONTROLLED: bool = SUPPORTED;
+
+/// What any thread may use. (In a browser, there's only one for all of this, and what the browser
+/// has can't go anywhere else.)
+#[cfg(not(target_arch = "wasm32"))]
+pub trait Anywhere: Send + Sync {}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Send + Sync> Anywhere for T {}
+#[cfg(target_arch = "wasm32")]
+pub trait Anywhere {}
+#[cfg(target_arch = "wasm32")]
+impl<T> Anywhere for T {}
 
 /// The way to the server.
-pub trait Network: Send + Sync + 'static {
+pub trait Network: Anywhere + 'static {
     fn send(&self, datagram: Bytes);
 
     /// How long it takes there and back.
@@ -88,7 +116,7 @@ pub trait Network: Send + Sync + 'static {
 
 /// Locks what's only ever left in order. So when a thread crashes, those it shares something
 /// with, like the one for the network, don't.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_arch = "wasm32"))]
 fn lock<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(PoisonError::into_inner)
 }

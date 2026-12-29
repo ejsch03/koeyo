@@ -4,14 +4,56 @@
 pub mod capture {
     /// What to capture. (Windows' numbers for them.)
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    #[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
     pub enum Target {
         Window(isize),
         Screen(isize),
     }
 }
 
-/// Not everything is said of every system.
-#[cfg(any(windows, target_os = "linux"))]
+pub mod encoder {
+    /// What an encoder starts with.
+    #[derive(Clone, Copy, Debug)]
+    pub struct EncoderConfig {
+        /// In bits per second; [`Encoder::set_bitrate`] changes it later.
+        pub bitrate: u32,
+        /// How many frames there are per second, at most: each gets such a share of the bitrate.
+        pub fps: u32,
+    }
+
+    /// Where an encoder puts the frame it encodes.
+    // (Browsers only hand it over whole.)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub trait Out {
+        /// The frame, empty to begin with; the encoder adds to it.
+        fn frame(&mut self) -> &mut Vec<u8>;
+
+        /// What [`Out::frame`] has is the start of the frame as it will be, which is predicted
+        /// from `depth` frames before: it may go out while the rest is encoded. Called again as
+        /// more is there.
+        fn early(&mut self, depth: u8) {
+            let _ = depth;
+        }
+
+        /// What [`Out::early`] offered isn't the start of the frame after all (or it's
+        /// predicted otherwise): the frame mustn't reach anyone who got some of that.
+        fn spoiled(&mut self) {}
+    }
+
+    /// The smallest picture encoded: NVENC takes none much narrower, and NVIDIA's decoders none that's
+    /// lower (129 and 144 on an RTX 3070).
+    pub const LEAST_SIZE: (u32, u32) = (192, 144);
+
+    /// The size of the picture a `width`x`height` frame is encoded in. 4:2:0 video needs even
+    /// dimensions, so an odd edge row or column is cropped; small windows get a black border.
+    pub fn picture_size(width: u32, height: u32) -> (u32, u32) {
+        (
+            (width & !1).max(LEAST_SIZE.0),
+            (height & !1).max(LEAST_SIZE.1),
+        )
+    }
+}
+
 pub mod work {
     use std::{ops::AddAssign, time::Duration};
 
@@ -26,6 +68,7 @@ pub mod work {
         /// Decoding so many pixels, and drawing them. The GPU doesn't say how long that takes, so
         /// it's what it takes an RTX 3070 with nothing else to do: 5 ms for a picture of
         /// 2560x1440, and 10 to 17 for one of 3840x2160.
+        #[cfg(any(windows, target_os = "linux"))]
         pub fn decoding(pixels: u64) -> Self {
             const EACH: f64 = 1.6e-9;
             Self {
@@ -58,9 +101,27 @@ pub mod sources {
 
     /// A small picture: red, green, blue and alpha for each pixel.
     #[derive(Clone, Debug, PartialEq, Eq)]
+    #[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
     pub struct Thumbnail {
         pub pixels: Vec<u8>,
         pub size: (u32, u32),
+    }
+}
+
+pub mod film {
+    use std::time::Duration;
+
+    /// How it goes with a video that's played.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct State {
+        /// How large its pictures are, once there's one to show. (0 if there are none in it.)
+        pub size: Option<(u32, u32)>,
+        /// How long it is, if that's known.
+        pub length: Option<Duration>,
+        /// How far it is.
+        pub at: Duration,
+        /// It isn't paused, nor over.
+        pub plays: bool,
     }
 }
 
@@ -108,9 +169,16 @@ pub mod surface {
 pub mod share {
     use super::capture::Target;
     use koeyo_common::proto::SessionId;
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
+
+    /// Whoever hears what happens. (In a browser, it's all one thread.)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub type Tell = Arc<dyn Fn(Event) + Send + Sync>;
+    #[cfg(target_arch = "wasm32")]
+    pub type Tell = Arc<dyn Fn(Event)>;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
     pub struct Settings {
         pub target: Target,
         /// Pictures per second, at most (more or less, to go with what the screen shows).
@@ -123,6 +191,7 @@ pub mod share {
     }
 
     #[derive(Clone, Debug, PartialEq)]
+    #[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
     pub enum Event {
         /// The server has to give this viewer this rendition from now on.
         Give(SessionId, u8),
@@ -140,6 +209,7 @@ pub mod share {
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    #[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
     pub struct Stats {
         pub size: (u32, u32),
         pub fps: f32,
@@ -152,9 +222,12 @@ pub mod share {
 
 pub mod watch {
     use super::sources::Thumbnail;
+    #[cfg(target_arch = "wasm32")]
+    use koeyo_common::input::Look;
     use std::time::Duration;
 
     #[derive(Clone, Debug, PartialEq)]
+    #[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
     pub enum Event {
         /// Pictures have this size now. The first one comes with it.
         Size((u32, u32)),
@@ -166,9 +239,13 @@ pub mod watch {
         Holds(bool),
         /// What shows, as a small picture that the app asked for.
         Looks(Thumbnail),
+        /// How the sharer's pointer looks, for whom it's lent to: that's up to the page.
+        #[cfg(target_arch = "wasm32")]
+        Pointer(Look),
     }
 
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    #[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
     pub struct Stats {
         pub fps: f32,
         /// What comes, in bits per second.

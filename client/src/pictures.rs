@@ -24,6 +24,7 @@ use tracing::warn;
 pub const SIDE: u32 = 256;
 
 /// The largest file that's taken for a picture to choose.
+#[cfg(not(target_arch = "wasm32"))]
 const MOST_CHOSEN: u64 = 64 << 20;
 
 /// How many are kept as they're decoded, which takes far more memory than as they show.
@@ -297,6 +298,7 @@ fn shaped(picture: &RgbaImage, px: u32, corner: u32) -> SharedPixelBuffer<Rgba8P
 }
 
 /// The user's picture, as it's sent, from the file that they chose.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn prepare(path: &std::path::Path) -> Result<Vec<u8>> {
     let size = fs::metadata(path)?.len();
     if size > MOST_CHOSEN {

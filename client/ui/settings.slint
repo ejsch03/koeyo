@@ -2,7 +2,7 @@
 // is blurred meanwhile.
 
 import { ComboBox, ScrollView, Slider } from "std-widgets.slint";
-import { Theme, Avatar, Field, Icon, Icons, LinkButton, PrimaryButton, Segments, SmallButton, Tip } from "parts.slint";
+import { Shape, Theme, Avatar, Field, Icon, Icons, LinkButton, PrimaryButton, Segments, SmallButton, Tip } from "parts.slint";
 import { Hub, Section, Updates } from "hub.slint";
 
 // The microphones or the speakers to choose from. The first is the system's choice.
@@ -16,6 +16,8 @@ export enum Tab { account, notifications, voice, appearance, accessibility, keyb
 export global Prefs {
     in-out property <bool> shown;
     in-out property <Tab> tab;
+    // On a phone, either the names of all tabs show, or what's in one.
+    in-out property <bool> inside;
     // Shows them, once what's behind them is drawn.
     callback open();
     in-out property <bool> opening;
@@ -319,7 +321,7 @@ component AccountTab inherits VerticalLayout {
                 horizontal-stretch: 1;
                 spacing: 3px;
                 Text { text: root.name; color: Theme.text; font-size: 17px; font-weight: 700; overflow: elide; }
-                Text { text: "You, as everyone sees you"; color: Theme.faint; font-size: 12px; overflow: elide; }
+                Text { text: "You, as everyone sees you"; color: Theme.faint; font-size: 12px; wrap: word-wrap; }
             }
             VerticalLayout {
                 alignment: center;
@@ -417,7 +419,7 @@ component AccountTab inherits VerticalLayout {
         }
     }
     Group {
-        title: "THIS COMPUTER";
+        title: Shape.touch ? "THIS DEVICE" : "THIS COMPUTER";
         Line {
             title: "Log out";
             about: "koeyo asks for your password then, the next time you're here.";
@@ -631,13 +633,13 @@ component AccessibilityTab inherits VerticalLayout {
                 released(value) => { Hub.choose-scale(round(value / 10) * 10); }
             }
         }
-        Hint { text: "How large everything in the window is. Ctrl and + or − do that too. With Ctrl and 0, it's 100 % again."; }
+        Hint { text: Shape.touch ? "How large everything is." : "How large everything in the window is. Ctrl and + or − do that too. With Ctrl and 0, it's 100 % again."; }
     }
     Group {
         title: "MOTION";
         Switch {
             title: "GIFs move by themselves";
-            about: "Otherwise, they only move while the mouse is on them, or once you open them.";
+            about: Shape.touch ? "Otherwise, they only move once you open them." : "Otherwise, they only move while the mouse is on them, or once you open them.";
             on: !Prefs.still;
             turned(on) => { Prefs.set-still(!on); }
         }
@@ -770,7 +772,7 @@ component NotificationsTab inherits VerticalLayout {
         }
     }
     Hint {
-        text: "Messages mention you with @ and your name. Those in channels that you muted never tell you: right-click a channel to mute it. What came while you weren't connected is counted once you are.";
+        text: "Messages mention you with @ and your name. Those in channels that you muted never tell you: " + (Shape.touch ? "press long on" : "right-click") + " a channel to mute it. What came while you weren't connected is counted once you are.";
     }
 }
 
@@ -860,9 +862,9 @@ component TabButton inherits Rectangle {
     in property <Tab> tab;
     // There's something new there.
     in property <bool> news;
-    private property <bool> open: Prefs.tab == root.tab;
+    private property <bool> open: Prefs.tab == root.tab && !Shape.slim;
 
-    height: 36px;
+    height: Shape.slim ? 48px : 36px;
     border-radius: 8px;
     border-width: focus.has-focus ? 1px : 0px;
     border-color: Theme.accent;
@@ -882,7 +884,10 @@ component TabButton inherits Rectangle {
     }
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { Prefs.tab = root.tab; }
+        clicked => {
+            Prefs.tab = root.tab;
+            Prefs.inside = true;
+        }
     }
     HorizontalLayout {
         padding-left: 10px;
@@ -932,7 +937,10 @@ export component SettingsPage inherits Rectangle {
     callback set-share-game(bool);
     callback close;
 
+    // On a phone, it takes all of the window.
+    private property <bool> slim: Shape.slim;
     private property <bool> narrow: panel.width < 800px;
+    private property <length> margin: slim ? 16px : narrow ? 20px : 32px;
     private property <Tab> tab: Prefs.tab;
     changed tab => { scroll.content-y = 0px; }
 
@@ -945,15 +953,13 @@ export component SettingsPage inherits Rectangle {
 
     init => { keys.focus(); }
 
-    Image {
+    if !root.slim: Image {
         width: 100%;
         height: 100%;
         source: Prefs.backdrop;
         image-fit: fill;
     }
-    Rectangle { background: black.with-alpha(Theme.light ? 12% : 20%); }
-    // What's behind it isn't to be clicked, but closes it.
-    TouchArea { clicked => { root.close(); } }
+    Rectangle { background: root.slim ? Theme.base : black.with-alpha(Theme.light ? 12% : 20%); }
     keys := FocusScope {
         key-pressed(event) => {
             if (event.text == Key.Escape) {
@@ -962,60 +968,97 @@ export component SettingsPage inherits Rectangle {
             }
             reject
         }
+        // What's behind it isn't to be clicked, but closes it.
+        TouchArea { clicked => { root.close(); } }
         panel := Rectangle {
-            width: min(root.width - 40px, clamp(root.width * 76%, 820px, 1080px));
-            height: min(root.height - 40px, clamp(root.height * 84%, 580px, 860px));
-            border-radius: 14px;
-            border-width: 1px;
+            x: root.slim ? Shape.left : (parent.width - self.width) / 2;
+            y: root.slim ? Shape.top : (parent.height - self.height) / 2;
+            width: root.slim ? root.width - Shape.left - Shape.right : min(root.width - 40px, clamp(root.width * 76%, 820px, 1080px));
+            height: root.slim ? root.height - Shape.top - Shape.bottom : min(root.height - 40px, clamp(root.height * 84%, 580px, 860px));
+            border-radius: root.slim ? 0px : 14px;
+            border-width: root.slim ? 0px : 1px;
             border-color: Theme.line;
             background: Theme.base;
             drop-shadow-blur: 32px;
             drop-shadow-color: black.with-alpha(50%);
             TouchArea { }
-            HorizontalLayout {
-                // (Within its line, and with its corners.)
-                padding: 1px;
-                Rectangle {
-                    width: root.narrow ? 180px : 230px;
-                    background: Theme.panel;
+            // (Within its line, and with its corners.)
+            Rectangle {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                names := Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    visible: !root.slim || !Prefs.inside;
+                    width: root.slim ? parent.width : root.narrow ? 180px : 230px;
+                    height: parent.height;
+                    background: root.slim ? Theme.base : Theme.panel;
                     border-top-left-radius: 13px;
                     border-bottom-left-radius: 13px;
                     accessible-role: tab-list;
                     accessible-label: "Settings";
                     VerticalLayout {
-                        padding: 10px;
-                        padding-top: 0px;
-                        spacing: 2px;
                         HorizontalLayout {
                             height: 56px;
-                            padding-left: 10px;
+                            padding-left: 20px;
+                            padding-right: 10px;
                             Text {
                                 text: "Settings";
                                 color: Theme.text;
                                 font-size: 18px;
                                 font-weight: 700;
                                 vertical-alignment: center;
+                                horizontal-stretch: 1;
+                            }
+                            if root.slim: VerticalLayout {
+                                alignment: center;
+                                SmallButton { icon: Icons.cross; tip: "Close"; clicked => { root.close(); } }
                             }
                         }
-                        TabButton { name: "Account"; icon: Icons.person; tab: Tab.account; }
-                        TabButton { name: "Notifications"; icon: Icons.bell; tab: Tab.notifications; }
-                        TabButton { name: "Voice & Video"; icon: Icons.microphone; tab: Tab.voice; }
-                        TabButton { name: "Appearance"; icon: Icons.palette; tab: Tab.appearance; }
-                        TabButton { name: "Accessibility"; icon: Icons.accessibility; tab: Tab.accessibility; }
-                        TabButton { name: "Keyboard"; icon: Icons.keyboard; tab: Tab.keyboard; }
-                        TabButton { name: "System"; icon: Icons.power; tab: Tab.system; }
-                        TabButton { name: "Updates"; icon: Icons.download; tab: Tab.updates; news: Updates.ready; }
-                        TabButton { name: "About"; icon: Icons.info; tab: Tab.about; }
-                        Rectangle { vertical-stretch: 1; }
+                        // (A phone that's held sideways isn't high enough for all of them.)
+                        Flickable {
+                            vertical-stretch: 1;
+                            content-height: tabs.preferred-height;
+                            mouse-drag-pan-enabled: false;
+                            tabs := VerticalLayout {
+                                x: 0px;
+                                y: 0px;
+                                width: 100%;
+                                padding: 10px;
+                                padding-top: 0px;
+                                spacing: 2px;
+                                TabButton { name: "Account"; icon: Icons.person; tab: Tab.account; }
+                                TabButton { name: "Notifications"; icon: Icons.bell; tab: Tab.notifications; }
+                                TabButton { name: "Voice & Video"; icon: Icons.microphone; tab: Tab.voice; }
+                                TabButton { name: "Appearance"; icon: Icons.palette; tab: Tab.appearance; }
+                                TabButton { name: "Accessibility"; icon: Icons.accessibility; tab: Tab.accessibility; }
+                                if !Shape.touch: TabButton { name: "Keyboard"; icon: Icons.keyboard; tab: Tab.keyboard; }
+                                // (A browser sees to all of that for its pages.)
+                                if !Shape.page: TabButton { name: "System"; icon: Icons.power; tab: Tab.system; }
+                                TabButton { name: "Updates"; icon: Icons.download; tab: Tab.updates; news: Updates.ready; }
+                                TabButton { name: "About"; icon: Icons.info; tab: Tab.about; }
+                            }
+                        }
                     }
                 }
                 VerticalLayout {
-                    horizontal-stretch: 1;
+                    x: root.slim ? 0px : names.width;
+                    y: 0px;
+                    visible: !root.slim || Prefs.inside;
+                    width: parent.width - self.x;
+                    height: parent.height;
                     Rectangle {
                         height: 56px;
                         HorizontalLayout {
-                            padding-left: root.narrow ? 20px : 32px;
-                            padding-right: 14px;
+                            padding-left: root.slim ? 8px : root.margin;
+                            padding-right: root.slim ? 10px : 14px;
+                            spacing: root.slim ? 6px : 0px;
+                            if root.slim: VerticalLayout {
+                                alignment: center;
+                                SmallButton { icon: Icons.back; tip: "All settings"; clicked => { Prefs.inside = false; } }
+                            }
                             Text {
                                 text: Prefs.tab == Tab.account ? "Account"
                                     : Prefs.tab == Tab.notifications ? "Notifications"
@@ -1046,7 +1089,7 @@ export component SettingsPage inherits Rectangle {
                             x: 0px;
                             y: 0px;
                             width: min(scroll.visible-width, 680px);
-                            padding: root.narrow ? 20px : 32px;
+                            padding: root.margin;
                             padding-top: 20px;
                             if Prefs.tab == Tab.account: AccountTab {
                                 name: root.name;
@@ -1079,7 +1122,7 @@ export component SettingsPage inherits Rectangle {
                         border-bottom-right-radius: 13px;
                         HorizontalLayout {
                             padding: 10px;
-                            padding-left: root.narrow ? 20px : 32px;
+                            padding-left: root.margin;
                             padding-right: 14px;
                             spacing: 10px;
                             Text {

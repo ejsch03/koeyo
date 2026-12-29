@@ -3,17 +3,22 @@
 //! A server has no name a certificate authority could vouch for: it makes its own
 //! certificate, once, and clients know it by that certificate's [`Fingerprint`], like SSH
 //! does. The first time, the user has to say whether it's the right one.
+//!
+//! Browsers are clients too, in their own way: see [`crate::web`] for the server's side of that,
+//! and `browser.rs` for theirs, which has the same names as this.
 
-pub use crate::congestion::set_video;
+pub use crate::{congestion::set_video, ended::*, web::WebCertificate};
+pub use quinn::{ReadError, RecvStream, SendStream, WriteError};
 
 use crate::{
     congestion::WithFloor,
     proto::{NEWER, VERSION},
+    web::{self, HTTP3, Session},
 };
 use bytes::Bytes;
 use quinn::{
-    AckFrequencyConfig, ClientConfig, Connection, ConnectionError, Endpoint, EndpointConfig,
-    IdleTimeout, ServerConfig, TokioRuntime, TransportConfig, VarInt,
+    AckFrequencyConfig, ClientConfig, ConnectionError, Endpoint, EndpointConfig, IdleTimeout,
+    Incoming, ServerConfig, TokioRuntime, TransportConfig, VarInt,
     crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig},
 };
 use quinn_proto::RandomConnectionIdGenerator;
@@ -22,15 +27,15 @@ use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     crypto::{CryptoProvider, aws_lc_rs, verify_tls12_signature, verify_tls13_signature},
     pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
+    server::{ClientHello, ResolvesServerCert},
+    sign::CertifiedKey,
 };
-use sha2::{Digest, Sha256};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
     error::Error,
     fmt, fs, io,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     path::Path,
-    str::FromStr,
     sync::Arc,
     time::Duration,
 };
@@ -57,64 +62,13 @@ const ACKNOWLEDGED: VarInt = VarInt::from_u32(20);
 const SERVER_ID: usize = 3;
 const CLIENT_ID: usize = 1;
 
-/// What the server closes a connection with whose user was taken off it.
-pub const REMOVED: VarInt = VarInt::from_u32(4);
-
-type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
+pub(crate) type Result<T, E = Box<dyn Error + Send + Sync>> = std::result::Result<T, E>;
 
 /// Whoever hears nothing from the other side for this long takes it for gone...
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 /// ...so the client says something this often, which also keeps the path through NATs open.
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
-
-/// What tells one server from all others: the SHA-256 hash of its certificate.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Fingerprint([u8; 32]);
-
-impl Fingerprint {
-    fn of(certificate: &CertificateDer) -> Self {
-        Self(Sha256::digest(certificate).into())
-    }
-}
-
-impl fmt::Display for Fingerprint {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        for (i, pair) in self.0.chunks(2).enumerate() {
-            let separator = if i > 0 { "-" } else { "" };
-            write!(f, "{separator}{:02x}{:02x}", pair[0], pair[1])?;
-        }
-        Ok(())
-    }
-}
-
-impl fmt::Debug for Fingerprint {
-    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "Fingerprint({self})")
-    }
-}
-
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[error("not a fingerprint")]
-pub struct NotAFingerprint;
-
-impl FromStr for Fingerprint {
-    type Err = NotAFingerprint;
-
-    fn from_str(s: &str) -> std::result::Result<Self, NotAFingerprint> {
-        let digits: Vec<u8> = s
-            .chars()
-            .filter(|&c| c != '-')
-            .map(|c| c.to_digit(16).map(|digit| digit as u8))
-            .collect::<Option<_>>()
-            .ok_or(NotAFingerprint)?;
-        let (pairs, []) = digits.as_chunks::<2>() else {
-            return Err(NotAFingerprint);
-        };
-        let bytes: Vec<u8> = pairs.iter().map(|[high, low]| high << 4 | low).collect();
-        Ok(Self(bytes.try_into().map_err(|_| NotAFingerprint)?))
-    }
-}
 
 /// A server's certificate and its private key.
 pub struct Identity {
@@ -168,13 +122,7 @@ fn write_secret(path: &Path, content: &[u8]) -> io::Result<()> {
     io::Write::write_all(&mut options.open(path)?, content)
 }
 
-/// How many files a client may send at once.
-pub const MOST_UPLOADS: u32 = 3;
-
-/// How many files a client may fetch at once.
-pub const MOST_FETCHES: u32 = 6;
-
-fn provider() -> Arc<CryptoProvider> {
+pub(crate) fn provider() -> Arc<CryptoProvider> {
     let mut provider = aws_lc_rs::default_provider();
     // The quickest first, as all that's sent is encrypted: a server does it for each viewer.
     let quickest = aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256;
@@ -182,14 +130,168 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(provider)
 }
 
+/// A connection between client and server.
+#[derive(Clone)]
+pub struct Connection {
+    quic: quinn::Connection,
+    /// What a browser's has besides.
+    web: Option<Arc<Session>>,
+}
+
+impl Connection {
+    pub async fn open_uni(&self) -> Result<SendStream, Ended> {
+        match &self.web {
+            Some(web) => web.open_uni().await,
+            None => Ok(self.quic.open_uni().await?),
+        }
+    }
+
+    pub async fn open_bi(&self) -> Result<(SendStream, RecvStream), Ended> {
+        match &self.web {
+            Some(web) => web.open_bi().await,
+            None => Ok(self.quic.open_bi().await?),
+        }
+    }
+
+    pub async fn accept_uni(&self) -> Result<RecvStream, Ended> {
+        match &self.web {
+            Some(web) => web.accept_uni().await,
+            None => Ok(self.quic.accept_uni().await?),
+        }
+    }
+
+    pub async fn accept_bi(&self) -> Result<(SendStream, RecvStream), Ended> {
+        match &self.web {
+            Some(web) => web.accept_bi().await,
+            None => Ok(self.quic.accept_bi().await?),
+        }
+    }
+
+    pub async fn read_datagram(&self) -> Result<Bytes, Ended> {
+        loop {
+            let datagram = self.quic.read_datagram().await;
+            let datagram = datagram.map_err(|e| self.why(e))?;
+            match &self.web {
+                None => return Ok(datagram),
+                Some(web) => {
+                    if let Some(datagram) = web.open(datagram) {
+                        return Ok(datagram);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends a datagram. If it doesn't work, the connection is about to end.
+    pub fn send_datagram(&self, datagram: Bytes) {
+        let datagram = match &self.web {
+            Some(web) => web.address(&datagram),
+            None => datagram,
+        };
+        let _ = self.quic.send_datagram(datagram);
+    }
+
+    /// How long datagrams may be.
+    pub fn room(&self) -> usize {
+        let extra = self.web.as_ref().map_or(0, |web| web.extra());
+        let room = self.quic.max_datagram_size().unwrap_or_default();
+        room.saturating_sub(extra)
+    }
+
+    /// How long packets take there and back.
+    pub fn rtt(&self) -> Duration {
+        self.quic.rtt()
+    }
+
+    pub fn remote_address(&self) -> SocketAddr {
+        self.quic.remote_address()
+    }
+
+    /// Ends the connection, and tells the other side why.
+    pub fn close(&self, code: u32, reason: &str) {
+        match &self.web {
+            Some(web) => web.close(code, reason),
+            None => self.quic.close(code.into(), reason.as_bytes()),
+        }
+    }
+
+    /// Why it's over, if it is.
+    pub fn ended(&self) -> Option<Ended> {
+        if self.web.as_ref().is_some_and(|web| web.is_left()) {
+            return Some(Ended::Left);
+        }
+        self.quic.close_reason().map(|error| self.why(error))
+    }
+
+    /// Waits until it's over.
+    pub async fn closed(&self) -> Ended {
+        let error = self.quic.closed().await;
+        self.why(error)
+    }
+
+    fn why(&self, error: ConnectionError) -> Ended {
+        match &self.web {
+            Some(web) => web.ended(error),
+            None => error.into(),
+        }
+    }
+
+    /// What's under it.
+    pub(crate) const fn quic(&self) -> &quinn::Connection {
+        &self.quic
+    }
+}
+
+impl fmt::Debug for Connection {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Connection({})", self.remote_address())
+    }
+}
+
+impl From<quinn::Connection> for Connection {
+    fn from(quic: quinn::Connection) -> Self {
+        Self { quic, web: None }
+    }
+}
+
+impl From<ConnectionError> for Ended {
+    fn from(error: ConnectionError) -> Self {
+        match error {
+            ConnectionError::ApplicationClosed(close) => Self::Closed {
+                code: match u64::from(close.error_code) {
+                    code @ 0..=0xff => code as u32,
+                    // (As browsers have it.)
+                    http3 => web::code(http3),
+                },
+                reason: String::from_utf8_lossy(&close.reason).into_owned(),
+            },
+            ConnectionError::LocallyClosed => Self::Left,
+            ConnectionError::TimedOut | ConnectionError::Reset => Self::Lost,
+            other => Self::Broken(other.to_string()),
+        }
+    }
+}
+
+/// What TLS agreed on.
+fn protocol(quic: &quinn::Connection) -> Option<Vec<u8>> {
+    let told = quic.handshake_data()?;
+    told.downcast::<HandshakeData>().ok()?.protocol
+}
+
 /// Which of [`NEWER`] both sides speak, counted from the oldest: 0 for none, 1 for the first that
 /// came after [`VERSION`].
 pub fn minor(connection: &Connection) -> usize {
-    let told = connection.handshake_data();
-    let told = told.and_then(|data| data.downcast::<HandshakeData>().ok());
-    let spoken = told.and_then(|told| told.protocol);
-    let at = NEWER.iter().position(|v| spoken.as_deref() == Some(*v));
-    at.map_or(0, |at| NEWER.len() - at)
+    if let Some(web) = &connection.web {
+        return web.minor;
+    }
+    let spoken = protocol(&connection.quic);
+    spoken.and_then(|spoken| minor_of(&spoken)).unwrap_or(0)
+}
+
+/// The same of a version, if this koeyo speaks it.
+pub(crate) fn minor_of(version: &[u8]) -> Option<usize> {
+    let at = versions().iter().position(|v| *v == version)?;
+    Some(NEWER.len() - at)
 }
 
 /// All versions that this koeyo speaks, the newest first.
@@ -211,9 +313,8 @@ fn transport() -> TransportConfig {
 
 /// Sends a datagram that's only of use soon, unless too much waits already.
 pub fn send_soon(connection: &Connection, datagram: Bytes) {
-    if connection.datagram_send_buffer_space() >= MOST_WAITING - VOICE_WAITING {
-        // If it doesn't work, the connection is about to end.
-        let _ = connection.send_datagram(datagram);
+    if connection.quic.datagram_send_buffer_space() >= MOST_WAITING - VOICE_WAITING {
+        connection.send_datagram(datagram);
     }
 }
 
@@ -233,11 +334,29 @@ fn socket(addr: SocketAddr) -> io::Result<UdpSocket> {
 
 /// Listens for clients at `addr`. `[::]` stands for every address, of IPv4 too.
 pub fn listen(addr: SocketAddr, identity: Identity) -> Result<Endpoint> {
-    let mut tls = rustls::ServerConfig::builder_with_provider(provider())
+    listen_to_all(addr, identity, None)
+}
+
+/// The same, and browsers are taken too if there's a certificate for them.
+pub fn listen_to_all(
+    addr: SocketAddr,
+    identity: Identity,
+    web: Option<Arc<WebCertificate>>,
+) -> Result<Endpoint> {
+    let provider = provider();
+    let own = CertifiedKey::from_der(vec![identity.certificate], identity.key, &provider)?;
+    let mut spoken = versions();
+    if web.is_some() {
+        spoken.push(HTTP3);
+    }
+    let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])?
         .with_no_client_auth()
-        .with_single_cert(vec![identity.certificate], identity.key)?;
-    tls.alpn_protocols = versions().into_iter().map(<[u8]>::to_vec).collect();
+        .with_cert_resolver(Arc::new(Certificates {
+            own: Arc::new(own),
+            web,
+        }));
+    tls.alpn_protocols = spoken.into_iter().map(<[u8]>::to_vec).collect();
     let mut config = ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     let mut transport = transport();
     // Everything goes over the one stream that the client opens first, but files: they're
@@ -246,6 +365,37 @@ pub fn listen(addr: SocketAddr, identity: Identity) -> Result<Endpoint> {
     transport.max_concurrent_uni_streams(VarInt::from_u32(MOST_UPLOADS));
     config.transport_config(Arc::new(transport));
     endpoint(addr, Some(config))
+}
+
+/// What the server shows: its own certificate, or the one for browsers.
+#[derive(Debug)]
+struct Certificates {
+    own: Arc<CertifiedKey>,
+    web: Option<Arc<WebCertificate>>,
+}
+
+impl ResolvesServerCert for Certificates {
+    fn resolve(&self, client: ClientHello) -> Option<Arc<CertifiedKey>> {
+        let is_browser = client
+            .alpn()
+            .is_some_and(|mut spoken| spoken.any(|protocol| protocol == HTTP3));
+        match &self.web {
+            Some(web) if is_browser => Some(web.certified()),
+            _ => Some(self.own.clone()),
+        }
+    }
+}
+
+/// Lets a client in: once this is done, both know which version they speak.
+pub async fn accept(incoming: Incoming) -> Result<Connection> {
+    let quic = incoming.await?;
+    match protocol(&quic).as_deref() {
+        Some(HTTP3) => Ok(Connection {
+            web: Some(Session::accept(quic.clone()).await?),
+            quic,
+        }),
+        _ => Ok(quic.into()),
+    }
 }
 
 fn endpoint(addr: SocketAddr, server: Option<ServerConfig>) -> Result<Endpoint> {
@@ -294,7 +444,22 @@ pub async fn connect(endpoint: &Endpoint, addr: SocketAddr) -> Result<(Connectio
         .downcast::<Vec<CertificateDer>>()
         .map_err(|_| "not a certificate")?;
     let certificate = certificates.first().ok_or("no certificate")?;
-    Ok((connection, Fingerprint::of(certificate)))
+    Ok((connection.into(), Fingerprint::of(certificate)))
+}
+
+/// Connects as a browser does whose page speaks this version, but takes any certificate: for
+/// tests, without a browser.
+pub async fn connect_as_browser(addr: SocketAddr, version: &[u8]) -> Result<Connection> {
+    let endpoint = client_speaking(&[HTTP3])?;
+    let quic = endpoint.connect(addr, "localhost")?.await?;
+    let version = std::str::from_utf8(version)?;
+    let url = format!("https://localhost:{}/{version}", addr.port());
+    let minor = minor_of(version.as_bytes()).unwrap_or_default();
+    let web = Session::ask(quic.clone(), &url, minor).await?;
+    Ok(Connection {
+        quic,
+        web: Some(web),
+    })
 }
 
 /// Whether connecting failed because the server speaks another version of the protocol.
@@ -356,19 +521,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fingerprints_read_as_written() {
-        let fingerprint = Identity::generate().unwrap().fingerprint();
-        assert_eq!(fingerprint.to_string().parse(), Ok(fingerprint));
-        for wrong in ["", "abcd", "xyz", &"0".repeat(63), &"0".repeat(66)] {
-            assert_eq!(
-                wrong.parse::<Fingerprint>(),
-                Err(NotAFingerprint),
-                "{wrong}"
-            );
-        }
-    }
-
-    #[test]
     fn an_identity_is_kept() {
         let path = std::env::temp_dir().join(format!("koeyo-identity-{}", std::process::id()));
         let made = Identity::load(&path).unwrap().fingerprint();
@@ -395,7 +547,7 @@ mod tests {
         let addr = server.local_addr().unwrap();
         tokio::spawn(async move { server.accept().await.unwrap().await });
         let (connection, _) = connect(&client().unwrap(), addr).await.unwrap();
-        let window = || connection.stats().path.cwnd;
+        let window = || connection.quic().stats().path.cwnd;
         let before = window();
         set_video(&connection, true);
         assert!(window() > 4_000_000 && before < 100_000, "{before}");
@@ -447,7 +599,7 @@ mod tests {
         spoken.insert(0, b"koeyo/6.99");
         for (skipped, minor) in [(0, 2), (1, 2), (2, 1), (3, 0)] {
             let client = client_speaking(&spoken[skipped..]).unwrap();
-            let accepted = async { server.accept().await.unwrap().await.unwrap() };
+            let accepted = async { accept(server.accept().await.unwrap()).await.unwrap() };
             let (connected, accepted) = tokio::join!(connect(&client, addr), accepted);
             let (connected, _) = connected.unwrap();
             assert_eq!([&connected, &accepted].map(super::minor), [minor; 2]);
@@ -464,7 +616,7 @@ mod tests {
         .unwrap();
         let addr = server.local_addr().unwrap();
         let client = client().unwrap();
-        let accepted = async { server.accept().await.unwrap().await.unwrap() };
+        let accepted = async { accept(server.accept().await.unwrap()).await.unwrap() };
         let (connected, accepted) = tokio::join!(connect(&client, addr), accepted);
         let (connected, _) = connected.unwrap();
         // Until all that the connection begins with is over.
@@ -473,12 +625,12 @@ mod tests {
             (&connected, &accepted, SERVER_ID),
             (&accepted, &connected, CLIENT_ID),
         ] {
-            let before = from.stats().udp_tx;
+            let before = from.quic().stats().udp_tx;
             for _ in 0..100 {
-                from.send_datagram(vec![7; 1000].into()).unwrap();
+                from.send_datagram(vec![7; 1000].into());
                 assert_eq!(to.read_datagram().await.unwrap().len(), 1000);
             }
-            let after = from.stats().udp_tx;
+            let after = from.quic().stats().udp_tx;
             let packets = after.datagrams - before.datagrams;
             let each = (after.bytes - before.bytes - 100 * 1000) as f64 / 100.0;
             // Flags, the packet's number, what's in it and how long that is, and the seal.

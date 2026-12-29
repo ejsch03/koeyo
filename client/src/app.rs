@@ -2,10 +2,17 @@
 //! the window's thread.
 
 pub mod calls;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod drops;
 mod files;
+pub mod film;
+// (A browser has its own window, clipboard and way to files.)
+#[cfg_attr(target_arch = "wasm32", path = "web/frame.rs")]
+mod frame;
 mod manage;
 mod options;
+#[cfg_attr(target_arch = "wasm32", path = "web/outside.rs")]
+mod outside;
 mod setup;
 
 use crate::{
@@ -31,37 +38,20 @@ use crate::{
 use koeyo_common::{
     net::Fingerprint,
     proto::{self, *},
+    time::{Duration, Instant},
 };
 use koeyo_screen::share;
-#[cfg(target_os = "linux")]
-use koeyo_screen::surface::Parent;
-#[cfg(target_os = "linux")]
-use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use slint::{
     ComponentHandle, Model, ModelRc, ModelTracker, SharedString, Timer, TimerMode, VecModel, Weak,
-    winit_030::{
-        EventResult, WinitWindowAccessor,
-        winit::{
-            event::{ElementState, Ime, MouseButton, WindowEvent},
-            platform::scancode::PhysicalKeyExtScancode,
-        },
-    },
 };
-#[cfg(target_os = "linux")]
-use std::cell::Cell;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
-    thread,
-    time::{Duration, Instant},
 };
-use tokio::sync::{
-    mpsc::{self, UnboundedReceiver, UnboundedSender},
-    oneshot,
-};
-use tracing::{error, warn};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tracing::warn;
 
 /// Settings are saved once they stay like this for so long, if they change step by step.
 const SAVE_AFTER: Duration = Duration::from_millis(500);
@@ -74,10 +64,6 @@ const TOAST: Duration = Duration::from_secs(3);
 
 /// How often GIFs are looked at, to show their next picture.
 const FRAME: Duration = Duration::from_millis(20);
-
-/// By then, a window that lost the keyboard because it's being minimized is.
-#[cfg(target_os = "linux")]
-const MINIMIZED: Duration = Duration::from_millis(300);
 
 /// How many times a lost connection is tried again, and how long it waits first.
 const RECONNECTS: [u64; 5] = [2, 4, 8, 15, 30];
@@ -118,9 +104,11 @@ struct App {
     asked: Option<manage::Asked>,
     /// While the user logs the bot in to Spotify, in their browser.
     waiting: Option<setup::Waiting>,
+    /// The video in the middle of the window, if there's one.
+    film: Option<film::Playing>,
     /// Files that are fetched to be opened or saved.
     opening: HashSet<FileId>,
-    saving: HashMap<FileId, PathBuf>,
+    saving: HashMap<FileId, outside::Place>,
     next_tag: u32,
     /// Lost connections are tried again so many times.
     reconnects: usize,
@@ -304,40 +292,6 @@ fn zoom_to(percent: u32) {
     });
 }
 
-/// Shows the window for the first time, the way it's to be from the start. Or makes it ready for
-/// that, if it's `hidden` at first.
-async fn show(window: AppWindow, zoom: Rc<Zoom>, look: theme::Look, hidden: bool) {
-    // (Before, Windows has nothing to have a size, nor a bar that takes colors.)
-    #[cfg(windows)]
-    {
-        if let Err(e) = window.window().winit_window().await {
-            warn!("the window is shown as it comes: {e}");
-        }
-        zoom.open();
-        theme::title_bar(&window, &look);
-    }
-    if !hidden && let Err(e) = window.show() {
-        error!("can't show the window: {e}");
-        let _ = slint::quit_event_loop();
-    }
-    // Wayland has no window until it's shown: it comes in the size that it prefers, which is the
-    // usual one, and then goes by its screen and what the user wants.
-    #[cfg(not(windows))]
-    match window.window().winit_window().await {
-        Ok(_) => {
-            zoom.apply();
-            #[cfg(target_os = "linux")]
-            {
-                crate::wayland::start(&window);
-                let is_told = matches!(crate::stage::parent(&window), Ok(Parent::X11(..)));
-                window.global::<Prefs>().set_can_tell_minimized(is_told);
-            }
-            theme::title_bar(&window, &look);
-        }
-        Err(e) => warn!("the window is shown as it comes: {e}"),
-    }
-}
-
 /// Shows the window, and connects it with the network. `at_start` is whether that's because the
 /// computer started. Returns whether the window is hidden, then.
 pub fn start(
@@ -375,80 +329,14 @@ pub fn start(
     }
     let zoom = Rc::new(Zoom::new(window, settings.scale()));
     window.global::<Hub>().set_scale(settings.scale() as f32);
-    let shown = show(
+    let shown = frame::show(
         window.clone_strong(),
         zoom.clone(),
         look.at(intensity),
         hidden,
     );
     slint::spawn_local(shown).expect("this is the window's thread");
-    let (weak, hears, keys) = (window.as_weak(), zoom.clone(), commands.clone());
-    #[cfg(target_os = "linux")]
-    let held = Cell::default();
-    window.window().on_winit_window_event(move |_, event| {
-        if let Some(window) = weak.upgrade()
-            && is_for_sharer(&window, event, &keys)
-        {
-            return EventResult::PreventDefault;
-        }
-        #[cfg(target_os = "linux")]
-        if takes_back(event, &held) {
-            Timer::single_shot(Duration::ZERO, || {
-                with_app(|app| {
-                    if app.stage.is_lent() {
-                        app.stage.lend(None);
-                        app.toast("You took control back.");
-                    }
-                });
-            });
-        }
-        if hears.hear(event, zoom_to) {
-            return EventResult::PreventDefault;
-        }
-        #[cfg(not(windows))]
-        drops::hear(event);
-        match event {
-            // What's beside the window's own content goes along with that.
-            WindowEvent::Resized(_) => {
-                let weak = weak.clone();
-                Timer::single_shot(Duration::ZERO, move || {
-                    with_app(|app| app.stage.place());
-                    if let Some(window) = weak.upgrade() {
-                        hide_minimized(&window);
-                    }
-                });
-                mind_who_looks();
-            }
-            WindowEvent::Focused(true) => mind_who_looks(),
-            // On X11, that's all that's heard of it, and it comes before the window is minimized.
-            #[cfg(target_os = "linux")]
-            WindowEvent::Focused(false) => {
-                let weak = weak.clone();
-                Timer::single_shot(MINIMIZED, move || {
-                    if let Some(window) = weak.upgrade() {
-                        hide_minimized(&window);
-                    }
-                });
-            }
-            WindowEvent::RedrawRequested => tray::drawing(),
-            // Text takes these and tells nobody. (Once the window itself knows where that was.)
-            WindowEvent::MouseInput {
-                state: ElementState::Released,
-                button: MouseButton::Right,
-                ..
-            } => {
-                let weak = weak.clone();
-                Timer::single_shot(Duration::ZERO, move || {
-                    if let Some(window) = weak.upgrade() {
-                        let talk = window.global::<Talk>();
-                        talk.set_right_clicks(talk.get_right_clicks().wrapping_add(1));
-                    }
-                });
-            }
-            _ => {}
-        }
-        EventResult::Propagate
-    });
+    frame::listen(window, &zoom, &commands);
 
     let (decoded, mut decodes) = mpsc::unbounded_channel();
     let app = Rc::new(RefCell::new(App {
@@ -488,6 +376,7 @@ pub fn start(
         reconnect: Timer::default(),
         toast: Timer::default(),
         frames: Timer::default(),
+        film: None,
     }));
     APP.with(|kept| *kept.borrow_mut() = Some(Rc::downgrade(&app)));
     app.borrow().show_favorites();
@@ -546,84 +435,9 @@ pub fn start(
     hidden
 }
 
-/// Whether that's Ctrl+Alt+Shift+Z, which takes control back from who has it. The desktop tells of
-/// it whatever app is in front, if it does that at all: this is for the others, while it's koeyo.
-/// (On Windows, `koeyo_screen` hears it by itself.)
-#[cfg(target_os = "linux")]
-fn takes_back(event: &WindowEvent, held: &Cell<ModifiersState>) -> bool {
-    match event {
-        WindowEvent::ModifiersChanged(now) => {
-            held.set(now.state());
-            false
-        }
-        WindowEvent::KeyboardInput {
-            event,
-            is_synthetic: false,
-            ..
-        } => {
-            let all = ModifiersState::CONTROL | ModifiersState::ALT | ModifiersState::SHIFT;
-            event.state == ElementState::Pressed
-                && !event.repeat
-                && event.physical_key == PhysicalKey::Code(KeyCode::KeyZ)
-                && held.get().contains(all)
-        }
-        _ => false,
-    }
-}
-
-/// What's done with the mouse or typed while the user controls what someone shares is for them,
-/// and nothing here. (The window doesn't hear of it then, or shouldn't: see `koeyo_screen`'s
-/// `control/take.rs`. On Wayland, it does all the same.) Whether that's what it is.
-fn is_for_sharer(
-    window: &AppWindow,
-    event: &WindowEvent,
-    commands: &UnboundedSender<Command>,
-) -> bool {
-    let lending = window.global::<Lending>();
-    let (lent, holds) = (lending.get_lent(), lending.get_holds());
-    match event {
-        // (Those that winit makes up as the window comes to the front weren't pressed for this.)
-        WindowEvent::KeyboardInput {
-            event,
-            is_synthetic: false,
-            ..
-        } if lent => {
-            let is_pressed = event.state == ElementState::Pressed;
-            if !event.repeat
-                && let Some(scan) = event.physical_key.to_scancode()
-            {
-                let _ = commands.send(Command::Typed(scan, !is_pressed));
-            }
-            // (What's released may have been pressed before.)
-            holds && is_pressed
-        }
-        WindowEvent::Ime(Ime::Preedit(..) | Ime::Commit(_)) => holds,
-        #[cfg(target_os = "linux")]
-        WindowEvent::MouseInput {
-            state: ElementState::Pressed,
-            ..
-        }
-        | WindowEvent::MouseWheel { .. }
-        | WindowEvent::CursorMoved { .. } => holds,
-        _ => false,
-    }
-}
-
 /// Whether the user sees the messages of the channel that shows, as far as koeyo can tell.
 fn looks_at_chat(window: &AppWindow) -> bool {
     window.get_chat_seen() && is_used(window)
-}
-
-/// Hides the window beside the clock once it's minimized, if that's what the user wants.
-fn hide_minimized(window: &AppWindow) {
-    let prefs = window.global::<Prefs>();
-    let shown = window.window();
-    // (Slint only looks when the window's size changes, which it doesn't on Linux.)
-    let asked = shown.with_winit_window(|window| window.is_minimized());
-    let is_minimized = asked.flatten().unwrap_or(false);
-    if prefs.get_minimizes() && shown.is_visible() && is_minimized {
-        prefs.invoke_hide();
-    }
 }
 
 /// What the user does with the window's own properties.
@@ -930,9 +744,22 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
     setup::wire(window, app);
 }
 
+/// Files that the browser says were pasted: whether koeyo has a use for them.
+#[cfg(target_arch = "wasm32")]
+pub fn take_pasted(data: &web_sys::DataTransfer) -> bool {
+    outside::take(data)
+}
+
 /// Where pictures are kept.
+#[cfg(not(target_arch = "wasm32"))]
 fn pictures_folder() -> Option<PathBuf> {
     Some(dirs::cache_dir()?.join("koeyo").join("pictures"))
+}
+
+/// (A page has no folders: it asks the server for pictures again.)
+#[cfg(target_arch = "wasm32")]
+const fn pictures_folder() -> Option<PathBuf> {
+    None
 }
 
 /// Shows what there is to share, as it's found.
@@ -941,6 +768,14 @@ fn look_for_sources(app: Rc<RefCell<App>>) {
         return app
             .borrow()
             .toast("Sharing your screen isn't possible on this system yet.");
+    }
+    #[cfg(target_arch = "wasm32")]
+    if !koeyo_screen::capture::is_possible() {
+        let why = match crate::web::page::is_touched() {
+            true => "Phones and tablets don't let browsers share the screen.",
+            false => "This browser can't share the screen. Chrome can.",
+        };
+        return app.borrow().toast(why);
     }
     let (look, mut finds) = app.borrow_mut().stage.look();
     slint::spawn_local(async move {
@@ -953,8 +788,27 @@ fn look_for_sources(app: Rc<RefCell<App>>) {
     .expect("this is the window's thread");
 }
 
+/// Has the browser ask what exactly to share, and shares that.
+#[cfg(target_arch = "wasm32")]
+fn share(app: &Rc<RefCell<App>>) {
+    let on = app.clone();
+    let ended = move |target| on.borrow_mut().stage.ended(target);
+    let Some(answer) = app.borrow_mut().stage.ask(ended) else {
+        return;
+    };
+    let app = app.clone();
+    slint::spawn_local(async move {
+        let answer = answer.await;
+        let mut app = app.borrow_mut();
+        if let Some(what) = app.stage.answered(answer) {
+            app.toast(&what);
+        }
+    })
+    .expect("this is the window's thread");
+}
+
 /// Shares what's chosen.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_arch = "wasm32")))]
 fn share(app: &Rc<RefCell<App>>) {
     app.borrow_mut().stage.share();
 }
@@ -965,8 +819,8 @@ fn share(app: &Rc<RefCell<App>>) {
     let Some(what) = app.borrow_mut().stage.ask() else {
         return;
     };
-    let (tell, answer) = oneshot::channel();
-    thread::spawn(move || tell.send(koeyo_screen::sources::ask(what)));
+    let (tell, answer) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || tell.send(koeyo_screen::sources::ask(what)));
     let app = app.clone();
     slint::spawn_local(async move {
         let crashed = |_| Err(anyhow::anyhow!("something unexpected went wrong"));
@@ -981,12 +835,8 @@ fn share(app: &Rc<RefCell<App>>) {
 
 /// Shows the microphones and speakers there are, once they're found.
 fn look_for_devices(app: Rc<RefCell<App>>) {
-    let (found, devices) = oneshot::channel();
-    thread::spawn(move || found.send((voice::devices(true), voice::devices(false))));
     slint::spawn_local(async move {
-        let Ok((mut microphones, mut speakers)) = devices.await else {
-            return;
-        };
+        let (mut microphones, mut speakers) = voice::devices().await;
         let mut app = app.borrow_mut();
         let (window, audio) = (app.window(), &app.settings.audio);
         let prefs = window.global::<Prefs>();
@@ -1323,6 +1173,10 @@ impl App {
             Event::Unknown(fingerprint) => {
                 if let Some(entry) = &mut self.entry {
                     entry.fingerprint = Some(fingerprint);
+                    if cfg!(target_arch = "wasm32") {
+                        // Browsers only connect to a server that proves its name, as websites do.
+                        return self.trust();
+                    }
                     self.window()
                         .set_fingerprint(fingerprint.to_string().into());
                 }
@@ -1608,7 +1462,10 @@ impl App {
         window.global::<Tunes>().set_queue(welcome.jukebox.rows());
         let hub = window.global::<Hub>();
         hub.set_address(entry.address.as_str().into());
-        hub.set_fingerprint(server.as_str().into());
+        // (Browsers don't tell it: what's kept of it there is made of its address.)
+        if cfg!(not(target_arch = "wasm32")) {
+            hub.set_fingerprint(server.as_str().into());
+        }
         hub.set_bans(ModelRc::default());
         hub.set_bot_connected(false);
         let first = welcome.layout.first_text();
@@ -1969,7 +1826,7 @@ impl App {
     /// Shows the channels on the left.
     fn show_places(&self) {
         let Some(chat) = &self.chat else { return };
-        let calls = chat.layout.show(&Around {
+        let around = Around {
             rooms: &chat.rooms,
             logs: &chat.logs,
             calls: &self.calls,
@@ -1977,8 +1834,12 @@ impl App {
             active: &chat.active,
             muted: &chat.muted,
             now: Instant::now(),
-        });
-        badge::show(&self.window(), calls);
+        };
+        let (window, calls) = (self.window(), chat.layout.show(&around));
+        window
+            .global::<Places>()
+            .set_news(chat.layout.news(&around));
+        badge::show(&window, calls);
     }
 
     /// Shows who's on the server.
