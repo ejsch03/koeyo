@@ -1,12 +1,14 @@
-//! A page is as new as the website had it when it was opened. It may stay open for days, so every
-//! now and then this looks whether the website has a newer one, which only takes a reload.
+//! A page is as new as the website had it when it was opened, so there's nothing for the user to
+//! update. It may stay open for days, though: every now and then this looks whether the website has
+//! a newer one, and loads that once it takes nothing from the user.
 
 use super::web::page;
-use anyhow::Result;
 use koeyo_common::time::{Duration, sleep};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 use tokio::sync::Notify;
+use tracing::info;
+use web_sys::{Event, Storage};
 
 /// What the website says of the koeyo that it has: beside the page.
 const MANIFEST: &str = "build.json";
@@ -15,21 +17,33 @@ const MANIFEST: &str = "build.json";
 const FIRST: Duration = Duration::from_secs(60);
 const EVERY: Duration = Duration::from_secs(15 * 60);
 
+/// How often it's tried again to load a newer one, while the user would lose something by that.
+const AGAIN: Duration = Duration::from_secs(60);
+
+/// Someone who only looks at another tab for a moment comes back to the same page.
+const AWAY: Duration = Duration::from_secs(10);
+
+/// What the browser keeps for this tab, until it's closed: where the user was, for the page that
+/// comes next, and which build was loaded last because it was newer.
+const PLACE: &str = "koeyo/place";
+const LOADED: &str = "koeyo/loaded";
+
+thread_local! {
+    /// It's to be looked now.
+    static NOW: Rc<Notify> = Rc::default();
+}
+
 /// This build, as they're numbered: when it was published.
 fn build() -> Option<u64> {
     option_env!("KOEYO_BUILD").and_then(|build| build.parse().ok())
 }
 
-/// This koeyo, as it's shown.
-pub fn version() -> String {
-    named(env!("CARGO_PKG_VERSION"), build())
-}
-
-/// A koeyo as it's shown: its version, and when it was published, for the version may well be
+/// This koeyo, as it's shown: its version, and when it was published, for the version may well be
 /// the same.
-pub fn named(version: &str, build: Option<u64>) -> String {
+pub fn version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
     let published =
-        build.and_then(|build| jiff::Timestamp::from_second(i64::try_from(build).ok()?).ok());
+        build().and_then(|build| jiff::Timestamp::from_second(i64::try_from(build).ok()?).ok());
     let Some(published) = published else {
         return version.into();
     };
@@ -38,79 +52,93 @@ pub fn named(version: &str, build: Option<u64>) -> String {
 }
 
 /// What the website says of itself.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Manifest {
-    pub build: u64,
-    pub version: String,
+#[derive(Deserialize)]
+struct Manifest {
+    build: u64,
 }
 
-/// A newer one.
-#[derive(Debug)]
-pub struct Ready {
-    pub manifest: Manifest,
+/// Where the user was, as far as they'd notice if they weren't anymore.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// The text channel that showed.
+    pub channel: Option<i64>,
+    pub muted: bool,
+    pub deafened: bool,
 }
 
-impl Ready {
-    /// It's never up to the user.
-    pub const fn by_hand(&self) -> bool {
-        false
-    }
-
-    /// Opens it, in place of this one. Returns whether that's all there's to do.
-    pub fn install(&self) -> Result<bool> {
-        let _ = page::window().location().reload();
-        Ok(false)
-    }
+/// What the browser keeps for this tab, if it does.
+fn kept() -> Option<Storage> {
+    page::window().session_storage().ok()?
 }
 
-/// What looking for a newer one is at, or what came of it.
-#[derive(Debug)]
-pub enum State {
-    Looking,
-    /// (That takes no time here.)
-    #[expect(dead_code)]
-    Fetching(String),
-    Newest,
-    Ready(Ready),
-    /// Why it isn't known, for the user.
-    Failed(String),
+/// Where the user was before this page took the place of an older one. (Only once: when they load it
+/// again themselves, it starts as always.)
+pub fn place() -> Option<Place> {
+    let kept = kept()?;
+    let place = kept.get_item(PLACE).ok()??;
+    let _ = kept.remove_item(PLACE);
+    serde_json::from_str(&place).ok()
 }
 
-/// Has a newer one looked for before it's time to.
-pub struct Looks(Rc<Notify>);
-
-impl Looks {
-    pub fn now(&self) {
-        self.0.notify_one();
-    }
+/// Looks whether there's a newer one, before it's time to.
+pub fn look() {
+    NOW.with(|now| now.notify_one());
 }
 
-/// Looks for newer ones, and says how that goes. If this one isn't from a website that says so,
-/// returns why, for the user.
-pub fn watch(said: impl Fn(State) + 'static) -> Result<Looks, &'static str> {
-    let ours = build().ok_or("This koeyo wasn't made to be released, so it isn't updated.")?;
-    let asked = Rc::new(Notify::new());
-    let looks = Looks(asked.clone());
+/// Sees to it that the page is the newest one. `may_go` says where the user is, if they'd lose
+/// nothing just now by the page being loaded anew.
+pub fn keep_new(may_go: impl Fn() -> Option<Place> + 'static) {
+    // (One that isn't from a website that says so stays what it is.)
+    let Some(ours) = build() else { return };
+    page::hear(&page::document(), "visibilitychange", |_: Event| {
+        if page::document().hidden() {
+            look();
+        }
+    });
+    let asked = NOW.with(Rc::clone);
     wasm_bindgen_futures::spawn_local(async move {
         let mut wait = FIRST;
+        let mut newer = None;
         loop {
-            let is_asked = tokio::select! {
-                () = asked.notified() => true,
-                () = sleep(wait) => false,
-            };
-            wait = EVERY;
-            if is_asked {
-                said(State::Looking);
+            tokio::select! {
+                () = asked.notified() => if page::document().hidden() { sleep(AWAY).await },
+                () = sleep(wait) => {}
             }
-            let manifest = page::read(MANIFEST).await;
-            let manifest = manifest.and_then(|text| serde_json::from_str::<Manifest>(&text).ok());
-            match manifest {
-                Some(manifest) if manifest.build > ours => said(State::Ready(Ready { manifest })),
-                Some(_) if is_asked => said(State::Newest),
-                None if is_asked => said(State::Failed("The website doesn't answer.".into())),
-                _ => {}
+            if newer.is_none() {
+                newer = published().await.filter(|build| *build > ours);
+            }
+            wait = if newer.is_some() { AGAIN } else { EVERY };
+            if let Some(build) = newer
+                && let Some(place) = may_go()
+                && !load(build, place)
+            {
+                // It doesn't work with this one, but may with the next.
+                (newer, wait) = (None, EVERY);
             }
         }
     });
-    Ok(looks)
+}
+
+/// The build that the website has.
+async fn published() -> Option<u64> {
+    let manifest = page::read(MANIFEST).await?;
+    let manifest: Manifest = serde_json::from_str(&manifest).ok()?;
+    Some(manifest.build)
+}
+
+/// Loads what the website has now, which is that build, in place of this page. Returns whether it
+/// does: if that was tried before, and this is what came of it, it would go on forever.
+fn load(build: u64, place: Place) -> bool {
+    let Some(kept) = kept() else { return false };
+    let build = build.to_string();
+    if kept.get_item(LOADED).ok().flatten().as_ref() == Some(&build) {
+        return false;
+    }
+    let place = serde_json::to_string(&place).expect("that's plain data");
+    // (Without a note of it, it isn't tried at all.)
+    if kept.set_item(LOADED, &build).is_err() || kept.set_item(PLACE, &place).is_err() {
+        return false;
+    }
+    info!("the website has a newer koeyo: {build}");
+    page::window().location().reload().is_ok()
 }

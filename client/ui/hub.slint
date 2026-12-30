@@ -11,7 +11,8 @@ export struct LookRow {
     text: color,
 }
 
-// Updates: which koeyo this is, and a newer one once it's fetched and checked.
+// Updates: which koeyo this is, and a newer one once it's fetched and checked. (There never is one
+// in a browser: pages see to it themselves that they're the newest.)
 export global Updates {
     in property <string> version;
     // Without when that was published.

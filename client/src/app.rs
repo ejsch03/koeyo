@@ -14,6 +14,8 @@ mod options;
 #[cfg_attr(target_arch = "wasm32", path = "web/outside.rs")]
 mod outside;
 mod setup;
+#[cfg_attr(target_arch = "wasm32", path = "web/renew.rs")]
+mod updates;
 
 use crate::{
     AppWindow, CommandRow, Crowd, Devices, Hub, Lending, MessageRow, Named, Page, Places, Prefs,
@@ -86,7 +88,11 @@ struct App {
     /// The fingerprint of the server that those are from.
     media_of: String,
     /// A newer koeyo's installer, once it's fetched and checked.
+    #[cfg(not(target_arch = "wasm32"))]
     update: Option<crate::update::Ready>,
+    /// The channel that showed on the page that this one took the place of.
+    #[cfg(target_arch = "wasm32")]
+    showed: Option<ChannelId>,
     /// Messages that name the user in channels that they haven't looked at since.
     calls: Calls,
     popups: Popups,
@@ -352,7 +358,10 @@ pub fn start(
             let _ = slint::invoke_from_event_loop(|| with_app(|app| app.inked(code, parts)));
         })),
         media_of: String::new(),
+        #[cfg(not(target_arch = "wasm32"))]
         update: None,
+        #[cfg(target_arch = "wasm32")]
+        showed: None,
         commands,
         settings,
         path,
@@ -726,22 +735,11 @@ fn wire_globals(window: &AppWindow, app: &Rc<RefCell<App>>) {
     let on = app.clone();
     tunes.on_seek(move |fraction| on.borrow_mut().seek(fraction));
 
-    // Newer koeyos, as they're looked for.
-    let updates = window.global::<crate::Updates>();
-    let looks = crate::update::watch(|state| {
-        let _ = slint::invoke_from_event_loop(move || with_app(|app| app.update_is(state)));
-    });
-    match looks {
-        Ok(looks) => updates.on_look(move || looks.now()),
-        Err(why) => updates.set_why_not(why.into()),
-    }
-    let on = app.clone();
-    updates.on_install(move || on.borrow().install_update());
-
     files::wire(window, app);
     manage::wire(window, app);
     options::wire(window, app);
     setup::wire(window, app);
+    updates::wire(window, app);
 }
 
 /// Files that the browser says were pasted: whether koeyo has a use for them.
@@ -1277,6 +1275,9 @@ impl App {
         let address = self.settings.address.clone();
         let can_resume = self.settings.token(&address).is_some();
         self.show_form(why);
+        // (The server may be a newer one, that this page is too old for.)
+        #[cfg(target_arch = "wasm32")]
+        crate::update::look();
         let lost = was_in || was_resuming && self.reconnects > 0;
         let wait = RECONNECTS.get(self.reconnects).copied();
         let (true, true, Some(wait)) = (can_resume, lost, wait) else {
@@ -1471,6 +1472,8 @@ impl App {
         hub.set_bans(ModelRc::default());
         hub.set_bot_connected(false);
         let first = welcome.layout.first_text();
+        #[cfg(target_arch = "wasm32")]
+        let first = self.showed_before(&welcome.layout).or(first);
         self.chat = Some(Chat {
             editing: None,
             set_aside: String::new(),
@@ -1859,56 +1862,6 @@ impl App {
             &playing,
             &chat.nicknames,
         );
-    }
-
-    /// Shows what looking for a newer koeyo is at, or what came of it.
-    fn update_is(&mut self, state: crate::update::State) {
-        use crate::update::State;
-        let window = self.window();
-        let updates = window.global::<crate::Updates>();
-        updates.set_looking(matches!(state, State::Looking | State::Fetching(_)));
-        updates.set_failed(matches!(state, State::Failed(_)));
-        let said = match state {
-            State::Looking => "Looking for a newer one…".into(),
-            State::Fetching(version) => format!("Getting koeyo {version}…"),
-            State::Newest => {
-                self.update = None;
-                updates.set_ready(false);
-                let long_clock = self.settings.preferences.long_clock;
-                let now = log::clock(&jiff::ZonedDateTime::now(), long_clock);
-                format!("This is the newest one. (Looked at {now}.)")
-            }
-            State::Ready(ready) => {
-                self.update_ready(ready);
-                "There's a newer one.".into()
-            }
-            State::Failed(why) => why,
-        };
-        updates.set_said(said.into());
-    }
-
-    /// A newer koeyo was fetched and checked.
-    fn update_ready(&mut self, ready: crate::update::Ready) {
-        let window = self.window();
-        let updates = window.global::<crate::Updates>();
-        let named = crate::update::named(&ready.manifest.version, Some(ready.manifest.build));
-        updates.set_ready_version(named.into());
-        updates.set_by_hand(ready.by_hand());
-        updates.set_ready(true);
-        self.update = Some(ready);
-    }
-
-    /// It installs, which closes this koeyo; the new one starts. (Or the user is shown where to
-    /// get it.)
-    fn install_update(&self) {
-        let Some(ready) = &self.update else { return };
-        match ready.install() {
-            Ok(true) => drop(slint::quit_event_loop()),
-            Ok(false) => {}
-            Err(e) => self
-                .window()
-                .set_notice(format!("The update can't be installed: {e:#}.").into()),
-        }
     }
 
     /// The user clicked so far along the song that plays.

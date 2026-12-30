@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds koeyo for browsers (see app.sh for what that takes), and puts it on the website, under
-# /app/. Pages that are open notice, and offer to load it.
+# /app/. Pages that are open notice, and load it once nobody looks at them.
 # `publish-web.sh --dry-run` leaves the result in target/website-app.
 #
 # Servers have to take browsers for it to be of use to anyone: see "In a browser" in the README.

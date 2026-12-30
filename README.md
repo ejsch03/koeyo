@@ -125,7 +125,8 @@ They're kept on the computer, for whoever uses it (`client/src/settings.rs`), bu
 - **System**: opening koeyo when the computer starts, with its window or only beside the clock;
   whether closing the window quits, and whether minimizing it hides it, too. (Not with Wayland,
   which doesn't tell apps that they're minimized.)
-- **Updates**: a button that looks for a newer koeyo at once, and one that installs it.
+- **Updates**: a button that looks for a newer koeyo at once, and one that installs it. (Not in a
+  browser, where it's always the newest one.)
 - **About**: the version, the website and the source code.
 
 What opens when the computer starts is written where the system keeps that
@@ -499,7 +500,10 @@ install it (it takes `rustup target add wasm32-unknown-unknown`, and
 website/publish-web.sh         # or with --dry-run, to only have it in target/website-app
 ```
 
-Pages that are open notice a newer one within 15 minutes, and offer to load it.
+Whoever opens the page gets the newest one. Pages that are open notice within 15 minutes that there's
+a newer one, and load it by themselves (`client/src/web/update.rs`), once nobody looks at them and
+nothing would be lost: not during a call, nor with a message half written. Where the user was, they
+are again.
 
 Clients update themselves: when they open, every 15 minutes, and when their user asks for it
 (Settings, Updates), they read `update.json` (Windows') or

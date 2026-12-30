@@ -1037,7 +1037,8 @@ export component SettingsPage inherits Rectangle {
                                 if !Shape.touch: TabButton { name: "Keyboard"; icon: Icons.keyboard; tab: Tab.keyboard; }
                                 // (A browser sees to all of that for its pages.)
                                 if !Shape.page: TabButton { name: "System"; icon: Icons.power; tab: Tab.system; }
-                                TabButton { name: "Updates"; icon: Icons.download; tab: Tab.updates; news: Updates.ready; }
+                                // (A page is the newest one anyway: it sees to that by itself.)
+                                if !Shape.page: TabButton { name: "Updates"; icon: Icons.download; tab: Tab.updates; news: Updates.ready; }
                                 TabButton { name: "About"; icon: Icons.info; tab: Tab.about; }
                             }
                         }
