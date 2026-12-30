@@ -160,6 +160,8 @@ impl Share {
         let heard = move |event| match event {
             act::Event::Held(held) => tell(Event::Held(held)),
             act::Event::TakenBack => tell(Event::TakenBack),
+            #[cfg(windows)]
+            act::Event::Blocked => tell(Event::Blocked),
             #[cfg(target_os = "linux")]
             act::Event::Refused(why) => tell(Event::Refused(why)),
             act::Event::Pictured(pictured) => {

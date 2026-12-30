@@ -203,6 +203,8 @@ pub mod share {
         Held(bool),
         /// The user took control back, with the keys that do so.
         TakenBack,
+        /// Windows doesn't let whoever controls it move the pointer.
+        Blocked,
         /// Nobody can control it, for that reason if the user doesn't know it: some desktops ask
         /// them.
         Refused(Option<String>),

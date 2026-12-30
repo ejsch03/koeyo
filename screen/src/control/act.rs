@@ -6,7 +6,8 @@
 //! keeps them from what they can't see. It isn't a wall: an app can be told to open others.)
 //!
 //! Windows doesn't let one app use another that runs as administrator, unless it does too, nor
-//! the screen that asks whether to allow that.
+//! the screen that asks whether to allow that. While such an app is in front, it may not even move
+//! the pointer, and doesn't say so: hence it's looked whether that goes where it's put.
 
 use super::{
     MARK, SHAPES,
@@ -31,7 +32,8 @@ use std::{
     time::{Duration, Instant},
 };
 use windows::Win32::{
-    Foundation::{HWND, POINT},
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromPoint},
     UI::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         Input::KeyboardAndMouse::*,
@@ -56,6 +58,12 @@ const SEEN: Duration = Duration::from_secs(1);
 /// the jump for a jerk of it, as browser games did whose pointer was put where the viewer's was.
 const UNHEARD: Duration = Duration::from_millis(500);
 
+/// Once the pointer didn't go where it was put, it's put there in another way too, for so long.
+const HELPED: Duration = Duration::from_secs(5);
+
+/// It's looked so many times whether that helps, until the sharer is told that it doesn't.
+const LOOKS: u32 = 5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Whether the viewer's mouse and keyboard do something here now, rather than there.
@@ -64,6 +72,8 @@ pub enum Event {
     Pictured(bool),
     /// The sharer pressed Ctrl+Alt+Shift+Z, which takes control back.
     TakenBack,
+    /// Windows doesn't let the viewer move the pointer.
+    Blocked,
 }
 
 /// What's lent, and as whom.
@@ -105,6 +115,7 @@ impl Controlled {
             number: 0,
             told: None,
             pictured: true,
+            stuck: Stuck::default(),
             repeat: Repeat::new(),
         };
         thread::Builder::new()
@@ -147,6 +158,7 @@ struct Actor {
     number: u32,
     told: Option<(Instant, Look)>,
     pictured: bool,
+    stuck: Stuck,
     repeat: Repeat,
 }
 
@@ -215,7 +227,10 @@ impl Actor {
     fn look_at_pointer(&mut self, now: Instant) {
         if !self.receiver.holds() {
             (self.told, self.theirs) = (None, None);
-            lock(&self.hands).hidden = None;
+            self.stuck = Stuck::default();
+            let mut hands = lock(&self.hands);
+            (hands.hidden, hands.aim) = (None, None);
+            drop(hands);
             return self.picture(true);
         }
         let mut cursor = CURSORINFO {
@@ -233,6 +248,7 @@ impl Actor {
         if moved && shows && !by_viewer {
             self.theirs = Some(now);
         }
+        self.help_pointer(at, moved, by_viewer && shows, now);
         let by_sharer = self.theirs.is_some_and(|theirs| now < theirs + SEEN);
         let look = match shape(cursor.hCursor) {
             // An app hid it. Games that take the mouse do, and go by how it moves: they put the
@@ -265,12 +281,87 @@ impl Actor {
         self.network.send(datagram);
     }
 
+    /// Sees to it that the pointer, which is there and `moved` or not, goes where the viewer
+    /// just put it, if they did.
+    fn help_pointer(&mut self, at: (i32, i32), moved: bool, pointed: bool, now: Instant) {
+        let mut hands = lock(&self.hands);
+        let aim = hands.aim.filter(|aim| pointed && is_reachable(*aim));
+        match self.stuck.look(at, moved, aim) {
+            Step::Fine => {}
+            Step::Help(to) => {
+                if hands.helped.is_none() {
+                    tracing::info!("the pointer doesn't move: it's put there in another way");
+                }
+                hands.helped = Some(now);
+                put_pointer(to);
+            }
+            Step::GiveUp => {
+                drop(hands);
+                tracing::warn!("Windows doesn't let the viewer move the pointer");
+                (self.tell)(Event::Blocked);
+            }
+        }
+    }
+
     fn picture(&mut self, pictured: bool) {
         if self.pictured != pictured {
             self.pictured = pictured;
             (self.tell)(Event::Pictured(pictured));
         }
     }
+}
+
+/// Finds out whether the pointer goes where it's put.
+#[derive(Default)]
+struct Stuck {
+    /// How many times in a row it didn't.
+    times: u32,
+    /// The sharer knows.
+    told: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Fine,
+    /// It's to be put there in another way.
+    Help((i32, i32)),
+    /// That doesn't help either.
+    GiveUp,
+}
+
+impl Stuck {
+    /// The pointer is `at` there now, and `moved` since the last time or not. `aim` is where the
+    /// viewer just put it, if they did.
+    fn look(&mut self, at: (i32, i32), moved: bool, aim: Option<(i32, i32)>) -> Step {
+        let Some(aim) = aim.filter(|aim| !moved && !is_near(at, *aim)) else {
+            self.times = 0;
+            return Step::Fine;
+        };
+        self.times += 1;
+        if self.times >= LOOKS && !self.told {
+            self.told = true;
+            return Step::GiveUp;
+        }
+        Step::Help(aim)
+    }
+}
+
+/// (It may be rounded.)
+fn is_near(one: (i32, i32), other: (i32, i32)) -> bool {
+    one.0.abs_diff(other.0) <= 2 && one.1.abs_diff(other.1) <= 2
+}
+
+/// Whether the pointer can be there: on a screen, and where no app keeps it from.
+fn is_reachable((x, y): (i32, i32)) -> bool {
+    let mut kept = RECT::default();
+    let is_free = unsafe { GetClipCursor(&mut kept) }.is_err()
+        || (kept.left..kept.right).contains(&x) && (kept.top..kept.bottom).contains(&y);
+    is_free && !unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONULL) }.is_invalid()
+}
+
+/// Puts the pointer there, rather than telling Windows that a mouse did.
+fn put_pointer((x, y): (i32, i32)) {
+    let _ = unsafe { SetCursorPos(x, y) };
 }
 
 /// Whether Ctrl+Alt+Shift+Z is held.
@@ -366,6 +457,10 @@ struct Hands {
     over: bool,
     /// Since when the pointer is hidden, while the viewer holds it.
     hidden: Option<Instant>,
+    /// Where they put it last, unless they moved the mouse since.
+    aim: Option<(i32, i32)>,
+    /// When that had to be done in another way last (see [`HELPED`]).
+    helped: Option<Instant>,
 }
 
 impl Hands {
@@ -375,6 +470,8 @@ impl Hands {
             held: HashSet::new(),
             over: false,
             hidden: None,
+            aim: None,
+            helped: None,
         }
     }
 
@@ -385,16 +482,25 @@ impl Hands {
         match action {
             Action::Point(x, y) => {
                 let area = self.target.area();
-                if let Some(area) = area.filter(|_| self.may_point(Instant::now())) {
-                    mouse(movement(desktop(), pixel_of(area, (x, y))));
+                let now = Instant::now();
+                if let Some(area) = area.filter(|_| self.may_point(now)) {
+                    let to = pixel_of(area, (x, y));
+                    self.aim = Some(to);
+                    mouse(movement(desktop(), to));
+                    if self.helped.is_some_and(|helped| now < helped + HELPED) {
+                        put_pointer(to);
+                    }
                 }
             }
-            Action::Move(right, down) => mouse(MOUSEINPUT {
-                dx: right,
-                dy: down,
-                dwFlags: MOUSEEVENTF_MOVE,
-                ..Default::default()
-            }),
+            Action::Move(right, down) => {
+                self.aim = None;
+                mouse(MOUSEINPUT {
+                    dx: right,
+                    dy: down,
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    ..Default::default()
+                });
+            }
             Action::Turn(vertical, horizontal) if self.is_pointed_at() => {
                 for (turned, wheel) in [
                     (vertical, MOUSEEVENTF_WHEEL),
@@ -712,6 +818,25 @@ mod tests {
         hands.target = Target::Screen(0);
         hands.act(Action::Press(Press::Key(4), true));
         assert!(hands.held.is_empty());
+    }
+
+    #[test]
+    fn a_pointer_that_does_not_move_is_helped() {
+        let mut stuck = Stuck::default();
+        let (here, there) = ((100, 100), (300, 200));
+        // Nobody put it anywhere, it's there, it's on its way, or the sharer has it.
+        assert_eq!(stuck.look(here, false, None), Step::Fine);
+        assert_eq!(stuck.look((301, 199), false, Some(there)), Step::Fine);
+        assert_eq!(stuck.look(here, true, Some(there)), Step::Fine);
+        // It doesn't move, until it's helped.
+        assert_eq!(stuck.look(here, false, Some(there)), Step::Help(there));
+        assert_eq!(stuck.look(there, true, Some(there)), Step::Fine);
+        // Nothing helps, which is told once.
+        for _ in 1..LOOKS {
+            assert_eq!(stuck.look(here, false, Some(there)), Step::Help(there));
+        }
+        assert_eq!(stuck.look(here, false, Some(there)), Step::GiveUp);
+        assert_eq!(stuck.look(here, false, Some(there)), Step::Help(there));
     }
 
     #[test]

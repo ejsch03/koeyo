@@ -265,6 +265,8 @@ extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
             }
             LRESULT(0)
         }
+        // (It gets there if the hook that's to catch it isn't called. The app would scroll.)
+        WM_MOUSEFIRST..=WM_MOUSELAST if pointer != 0 => LRESULT(0),
         WM_ERASEBKGND => LRESULT(1),
         _ => unsafe { DefWindowProcW(window, message, w, l) },
     }

@@ -908,7 +908,7 @@ impl Stage {
         self.show_settings();
     }
 
-    /// How it goes with what the user shares. Returns what to tell them, if it ended.
+    /// How it goes with what the user shares. Returns what to tell them, if there's anything.
     pub fn hear(&mut self, event: share::Event) -> Option<String> {
         let shared = self.shared.as_mut()?;
         match event {
@@ -932,6 +932,11 @@ impl Stage {
                 self.lend(None);
                 None
             }
+            share::Event::Blocked => Some(
+                "Windows doesn't let anyone else move your mouse just now. Most likely, a program that runs as \
+                 administrator is in front: they can go on once another one is."
+                    .into(),
+            ),
             share::Event::Refused(why) => {
                 self.lend(None);
                 why.map(|why| format!("You can't give control: {why}."))

@@ -15,6 +15,11 @@
 //! of keys, nor do other apps' shortcuts. Should they hear of some all the same, the app says so
 //! ([`Controller::typed`]), and those go to the sharer too.
 //!
+//! The mouse is heard both ways, too: what raw input tells of it counts once its hook is silent.
+//! Then the picture's window gets what's done with it, and does nothing. And while only the mouse's
+//! motion counts, which raw input tells, the hook does if that's silent. (Otherwise a pointer that
+//! hid while someone typed would never show again: it takes a movement for that.)
+//!
 //! A thread of its own does it, so it waits for nothing that the app does.
 
 use super::{MARK, keys::*};
@@ -73,6 +78,14 @@ const REHOOK: Duration = Duration::from_secs(1);
 /// only get to it a little later.
 const KNOWN: Duration = Duration::from_secs(1);
 
+/// While the mouse moves and its hook is silent, the pointer is looked at this often, for that
+/// long: raw input may tell of a movement before the pointer goes along.
+const FOLLOW: Duration = Duration::from_millis(4);
+const FOLLOWED: Duration = Duration::from_millis(100);
+
+/// Raw input tells of a motion that the hook heard of by then, or not at all.
+const OWED: Duration = Duration::from_millis(30);
+
 enum Order {
     /// The viewer hands their mouse and keyboard to the sharer, or takes them back.
     Hold(bool),
@@ -116,6 +129,11 @@ impl Controller {
                 down: HashSet::new(),
                 kept: HashSet::new(),
                 heard: HashMap::new(),
+                caught: None,
+                pointer: None,
+                moved: None,
+                owed: None,
+                is_deaf: false,
                 look: Look::Own(Shape::Arrow),
                 at: (0, 0),
                 newest: None,
@@ -360,6 +378,16 @@ struct Hands {
     kept: HashSet<u8>,
     /// When each was heard of last, other than by the app's windows.
     heard: HashMap<u8, Instant>,
+    /// When the mouse's hook was called last.
+    caught: Option<Instant>,
+    /// Where the pointer was here when it was last looked at, and when it moved since then without
+    /// the hook having told.
+    pointer: Option<POINT>,
+    moved: Option<Instant>,
+    /// While only the mouse's motion counts: what the hook heard of it that raw input didn't tell
+    /// yet, since when, and whether that doesn't tell of any.
+    owed: Option<(Instant, (i32, i32))>,
+    is_deaf: bool,
     /// The sharer's pointer, as they said last.
     look: Look,
     at: (u16, u16),
@@ -379,8 +407,11 @@ unsafe impl Send for Hands {}
 /// What's only there while the mouse and keyboard are the sharer's.
 struct AtWork {
     mouse: Hook,
-    /// While only its motion counts.
-    motion: Option<Motion>,
+    /// What hears it as the app's windows would.
+    motion: Option<Listening>,
+    /// While only its motion counts: where the pointer stays. (That's for games that take the
+    /// mouse.)
+    kept_at: Option<RECT>,
     /// Where the mouse is kept.
     clip: RECT,
 }
@@ -429,6 +460,8 @@ impl Hands {
         }
         self.set_at_work(self.wants && ready);
         self.keep_mouse_in();
+        self.follow_pointer(Instant::now());
+        self.pay(Instant::now());
     }
 
     /// Makes the hooks anew, if it's time (see [`REHOOK`]).
@@ -443,8 +476,11 @@ impl Hands {
         }
         if let Some(at_work) = &mut self.at_work {
             at_work.mouse.renew();
+            // (In case the app's own windows took that back.)
+            if let Some(Err(e)) = at_work.motion.as_ref().map(|motion| motion.listen(false)) {
+                tracing::warn!("can't follow the mouse's motion: {e}");
+            }
         }
-        // (In case the app's own windows took that back.)
         self.keep_keys();
     }
 
@@ -472,9 +508,13 @@ impl Hands {
                     return (self.tell)(false);
                 }
             };
+            let motion = (Listening::start(MOUSE))
+                .inspect_err(|e| tracing::warn!("can't follow the mouse's motion: {e:#}"))
+                .ok();
             self.at_work = Some(AtWork {
                 mouse,
-                motion: None,
+                motion,
+                kept_at: None,
                 clip: RECT::default(),
             });
             // The keyboard's is made anew too, to come first as well: right after this, as a hook
@@ -482,7 +522,8 @@ impl Hands {
             self.hooked = None;
             self.sender.hold(true, now);
             self.keep_mouse_in();
-            if let Some(at) = pointer_at() {
+            self.pointer = pointer_at();
+            if let Some(at) = self.pointer {
                 self.point(at, now);
             }
             self.set_look(Look::Own(Shape::Arrow));
@@ -517,18 +558,15 @@ impl Hands {
         let Some((_, shown)) = self.places() else {
             return;
         };
-        let Some(AtWork { motion, clip, .. }) = &mut self.at_work else {
+        let Some(AtWork { kept_at, clip, .. }) = &mut self.at_work else {
             return;
         };
-        let wanted = match motion {
-            Some(motion) => motion.kept_at,
-            None => RECT {
-                left: shown.x,
-                top: shown.y,
-                right: shown.x + shown.width,
-                bottom: shown.y + shown.height,
-            },
-        };
+        let wanted = kept_at.unwrap_or(RECT {
+            left: shown.x,
+            top: shown.y,
+            right: shown.x + shown.width,
+            bottom: shown.y + shown.height,
+        });
         // (Windows lets it go by itself now and then. What it keeps it to is within the screens.)
         let mut now = RECT::default();
         let _ = unsafe { GetClipCursor(&mut now) };
@@ -555,13 +593,18 @@ impl Hands {
         let Some(at_work) = &mut self.at_work else {
             return;
         };
-        if at_work.motion.is_some() != (look == Look::Hidden) {
-            // (The one before ends first.)
-            let ended = at_work.motion.take().is_some();
-            if look == Look::Hidden {
-                at_work.motion = (Motion::start())
-                    .inspect_err(|e| tracing::warn!("can't follow the mouse's motion: {e:#}"))
-                    .ok();
+        let only_motion = look == Look::Hidden && at_work.motion.is_some();
+        if at_work.kept_at.is_some() != only_motion {
+            self.owed = None;
+            let ended = at_work.kept_at.take().is_some();
+            if only_motion {
+                let at = pointer_at().unwrap_or_default();
+                at_work.kept_at = Some(RECT {
+                    left: at.x,
+                    top: at.y,
+                    right: at.x + 1,
+                    bottom: at.y + 1,
+                });
             }
             self.keep_mouse_in();
             if ended && let Some((picture, _)) = self.places() {
@@ -572,6 +615,7 @@ impl Hands {
                 let x = at(self.at.0, picture.x, picture.width);
                 let y = at(self.at.1, picture.y, picture.height);
                 let _ = unsafe { SetCursorPos(x, y) };
+                self.pointer = pointer_at();
             }
         }
         self.canvas.look(Some(look));
@@ -643,17 +687,105 @@ impl Hands {
             && held(LEFT_SHIFT, RIGHT_SHIFT)
     }
 
+    /// Whether the mouse's hook is silent. (What raw input tells comes after it was called.)
+    fn is_unheard(&self, now: Instant) -> bool {
+        self.caught.is_none_or(|caught| now >= caught + KNOWN)
+    }
+
+    /// Puts the sharer's pointer where it is here, if the mouse's hook doesn't tell.
+    fn follow_pointer(&mut self, now: Instant) {
+        let counts = |at_work: &AtWork| at_work.kept_at.is_none();
+        if !self.at_work.as_ref().is_some_and(counts) || !self.is_unheard(now) {
+            return;
+        }
+        let at = pointer_at();
+        if at != self.pointer {
+            self.pointer = at;
+            self.moved = Some(now);
+            if let Some(at) = at {
+                self.point(at, now);
+            }
+        }
+    }
+
+    /// Raw input told how far the mouse moved.
+    fn motion(&mut self, by: (i32, i32), now: Instant) {
+        (self.owed, self.is_deaf) = (None, false);
+        self.sender.nudge(by.0, by.1, now);
+    }
+
+    /// The hook heard that the mouse moved so far, which raw input tells better: without what
+    /// this Windows makes of it. If it does.
+    fn owe(&mut self, by: (i32, i32), now: Instant) {
+        if by == (0, 0) {
+            return;
+        }
+        if self.is_deaf {
+            return self.sender.nudge(by.0, by.1, now);
+        }
+        let (_, owed) = self.owed.get_or_insert((now, (0, 0)));
+        *owed = (owed.0 + by.0, owed.1 + by.1);
+    }
+
+    /// Goes by what the hook heard, if raw input didn't tell of it. (That's for when all that came
+    /// was taken: if this thread was held up, raw input may still be waiting for it.)
+    fn pay(&mut self, now: Instant) {
+        if let Some((_, by)) = self.owed.take_if(|(since, _)| now >= *since + OWED) {
+            if !self.is_deaf {
+                tracing::warn!("raw input doesn't tell of the mouse's motion: the hook does");
+            }
+            self.is_deaf = true;
+            self.sender.nudge(by.0, by.1, now);
+        }
+    }
+
+    /// Takes what raw input tells of the mouse: its motion, if that's what counts, and everything
+    /// if its hook is silent.
+    fn raw_mouse(&mut self, mouse: &RAWMOUSE) {
+        let Some(at_work) = &self.at_work else {
+            return;
+        };
+        let only_motion = at_work.kept_at.is_some();
+        if !self.is_ready() {
+            return;
+        }
+        let now = Instant::now();
+        // (Those that tell where they are, such as tablets, have no motion to speak of.)
+        let moves = mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0;
+        if only_motion && moves && (mouse.lLastX, mouse.lLastY) != (0, 0) {
+            self.motion((mouse.lLastX, mouse.lLastY), now);
+        }
+        if self.is_unheard(now) {
+            self.moved = Some(now);
+            self.follow_pointer(now);
+            let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
+            let (buttons, turned) = done(mouse, swapped);
+            for (button, down) in buttons {
+                self.sender.press(Press::Button(button), down, now);
+            }
+            if turned != (0, 0) {
+                self.sender.turn(turned.0, turned.1, now);
+            }
+        }
+        self.send();
+    }
+
     /// Takes what a hook tells of the mouse. Returns whether nothing here is to get it.
     fn mouse(&mut self, what: u32, mouse: &MSLLHOOKSTRUCT) -> bool {
         let Some(at_work) = &self.at_work else {
             return false;
         };
-        let has_motion = at_work.motion.is_some();
+        let kept_at = at_work.kept_at;
+        let now = Instant::now();
+        self.caught = Some(now);
         if !self.is_ready() {
             return false;
         }
-        let now = Instant::now();
-        if !has_motion {
+        if let Some(kept) = kept_at {
+            // (It's told where the pointer would go, which it doesn't.)
+            self.owe((mouse.pt.x - kept.left, mouse.pt.y - kept.top), now);
+        } else {
+            self.pointer = Some(mouse.pt);
             self.point(mouse.pt, now);
         }
         let data = (mouse.mouseData >> 16) as u16;
@@ -686,14 +818,6 @@ impl Hands {
         what != WM_MOUSEMOVE
     }
 
-    /// The mouse moved so far, in its own counts.
-    fn moved(&mut self, right: i32, down: i32) {
-        if self.at_work.is_some() && self.is_ready() {
-            self.sender.nudge(right, down, Instant::now());
-            self.send();
-        }
-    }
-
     /// Tells the sharer what there is to tell by now.
     fn send(&mut self) {
         if let Some(datagram) = self.sender.take(Instant::now()) {
@@ -705,8 +829,47 @@ impl Hands {
     fn wait(&self) -> Duration {
         let now = Instant::now();
         let due = self.sender.due(now);
-        due.map_or(LOOK, |due| due.saturating_duration_since(now).min(LOOK))
+        let follows = self.moved.is_some_and(|moved| now < moved + FOLLOWED);
+        let look = match self.owed {
+            Some((since, _)) => (since + OWED).saturating_duration_since(now),
+            None if follows => FOLLOW,
+            None => LOOK,
+        };
+        due.map_or(look, |due| due.saturating_duration_since(now).min(look))
     }
+}
+
+/// What raw input tells of buttons, and how far the wheels turned: away from the user, and to the
+/// right. (It goes by where the buttons are, so those that are `swapped` mean the other one.)
+fn done(mouse: &RAWMOUSE, swapped: bool) -> (Vec<(Button, bool)>, (i32, i32)) {
+    // SAFETY: both are numbers.
+    let (flags, turned) = unsafe {
+        let buttons = mouse.Anonymous.Anonymous;
+        (u32::from(buttons.usButtonFlags), buttons.usButtonData)
+    };
+    let (left, right) = match swapped {
+        true => (Button::Right, Button::Left),
+        false => (Button::Left, Button::Right),
+    };
+    let buttons = [
+        (RI_MOUSE_LEFT_BUTTON_DOWN, left, true),
+        (RI_MOUSE_LEFT_BUTTON_UP, left, false),
+        (RI_MOUSE_RIGHT_BUTTON_DOWN, right, true),
+        (RI_MOUSE_RIGHT_BUTTON_UP, right, false),
+        (RI_MOUSE_MIDDLE_BUTTON_DOWN, Button::Middle, true),
+        (RI_MOUSE_MIDDLE_BUTTON_UP, Button::Middle, false),
+        (RI_MOUSE_BUTTON_4_DOWN, Button::Back, true),
+        (RI_MOUSE_BUTTON_4_UP, Button::Back, false),
+        (RI_MOUSE_BUTTON_5_DOWN, Button::Forward, true),
+        (RI_MOUSE_BUTTON_5_UP, Button::Forward, false),
+    ];
+    let pressed = buttons.into_iter().filter(|(flag, ..)| flags & flag != 0);
+    let turned = i32::from(turned.cast_signed());
+    let by = |wheel| if flags & wheel != 0 { turned } else { 0 };
+    (
+        pressed.map(|(_, button, down)| (button, down)).collect(),
+        (by(RI_MOUSE_WHEEL), by(RI_MOUSE_HWHEEL)),
+    )
 }
 
 fn pointer_at() -> Option<POINT> {
@@ -821,28 +984,6 @@ fn registered(kind: RAWINPUTDEVICE) -> Option<RAWINPUTDEVICE> {
     there.iter().find(is_it).copied()
 }
 
-/// Follows the mouse's own motion, however the pointer moves: for games that take the mouse. The
-/// pointer stays where it is.
-struct Motion {
-    _listening: Listening,
-    kept_at: RECT,
-}
-
-impl Motion {
-    fn start() -> Result<Self> {
-        let at = pointer_at().unwrap_or_default();
-        Ok(Self {
-            _listening: Listening::start(MOUSE)?,
-            kept_at: RECT {
-                left: at.x,
-                top: at.y,
-                right: at.x + 1,
-                bottom: at.y + 1,
-            },
-        })
-    }
-}
-
 extern "system" fn on_input(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if message == WM_INPUT {
         let mut input = RAWINPUT::default();
@@ -854,13 +995,8 @@ extern "system" fn on_input(window: HWND, message: u32, w: WPARAM, l: LPARAM) ->
         if got != u32::MAX && input.header.dwType == RIM_TYPEMOUSE.0 {
             // SAFETY: that's what it is, for mice.
             let mouse = unsafe { input.data.mouse };
-            // (Those that tell where they are, such as tablets, have no motion to speak of.)
-            let moves = mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0;
-            if moves
-                && (mouse.lLastX, mouse.lLastY) != (0, 0)
-                && mouse.ulExtraInformation as usize != MARK
-            {
-                with(|hands| hands.moved(mouse.lLastX, mouse.lLastY));
+            if mouse.ulExtraInformation as usize != MARK {
+                with(|hands| hands.raw_mouse(&mouse));
             }
         } else if got != u32::MAX && input.header.dwType == RIM_TYPEKEYBOARD.0 {
             // SAFETY: that's what it is, for keyboards.
@@ -941,6 +1077,11 @@ mod tests {
             down: HashSet::new(),
             kept: HashSet::new(),
             heard: HashMap::new(),
+            caught: None,
+            pointer: None,
+            moved: None,
+            owed: None,
+            is_deaf: false,
             look: Look::Pictured,
             at: (0, 0),
             newest: None,
@@ -1024,6 +1165,100 @@ mod tests {
         assert_eq!(raw(VIRTUAL_KEY(NO_KEY), 0x45, 0), None);
         // Print Screen comes after a made-up Shift.
         assert_eq!(raw(VIRTUAL_KEY(NO_KEY), 0x2a, RI_KEY_E0), None);
+    }
+
+    fn raw_mouse(flags: u32, data: u16) -> RAWMOUSE {
+        let mut mouse = RAWMOUSE::default();
+        mouse.Anonymous.Anonymous.usButtonFlags = flags as u16;
+        mouse.Anonymous.Anonymous.usButtonData = data;
+        mouse
+    }
+
+    #[test]
+    fn buttons_and_wheels_are_the_same_either_way() {
+        let told = |flags, data| done(&raw_mouse(flags, data), false);
+        assert_eq!(told(0, 0), (vec![], (0, 0)));
+        let (down, up) = (RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP);
+        assert_eq!(told(down, 0), (vec![(Button::Left, true)], (0, 0)));
+        assert_eq!(told(up, 0), (vec![(Button::Left, false)], (0, 0)));
+        let both = told(RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_BUTTON_4_UP, 0);
+        assert_eq!(both.0, [(Button::Right, true), (Button::Back, false)]);
+        // Towards the user, and to the right.
+        assert_eq!(
+            told(RI_MOUSE_WHEEL, (-120_i16).cast_unsigned()).1,
+            (-120, 0)
+        );
+        assert_eq!(told(RI_MOUSE_HWHEEL, 120).1, (0, 120));
+        // The hook goes by what they mean, and this by where they are.
+        let swapped = |flags| done(&raw_mouse(flags, 0), true).0;
+        assert_eq!(swapped(down), [(Button::Right, true)]);
+        assert_eq!(swapped(RI_MOUSE_RIGHT_BUTTON_UP), [(Button::Left, false)]);
+        assert_eq!(
+            swapped(RI_MOUSE_MIDDLE_BUTTON_DOWN),
+            [(Button::Middle, true)]
+        );
+    }
+
+    #[test]
+    fn raw_input_counts_once_the_hook_is_silent() {
+        let (mut hands, _surface) = hands(Arc::default(), Arc::default());
+        let now = Instant::now();
+        assert!(hands.is_unheard(now));
+        hands.caught = Some(now);
+        assert!(!hands.is_unheard(now) && !hands.is_unheard(now + KNOWN / 2));
+        assert!(hands.is_unheard(now + KNOWN));
+        // The pointer is looked at more often for as long as it moves.
+        assert_eq!(hands.wait(), LOOK);
+        hands.moved = Some(Instant::now());
+        assert_eq!(hands.wait(), FOLLOW);
+        // (Nothing is at work.)
+        hands.caught = None;
+        hands.raw_mouse(&raw_mouse(RI_MOUSE_LEFT_BUTTON_DOWN, 0));
+        assert!(hands.sender.due(Instant::now()).is_none());
+    }
+
+    #[test]
+    fn the_hook_tells_of_motion_that_raw_input_does_not() {
+        let (network, told) = (Arc::<Kept>::default(), Arc::default());
+        let (mut hands, _surface) = hands(network.clone(), told);
+        let mut receiver = InputReceiver::new(LOAN);
+        // How far the sharer is to move it, by what was told since the last time.
+        let mut moved = |hands: &mut Hands| {
+            thread::sleep(Duration::from_millis(2));
+            hands.send();
+            let mut by = (0, 0);
+            for datagram in lock(&network.0).drain(..) {
+                let (_, _, content) = datagram::open(&datagram).unwrap();
+                receiver.receive(&content, |action| {
+                    if let Action::Move(right, down) = action {
+                        by = (by.0 + right, by.1 + down);
+                    }
+                });
+            }
+            by
+        };
+        let start = Instant::now();
+        // (What's told is what happened by now, so all of this did.)
+        thread::sleep(OWED * 3);
+        // Raw input is right behind it: then that's what counts, and nothing twice.
+        hands.owe((5, 1), start);
+        assert!(hands.wait() <= OWED);
+        hands.pay(start + OWED / 2);
+        assert_eq!(moved(&mut hands), (0, 0));
+        hands.motion((9, 2), start + OWED / 2);
+        hands.pay(start + OWED * 2);
+        assert_eq!(moved(&mut hands), (9, 2));
+        // It doesn't come: that's found out once, and then it's told at once.
+        hands.owe((5, 1), start);
+        hands.owe((-2, 1), start + OWED / 2);
+        hands.pay(start + OWED);
+        assert_eq!(moved(&mut hands), (3, 2));
+        hands.owe((4, 0), start + OWED);
+        assert_eq!(moved(&mut hands), (4, 0));
+        // Until it does.
+        hands.motion((1, 0), start + OWED);
+        hands.owe((7, 7), start + OWED);
+        assert_eq!(moved(&mut hands), (1, 0));
     }
 
     #[test]
