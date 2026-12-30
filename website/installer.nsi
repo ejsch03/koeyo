@@ -51,16 +51,19 @@ VIAddVersionKey "LegalCopyright" "koeyo"
 !macroend
 
 ; An update may bring another icon. A koeyo that's pinned to the taskbar keeps the old one until
-; Windows is told of that: of the image it has for this program, by its number.
+; Windows is told twice: that icons may have changed (then it forgets those that it has), and, a
+; little later, that this program's did (then the taskbar gets it again). Neither is enough alone.
 !macro NewIcon PROGRAM
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
+  Sleep 4000
   System::Call '*(p, i, i, &w260, &w80) p .r1'
-  ; (692 is that structure's size, and 0x4000 asks for the number.)
+  ; (692 is that structure's size, and 0x4000 asks for the number of the program's image.)
   System::Call 'shell32::SHGetFileInfoW(w "${PROGRAM}", i 0, p r1, i 692, i 0x4000)'
   System::Call '*$1(p, i .r2)'
   System::Free $1
   System::Call 'shell32::SHUpdateImageW(w "${PROGRAM}", i 0, i 0, i r2)'
-  ; (That the file changed, too, and to pass it all on before the installer ends.)
-  System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x1005, w "${PROGRAM}", p 0)'
+  ; (An event without a file, only to pass the last one on before the installer ends.)
+  System::Call 'shell32::SHChangeNotify(i 0, i 0x1000, p 0, p 0)'
 !macroend
 
 Section
@@ -72,7 +75,6 @@ Section
 
   CreateShortcut "$SMPROGRAMS\koeyo.lnk" "$INSTDIR\koeyo.exe"
   CreateShortcut "$DESKTOP\koeyo.lnk" "$INSTDIR\koeyo.exe"
-  !insertmacro NewIcon "$INSTDIR\koeyo.exe"
 
   ; For Windows' list of installed apps.
   WriteRegStr HKCU "${UNINSTALL}" "DisplayName" "koeyo"
@@ -97,6 +99,9 @@ Function .onInstSuccess
   ${GetOptions} $0 "/relaunch" $1
   IfErrors +2
   Exec '"$INSTDIR\koeyo.exe"'
+  ; (That takes a few seconds, for which nobody has to wait.)
+  HideWindow
+  !insertmacro NewIcon "$INSTDIR\koeyo.exe"
 FunctionEnd
 
 ; The settings stay (in the user's AppData), for if koeyo comes back.
