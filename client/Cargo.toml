@@ -15,6 +15,7 @@ i-slint-core = { version = "=1.19.1", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 jiff = "1.1.1"
 koeyo-common = { workspace = true }
+koeyo-noise = { path = "../noise" }
 koeyo-screen = { workspace = true }
 # What messages say is Markdown. (Slint only shows some of that.)
 pulldown-cmark = { version = "0.13.6", default-features = false }

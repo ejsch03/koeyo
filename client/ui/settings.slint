@@ -473,7 +473,7 @@ component VoiceTab inherits VerticalLayout {
         Between { }
         Switch {
             title: "Remove background noise";
-            about: "Others hear you, rather than your keyboard or a fan.";
+            about: "Others only hear your voice, and no keyboard, fan or dog.";
             on: !Prefs.keep-noise;
             turned(on) => { Prefs.set-keep-noise(!on); }
         }

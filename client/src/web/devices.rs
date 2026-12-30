@@ -2,7 +2,7 @@
 //! that may use them (see [`crate::web::sound`]). Samples come and go through ports of their own,
 //! straight from and to the thread that the browser records and plays on.
 
-use super::{Audio, Shared};
+use super::{Audio, Shared, talk::Talker};
 use crate::{
     net::start::News,
     web::{
@@ -18,11 +18,33 @@ use std::{
     io,
     sync::Arc,
 };
+use tracing::warn;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{MediaDeviceInfo, MediaDeviceKind, MessageEvent, MessagePort};
 
 /// The browser removes what the speakers play from what the microphone hears.
 pub const ECHOES: bool = false;
+
+/// What it takes to tell voices from noise. It's not in the program: only who talks needs it, and
+/// it's as large as all the rest.
+const WEIGHTS: &str = "voices.bin";
+
+/// Has whoever works on what the microphone hears tell voices from noise, as soon as what that
+/// takes is there. (The browser keeps it, so it's only fetched once.)
+pub fn teach(_: &mut Talker) {
+    wasm_bindgen_futures::spawn_local(async {
+        let weights = match workers::read(WEIGHTS).await {
+            Ok(weights) => weights,
+            Err(e) => return warn!("only steady noise goes: {}", page::said(&e)),
+        };
+        if let Some(now) = NOW.with_borrow(Clone::clone)
+            && !now.wanted.audio.keep_noise
+            && let Some(talker) = &mut *now.shared.talker.lock().unwrap()
+        {
+            talker.learn(&weights);
+        }
+    });
+}
 
 /// The most that the speakers are given at once, in samples: a second.
 const MOST_AT_ONCE: usize = 48_000;

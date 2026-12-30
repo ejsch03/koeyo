@@ -7,7 +7,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::{cell::RefCell, rc::Rc};
 use tracing::error;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{DedicatedWorkerGlobalScope, ErrorEvent, MessageEvent, WorkerOptions, WorkerType};
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{
+    DedicatedWorkerGlobalScope, ErrorEvent, MessageEvent, Response, WorkerOptions, WorkerType,
+};
 
 /// What starts a worker: a few lines that start this program there.
 const SCRIPT: &str = "worker.js";
@@ -129,6 +132,18 @@ impl Worker {
 /// The worker itself, when that's what this is.
 fn this() -> DedicatedWorkerGlobalScope {
     js_sys::global().unchecked_into()
+}
+
+/// What's in one of the files that only this build of koeyo has. (A worker's script is among them,
+/// so that's where it looks for others.)
+pub async fn read(name: &str) -> Result<Vec<u8>, JsValue> {
+    let answer = JsFuture::from(this().fetch_with_str(name)).await?;
+    let answer: Response = answer.unchecked_into();
+    if !answer.ok() {
+        return Err(format!("{name} isn't there ({})", answer.status()).into());
+    }
+    let bytes = JsFuture::from(answer.array_buffer()?).await?;
+    Ok(Uint8Array::new(&bytes).to_vec())
 }
 
 /// Hears what the page tells this worker from now on.

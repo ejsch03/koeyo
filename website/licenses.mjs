@@ -64,6 +64,10 @@ for (const [system, path, what] of headers) {
   add(notice.replace(/^\/\/ ?/gm, "").trim(), what);
 }
 
+// That of the network that tells voices from noise, whose weights koeyo has.
+const network = new URL("../noise/LICENSE-DeepFilterNet", import.meta.url);
+add(readFileSync(network, "utf8").replaceAll("\r\n", "\n").trim(), "DeepFilterNet3's weights");
+
 // Those of the grammars, which one of the packages has in it. (A test of the client writes them.)
 const grammars = readFileSync(new URL("grammars.txt", import.meta.url), "utf8").replaceAll("\r\n", "\n");
 

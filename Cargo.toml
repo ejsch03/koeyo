@@ -1,5 +1,5 @@
 [workspace]
-members = ["client", "common", "screen", "server"]
+members = ["client", "common", "noise", "screen", "server"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -28,6 +28,8 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 # Nor can sound be worked on in time.
+[profile.dev.package.koeyo-noise]
+opt-level = 3
 [profile.dev.package.ropus]
 opt-level = 3
 [profile.dev.package.sonora]

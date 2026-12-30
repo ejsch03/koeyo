@@ -3631,6 +3631,7 @@ dependencies = [
  "jiff",
  "js-sys",
  "koeyo-common",
+ "koeyo-noise",
  "koeyo-screen",
  "kurbo",
  "png",
@@ -3696,6 +3697,13 @@ dependencies = [
  "web-sys",
  "web-time",
  "web-transport-proto",
+]
+
+[[package]]
+name = "koeyo-noise"
+version = "0.1.0"
+dependencies = [
+ "sonora-fft",
 ]
 
 [[package]]

@@ -1,2 +1,4 @@
 # Windows checks files out with CRLF, which bash takes for part of the commands.
 *.sh text eol=lf
+# What a network learned is no text, whatever it looks like.
+*.bin binary

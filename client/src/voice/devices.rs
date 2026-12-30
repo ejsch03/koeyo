@@ -1,6 +1,6 @@
 //! The microphone and the speakers, as the system has them.
 
-use super::{Audio, Shared};
+use super::{Audio, Shared, talk::Talker};
 use crate::net::Event;
 use anyhow::{Context, Result, anyhow};
 use cpal::{
@@ -22,6 +22,11 @@ use tracing::{debug, warn};
 
 /// The microphone hears what the speakers play, and it's koeyo that removes that.
 pub const ECHOES: bool = true;
+
+/// Has it tell voices from noise.
+pub fn teach(talker: &mut Talker) {
+    talker.learn(koeyo_noise::WEIGHTS);
+}
 
 /// How long until a device that doesn't work is tried again.
 const RETRY: Duration = Duration::from_secs(2);

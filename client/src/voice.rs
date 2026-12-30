@@ -331,7 +331,10 @@ impl Shared {
     fn listen(&self, rate: u32, keep_noise: bool, off: Option<Duration>) {
         let mut talker = self.talker.lock().unwrap();
         if talker.as_ref().is_none_or(|t| t.rate() != rate) {
-            *talker = Some(Talker::new(rate, !keep_noise, devices::ECHOES));
+            let talker = talker.insert(Talker::new(rate, !keep_noise, devices::ECHOES));
+            if !keep_noise {
+                devices::teach(talker);
+            }
         }
         if let (Some(talker), Some(off)) = (&mut *talker, off) {
             talker.skip(off);

@@ -10,6 +10,7 @@ Everything goes through one server.
 - `common`: what both agree on: the messages (`proto.rs`), how they're written (`wire.rs`),
   what's said (`voice.rs`) and shared (`video.rs`, `sound.rs`), and the QUIC connections
   (`net.rs`).
+- `noise`: leaves only the voice of what a microphone hears.
 - `screen`: captures windows and screens, encodes and decodes them on the GPU, and shows them, on
   Windows, on Linux (`screen/src/linux`) and in browsers (`screen/src/web`). Elsewhere, it says
   that it can't (`screen/src/elsewhere.rs`).
@@ -133,12 +134,21 @@ the desktop does that, and may ask first.
 
 ## Voice
 
-The client removes echo and noise and levels the volume (with a Rust port of WebRTC's audio
-processing), and sends [Opus](https://opus-codec.org) at 48 kbit/s while its user talks: about
-70 kbit/s with everything around it, and nothing while they're silent or nobody hears them. The
-server passes the packets on without looking inside. The client holds back what it gets only as
-long as the connection's unevenness takes (`client/src/voice/listen.rs`), makes up for what
-gets lost, and plays it.
+The client removes echo and levels the volume (with a Rust port of WebRTC's audio processing),
+leaves only the voice of what's left, and sends [Opus](https://opus-codec.org) at 48 kbit/s while
+its user talks: about 70 kbit/s with everything around it, and nothing while they're silent or
+nobody hears them. The server passes the packets on without looking inside. The client holds back
+what it gets only as long as the connection's unevenness takes (`client/src/voice/listen.rs`), makes
+up for what gets lost, and plays it.
+
+What's a voice and what's a keyboard, a fan or a dog, a neural network tells (`noise`):
+[DeepFilterNet3](https://github.com/Rikorose/DeepFilterNet), in its variant that doesn't wait for
+what comes next, so it's only 10 ms late. koeyo has its own code to run it, on the processor, and
+its weights with 5 bits each, which makes them 7 MB rather than 36 (`noise/weights.py`). It takes a
+few percent of one core while someone talks or noises come and go, a sixth of that while there's
+only steady noise, and rests while it's quiet. It doesn't remove other voices, such as those of a
+TV. On a device that's too slow for it, WebRTC's noise suppression does the work, which only removes
+steady noise (`client/src/voice/talk.rs`).
 
 ## Screen sharing
 
@@ -260,6 +270,8 @@ same code for what's said and shared. What the system does otherwise, the browse
   websites, so the server needs a [certificate](#hosting-it), and there's no fingerprint to compare.
 - **Voice, pictures and the connection** are in a worker, so that nothing waits for the page
   (`client/src/web/workers.rs`). Sound goes through an AudioWorklet, and the browser takes echo out.
+  What it takes to tell voices from noise (7 MB) is only fetched once someone turns their microphone
+  on.
 - **Shared screens** are HEVC here, too, so the browser has to know that (WebCodecs): with
   Windows, Chrome and Edge decode it if the graphics card does. Pictures get from screen to screen
   within 24 ms at 60 a second, on one computer. Sharing takes a browser that also encodes HEVC, as

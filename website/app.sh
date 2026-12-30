@@ -66,6 +66,7 @@ else
 fi
 
 cp website/app/files/* "$files"
+cp noise/src/weights.bin "$files/voices.bin"
 cp website/app/{service.js,koeyo.webmanifest} website/icon.svg "$out"
 sed "s/{{FILES}}/$KOEYO_BUILD/g" website/app/index.html > "$out/index.html"
 icons=$(find "$target_dir/$target/$profile/build" -path '*koeyo-client*' -name icon-full.png -printf '%T@ %h\n' |

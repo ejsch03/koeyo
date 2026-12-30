@@ -76,7 +76,7 @@ podman run --rm --network=none --security-opt label=disable \
     -e KOEYO_BUILD -e CARGO_TARGET_DIR=target/container -e CARGO_ENCODED_RUSTFLAGS="$flags" \
     koeyo-build:"$rust" cargo build --release --locked --offline -p koeyo-client
 client=target/container/release/koeyo-client
-if grep -aqF -e /usr/local/cargo -e /usr/local/rustup -e /src/client/src/ -e /src/common/src/ -e /src/screen/src/ $client; then
+if grep -aqF -e /usr/local/cargo -e /usr/local/rustup -e /src/client/src/ -e /src/common/src/ -e /src/noise/src/ -e /src/screen/src/ $client; then
     echo "The client has paths of where it was built in it." >&2
     exit 1
 fi
